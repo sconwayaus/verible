@@ -17,9 +17,9 @@
 #include <map>
 #include <string>
 
+#include "absl/log/die_if_null.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/util/container-util.h"
-#include "verible/common/util/logging.h"
 
 using verible::container::FindOrNull;
 
@@ -27,7 +27,7 @@ namespace verible {
 namespace matcher {
 
 bool BoundSymbolManager::ContainsSymbol(const std::string &id) const {
-  return bound_symbols_.find(id) != bound_symbols_.end();
+  return bound_symbols_.contains(id);
 }
 
 const Symbol *BoundSymbolManager::FindSymbol(const std::string &id) const {
