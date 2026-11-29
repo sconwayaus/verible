@@ -14,7 +14,9 @@
 
 #include "verible/verilog/analysis/checkers/package-filename-rule.h"
 
+#include <initializer_list>
 #include <string>
+#include <string_view>
 
 #include "gtest/gtest.h"
 #include "verible/common/analysis/linter-test-utils.h"

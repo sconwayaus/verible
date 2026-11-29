@@ -17,6 +17,7 @@
 
 #include <memory>
 #include <set>
+#include <string>
 #include <string_view>
 
 #include "absl/status/status.h"
