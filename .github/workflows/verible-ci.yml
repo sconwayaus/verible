@@ -235,7 +235,7 @@ jobs:
       # Note: generic builds were removed in #2058, so here we pack the
       # CI results for static binaries.
       run: |
-        VERSION=$(git describe --match=v*)
+        VERSION=$(bash .github/bin/release-version.sh)
         .github/bin/simple-install.sh verible-${VERSION}/bin
         tar cvzf verible-${VERSION}-linux-static-${{matrix.arch}}.tar.gz verible-${VERSION}
 
@@ -352,7 +352,7 @@ jobs:
 
     - name: Pack up
       run: |
-        VERSION=$(git describe --match=v*)
+        VERSION=$(bash .github/bin/release-version.sh)
         .github/bin/simple-install.sh verible-${VERSION}-macOS/bin
         tar cvzf verible-${VERSION}-macOS.tar.gz verible-${VERSION}-macOS
 
@@ -415,7 +415,8 @@ jobs:
 
     - name: Prepare release
       run: |
-        $VERSION = git describe --match=v*
+        $VERSION = bash .github/bin/release-version.sh
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         bash .github/bin/simple-install.sh "c:/verible-${VERSION}-win64"
         7z a "verible-sconwayaus-${VERSION}-win64.zip" "c:/verible-${VERSION}-win64"
 
@@ -448,7 +449,7 @@ jobs:
 
     - name: Pack Sources
       run: |
-        TAG_VERSION=$(git describe --match=v*)
+        TAG_VERSION=$(bash .github/bin/release-version.sh)
         MODULE_VERSION=$(sed 's/v\([^-]*\)-\([0-9]*\)-.*/\1.\2/' <<< "$TAG_VERSION")
 
         OUT_SRC=verible-${TAG_VERSION}
@@ -477,7 +478,7 @@ jobs:
     permissions:
       contents: write
 
-    if: ${{github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')}}
+    if: github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'master' || github.ref_name == 'my_master')
 
     steps:
 
@@ -491,16 +492,10 @@ jobs:
       with:
         merge-multiple: true
 
-    - name: Generate and apply TAG
+    - name: Determine release tag
       run: |
-        git config --local user.name "$BOT_USER"
-        git config --local user.email "$BOT_EMAIL"
-
-        # Create a tag of form v0.0-183-gdf2b162-20191112132344
-        TAG="${TAG:-$(git describe --match=v*)}"
-
-        git tag "$TAG" || true
-        echo "TAG=$TAG" >> $GITHUB_ENV
+        TAG="${TAG:-$(bash .github/bin/release-version.sh)}"
+        echo "TAG=$TAG" >> "$GITHUB_ENV"
 
         ls -l -- *.tar.gz verible-sconwayaus-v*-win64.zip
 
@@ -510,6 +505,7 @@ jobs:
         repo_token: ${{ secrets.GITHUB_TOKEN }}
         file: '{verible-v*.tar.gz,v*-*.tar.gz,verible-sconwayaus-v*-win64.zip}'
         tag: ${{ env.TAG }}
+        target_commit: ${{ github.sha }}
         overwrite: true
         file_glob: true
 
@@ -523,7 +519,7 @@ jobs:
         npm install -g @vscode/vsce
 
         # Patch the JSON file to contain our current git tag+commit
-        VERSION=$(git describe | sed 's|v\([^-]\+\)-\([[:digit:]]\+\).*|\1.\2|')
+        VERSION=$(printf '%s\n' "$TAG" | sed 's|v\([^-]\+\)-\([[:digit:]]\+\).*|\1.\2|')
         sed -i 's|\(.*version.*\): "\([^"]\+\)"|\1: "'${VERSION}'"|g' package.json
         sed -i 's|\(.*tag.*\): "\([^"]\+\)"|\1: "'${TAG}'"|g' package.json
         vsce publish -p ${VSC_MARKETPLACE_TOKEN}
@@ -549,7 +545,7 @@ jobs:
         run: ./.github/bin/github-pages-setup.sh $VERIBLE_BINDIR
 
       - name: Deployment
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/my_master') && github.event_name != 'pull_request'
         uses: JamesIves/github-pages-deploy-action@v4.6.3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
