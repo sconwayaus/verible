@@ -5,6 +5,7 @@ on:
     branches:
     - master
     - main
+    - my_master
   pull_request:
     branches:
     - master
