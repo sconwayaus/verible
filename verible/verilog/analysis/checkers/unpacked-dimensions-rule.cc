@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "absl/log/die_if_null.h"
+#include "absl/status/status.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/matcher/bound-symbol-manager.h"
 #include "verible/common/analysis/matcher/matcher.h"
