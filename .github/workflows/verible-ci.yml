@@ -417,13 +417,13 @@ jobs:
       run: |
         $VERSION = git describe --match=v*
         bash .github/bin/simple-install.sh "c:/verible-${VERSION}-win64"
-        7z a "verible-${VERSION}-win64.zip" "c:/verible-${VERSION}-win64"
+        7z a "verible-sconwayaus-${VERSION}-win64.zip" "c:/verible-${VERSION}-win64"
 
     - name: 📤 Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: verible-install-win
-        path: verible-*.zip
+        path: verible-sconwayaus-v*-win64.zip
 
     # We need to shut down bazel to let go of the filedescriptors in the
     # cache directory. Because of strange filesystem semantics on Windows, this
@@ -449,25 +449,26 @@ jobs:
     - name: Pack Sources
       run: |
         TAG_VERSION=$(git describe --match=v*)
-        MODULE_VERSION=$(git describe --match=v* 2>/dev/null \
-                         | sed 's/v\([^-]*\)-\([0-9]*\)-.*/\1.\2/')
+        MODULE_VERSION=$(sed 's/v\([^-]*\)-\([0-9]*\)-.*/\1.\2/' <<< "$TAG_VERSION")
 
         OUT_SRC=verible-${TAG_VERSION}
+        BRANCH_NAME=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
+        SOURCE_ARCHIVE=${TAG_VERSION}-${BRANCH_NAME//\//-}.tar.gz
 
-        mkdir ../${OUT_SRC}
-        cp -r . ../${OUT_SRC}
+        mkdir "../${OUT_SRC}"
+        cp -r . "../${OUT_SRC}"
 
         # Bake in current version into MODULE.bazel
         sed "s/\(.*version.*\"\)\(head\)\(\".*\)/\1${MODULE_VERSION}\3/" \
-           -i ../${OUT_SRC}/MODULE.bazel
+           -i "../${OUT_SRC}/MODULE.bazel"
 
-        tar --exclude=.git -cvzf ${OUT_SRC}.tar.gz ../${OUT_SRC}
+        tar --exclude=.git -cvzf "$SOURCE_ARCHIVE" -C .. "$OUT_SRC"
 
     - name: 📤 Upload Source tar
       uses: actions/upload-artifact@v4
       with:
         name: src
-        path: verible-*.tar.gz
+        path: v*-*.tar.gz
 
   Release:
     name: 📦 Release
@@ -501,13 +502,13 @@ jobs:
         git tag "$TAG" || true
         echo "TAG=$TAG" >> $GITHUB_ENV
 
-        ls -l verible-v*
+        ls -l -- *.tar.gz verible-sconwayaus-v*-win64.zip
 
     - name: Deploy release and assets
       uses: svenstaro/upload-release-action@2.9.0
       with:
         repo_token: ${{ secrets.GITHUB_TOKEN }}
-        file: verible-v*.{tar.gz,zip}
+        file: '{verible-v*.tar.gz,v*-*.tar.gz,verible-sconwayaus-v*-win64.zip}'
         tag: ${{ env.TAG }}
         overwrite: true
         file_glob: true
