@@ -32,6 +32,8 @@ cc_library(
         ":explicit-function-task-parameter-type-rule",
         ":explicit-parameter-storage-type-rule",
         ":explicit-task-lifetime-rule",
+# TODO: This rule needs to be implemented
+#        ":file-header-rule",
         ":forbid-consecutive-null-statements-rule",
         ":forbid-defparam-rule",
         ":forbid-line-continuations-rule",
@@ -282,6 +284,50 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# TODO: This rule needs to be implemented
+# cc_library(
+#     name = "file-header-rule",
+#     srcs = ["file-header-rule.cc"],
+#     hdrs = ["file-header-rule.h"],
+#     deps = [
+#         "//verible/common/analysis:lint-rule-status",
+#         "//verible/common/analysis:text-structure-lint-rule",
+#         "//verible/common/strings:comment-utils",
+#         "//verible/common/strings:utf8",
+#         "//verible/common/text:config-utils",
+#         "//verible/common/text:constants",
+#         "//verible/common/text:text-structure",
+#         "//verible/common/text:token-info",
+#         "//verible/common/text:token-stream-view",
+#         "//verible/common/util:iterator-range",
+#         "//verible/verilog/analysis:descriptions",
+#         "//verible/verilog/analysis:lint-rule-registry",
+#         "//verible/verilog/analysis:verilog-linter-constants",
+#         "//verible/verilog/parser:verilog-token-classifications",
+#         "//verible/verilog/parser:verilog-token-enum",
+#         "@abseil-cpp//absl/status",
+#         "@abseil-cpp//absl/strings",
+#     ],
+#     alwayslink = 1,
+# )
+# 
+# cc_test(
+#     name = "file-header-rule_test",
+#     srcs = ["file-header-rule_test.cc"],
+#     deps = [
+#         ":file-header-rule",
+#         "//verible/common/analysis:linter-test-utils",
+#         "//verible/common/analysis:text-structure-linter-test-utils",
+#         "//verible/common/util:logging",
+#         "//verible/verilog/analysis:verilog-analyzer",
+#         "//verible/verilog/parser:verilog-token-enum",
+#         "@abseil-cpp//absl/status",
+#         "@abseil-cpp//absl/strings",
+#         "@googletest//:gtest",
+#         "@googletest//:gtest_main",
+#     ],
+# )
 
 cc_library(
     name = "forbid-consecutive-null-statements-rule",
