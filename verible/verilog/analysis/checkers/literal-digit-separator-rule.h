@@ -17,12 +17,12 @@
 
 #include <set>
 #include <string>
+#include <string_view>
 
 #include "absl/status/status.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/token-stream-lint-rule.h"
-#include "verible/common/text/symbol.h"
-#include "verible/common/text/syntax-tree-context.h"
+#include "verible/common/text/token-info.h"
 #include "verible/verilog/analysis/descriptions.h"
 
 namespace verilog {

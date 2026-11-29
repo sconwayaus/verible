@@ -16,7 +16,6 @@
 
 #include <initializer_list>
 
-#include "absl/status/status.h"
 #include "gtest/gtest.h"
 #include "verible/common/analysis/linter-test-utils.h"
 #include "verible/common/analysis/token-stream-linter-test-utils.h"

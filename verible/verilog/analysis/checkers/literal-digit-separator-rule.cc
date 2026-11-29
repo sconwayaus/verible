@@ -14,42 +14,24 @@
 
 #include "verible/verilog/analysis/checkers/literal-digit-separator-rule.h"
 
-#include <cctype>
 #include <cstddef>
-#include <set>
+#include <ranges>
 #include <string>
-#include <vector>
+#include <string_view>
 
 #include "absl/status/status.h"
-#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "verible/common/analysis/lint-rule-status.h"
-#include "verible/common/analysis/matcher/bound-symbol-manager.h"
-#include "verible/common/analysis/matcher/matcher.h"
-#include "verible/common/text/concrete-syntax-leaf.h"
-#include "verible/common/text/concrete-syntax-tree.h"
-// #include "verible/common/text/config-utils.h"
-#include "verible/common/text/symbol.h"
-#include "verible/common/text/syntax-tree-context.h"
 #include "verible/common/text/token-info.h"
-#include "verible/common/text/tree-utils.h"
 #include "verible/common/util/logging.h"
-#include "verible/verilog/CST/numbers.h"
-#include "verible/verilog/CST/verilog-matchers.h"
 #include "verible/verilog/analysis/descriptions.h"
 #include "verible/verilog/analysis/lint-rule-registry.h"
+#include "verible/verilog/parser/verilog-token-enum.h"
 
 namespace verilog {
 namespace analysis {
 
-using verible::AutoFix;
-using verible::down_cast;
 using verible::LintRuleStatus;
-using verible::LintViolation;
-using verible::SyntaxTreeContext;
-using verible::SyntaxTreeLeaf;
-using verible::SyntaxTreeNode;
-using verible::matcher::Matcher;
 
 // Register LiteralDigitSeparatorRule
 VERILOG_REGISTER_LINT_RULE(LiteralDigitSeparatorRule);
@@ -145,14 +127,14 @@ void LiteralDigitSeparatorRule::HandleNumberDigitSeparation(
   int index = 0;
   int mod = digit_spacing + 1;
   int invalid_format = false;
-  for (auto it = literal.rbegin(); it != literal.rend(); ++it) {
+  for (char digit : std::views::reverse(literal)) {
     if (index == digit_spacing) {
-      if (*it != '_') {
+      if (digit != '_') {
         invalid_format = true;
         break;
       }
     } else {
-      if (*it == '_') {
+      if (digit == '_') {
         invalid_format = true;
         break;
       }
