@@ -20,10 +20,10 @@
 #include <string_view>
 
 #include "absl/status/status.h"
+#include "re2/re2.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/text-structure-lint-rule.h"
 #include "verible/common/text/text-structure.h"
-#include "re2/re2.h"
 #include "verible/verilog/analysis/descriptions.h"
 
 namespace verilog {

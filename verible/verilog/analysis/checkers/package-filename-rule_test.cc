@@ -14,9 +14,7 @@
 
 #include "verible/verilog/analysis/checkers/package-filename-rule.h"
 
-#include <initializer_list>
 #include <string>
-#include <string_view>
 
 #include "gtest/gtest.h"
 #include "verible/common/analysis/linter-test-utils.h"
@@ -241,7 +239,7 @@ TEST(PackageFilenameRuleTest, PackageNameStyle) {
 
   {
     // With dashes not allowed, we only accept the underscore name
-    constexpr absl::string_view config =
+    constexpr std::string_view config =
         "allow-dash-for-underscore:off;package_name_style_regex:[A-Z][a-z_]*;"
         "optional_filename_suffix:_package";
     RunConfiguredLintTestCases<VerilogAnalyzer, PackageFilenameRule>(
@@ -254,7 +252,7 @@ TEST(PackageFilenameRuleTest, PackageNameStyle) {
 
   {
     // ... But with dashes allowed, dashes are also an ok case.
-    constexpr absl::string_view config =
+    constexpr std::string_view config =
         "allow-dash-for-underscore:on;package_name_style_regex:[A-Z][a-z_]*;"
         "optional_filename_suffix:_package";
     // With dashes not allowed, we only accept the underscore name
