@@ -409,8 +409,8 @@ cc_test(
     srcs = ["mixed-indentation-rule_test.cc"],
     deps = [
         ":mixed-indentation-rule",
-        "//verible/common/analysis:text-structure-linter-test-utils",
         "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:text-structure-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
         "@googletest//:gtest",
