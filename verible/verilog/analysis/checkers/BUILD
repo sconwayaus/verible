@@ -473,6 +473,7 @@ cc_library(
         "//verible/verilog/analysis:lint-rule-registry",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
+        "@re2",
     ],
     alwayslink = 1,
 )
