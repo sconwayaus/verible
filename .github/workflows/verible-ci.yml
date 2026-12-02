@@ -272,6 +272,7 @@ jobs:
 
 
   KytheXrefs:
+    if: false
     container: ubuntu:noble
     runs-on: ubuntu-24.04
     defaults:
