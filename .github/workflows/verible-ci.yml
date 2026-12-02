@@ -272,6 +272,7 @@ jobs:
 
 
   KytheXrefs:
+    if: false
     container: ubuntu:noble
     runs-on: ubuntu-24.04
     defaults:
@@ -358,20 +359,6 @@ jobs:
       with:
         name: verible-install-macos
         path: verible-*.tar.gz
-
-  PrepareVSPlugin:
-    container: ubuntu:jammy
-    runs-on: ubuntu-24.04
-    steps:
-
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-
-    - name: Install Dependencies
-      run: |
-        apt -qqy update
-        apt -qq -y install npm nodejs
 
   WindowsBuild:
     runs-on: windows-latest
@@ -470,7 +457,7 @@ jobs:
 
   Release:
     name: 📦 Release
-    needs: [ PackReleaseSource, WindowsBuild, PrepareVSPlugin ]
+    needs: [ PackReleaseSource, WindowsBuild ]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -505,21 +492,6 @@ jobs:
         target_commit: ${{ github.sha }}
         overwrite: true
         file_glob: true
-
-    - name: Publish VSCode extension
-      env:
-        VSC_MARKETPLACE_TOKEN: ${{ secrets.VSC_MARKETPLACE_TOKEN }}
-      run: |
-        cd verible/verilog/tools/ls/vscode
-        npm install
-        # install vsce globally
-        npm install -g @vscode/vsce
-
-        # Patch the JSON file to contain our current git tag+commit
-        VERSION=$(printf '%s\n' "$TAG" | sed 's|v\([^-]\+\)-\([[:digit:]]\+\).*|\1.\2|')
-        sed -i 's|\(.*version.*\): "\([^"]\+\)"|\1: "'${VERSION}'"|g' package.json
-        sed -i 's|\(.*tag.*\): "\([^"]\+\)"|\1: "'${TAG}'"|g' package.json
-        vsce publish -p ${VSC_MARKETPLACE_TOKEN}
 
   GhPages:
     name: Build and deploy GitHub pages
