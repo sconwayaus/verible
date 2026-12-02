@@ -58,6 +58,9 @@ jobs:
   ClangTidy:
     container: ubuntu:jammy
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
 
     steps:
 
@@ -121,6 +124,9 @@ jobs:
   Check:
     container: ubuntu:noble
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -266,6 +272,9 @@ jobs:
   KytheXrefs:
     container: ubuntu:noble
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
 
     steps:
 
