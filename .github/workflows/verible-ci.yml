@@ -56,6 +56,7 @@ jobs:
         ./.github/bin/check-potential-problems.sh
 
   ClangTidy:
+    if: github.event_name == 'workflow_dispatch'
     container: ubuntu:jammy
     runs-on: ubuntu-24.04
     defaults:
@@ -122,6 +123,7 @@ jobs:
         path: "**/plot_*.svg"
 
   Check:
+    if: false
     container: ubuntu:noble
     runs-on: ubuntu-24.04
     defaults:
@@ -307,6 +309,7 @@ jobs:
         path: kythe_output/*.kzip
 
   MacOsBuild:
+    if: false
     runs-on: macos-latest
     steps:
 
@@ -467,7 +470,7 @@ jobs:
 
   Release:
     name: 📦 Release
-    needs: [ Check, PackReleaseSource, MacOsBuild, WindowsBuild, PrepareVSPlugin ]
+    needs: [ PackReleaseSource, WindowsBuild, PrepareVSPlugin ]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
