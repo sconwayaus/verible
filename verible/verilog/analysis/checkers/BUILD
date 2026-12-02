@@ -393,13 +393,12 @@ cc_library(
     deps = [
         "//verible/common/analysis:lint-rule-status",
         "//verible/common/analysis:text-structure-lint-rule",
-        "//verible/common/strings:comment-utils",
         "//verible/common/text:text-structure",
         "//verible/common/text:token-info",
         "//verible/verilog/analysis:descriptions",
         "//verible/verilog/analysis:lint-rule-registry",
         "//verible/verilog/parser:verilog-token-enum",
-        "@re2",
+        "@abseil-cpp//absl/strings",
     ],
     alwayslink = 1,
 )
