@@ -36,6 +36,7 @@ cc_library(
         ":forbid-defparam-rule",
         ":forbid-line-continuations-rule",
         ":forbid-negative-array-dim",
+        ":forbid-port-type-rule",
         ":forbidden-anonymous-enums-rule",
         ":forbidden-anonymous-structs-unions-rule",
         ":forbidden-macro-rule",
@@ -1513,6 +1514,42 @@ cc_test(
     srcs = ["forbid-negative-array-dim_test.cc"],
     deps = [
         ":forbid-negative-array-dim",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "forbid-port-type-rule",
+    srcs = ["forbid-port-type-rule.cc"],
+    hdrs = ["forbid-port-type-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:syntax-tree-lint-rule",
+        "//verible/common/analysis/matcher",
+        "//verible/common/analysis/matcher:bound-symbol-manager",
+        "//verible/common/text:symbol",
+        "//verible/common/text:syntax-tree-context",
+        "//verible/common/text:token-info",
+        "//verible/common/util:logging",
+        "//verible/verilog/CST:port",
+        "//verible/verilog/CST:verilog-matchers",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "@abseil-cpp//absl/status",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "forbid-port-type-rule_test",
+    srcs = ["forbid-port-type-rule_test.cc"],
+    deps = [
+        ":forbid-port-type-rule",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:syntax-tree-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
