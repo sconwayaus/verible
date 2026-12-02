@@ -1451,6 +1451,7 @@ cc_library(
         "//verible/common/analysis:syntax-tree-lint-rule",
         "//verible/common/analysis/matcher",
         "//verible/common/analysis/matcher:bound-symbol-manager",
+        "//verible/common/text:config-utils",
         "//verible/common/text:symbol",
         "//verible/common/text:syntax-tree-context",
         "//verible/common/text:token-info",
@@ -1464,6 +1465,7 @@ cc_library(
         "//verible/verilog/analysis:lint-rule-registry",
         "//verible/verilog/parser:verilog-token-enum",
         "@abseil-cpp//absl/log:die_if_null",
+        "@abseil-cpp//absl/status",
     ],
     alwayslink = 1,
 )
@@ -1477,6 +1479,7 @@ cc_test(
         "//verible/common/analysis:syntax-tree-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/status",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
