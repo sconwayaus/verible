@@ -125,16 +125,17 @@ echo ""
 echo "================================================"
 echo "🧪 Running Bazel test suite (bazel test -c opt //...)..."
 echo "================================================"
-set +e
-bazel test -c opt //...
-TEST_EXIT_CODE=$?
-set -e
-
-if [ $TEST_EXIT_CODE -ne 0 ]; then
+until bazel test -c opt //...; do
+    TEST_EXIT_CODE=$?
     echo ""
-    echo "❌ Tests failed (exit code $TEST_EXIT_CODE). Aborting push so you can inspect the failures."
-    exit $TEST_EXIT_CODE
-fi
+    echo "❌ Tests failed (exit code $TEST_EXIT_CODE). Fix the failures in another terminal."
+    printf 'Press any key to rerun the tests...' >&2
+    if ! read -rsn 1; then
+        printf '\nTest retry canceled because no input was received.\n' >&2
+        exit "$TEST_EXIT_CODE"
+    fi
+    printf '\n' >&2
+done
 
 echo "✅ All tests passed!"
 
