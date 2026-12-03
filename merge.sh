@@ -139,7 +139,12 @@ done
 
 echo "✅ All tests passed!"
 
-# 9. Ask user before pushing my_master to origin
+# 9. Check build dependencies before pushing
+echo ""
+echo "Checking build dependencies..."
+./.github/bin/run-build-cleaner.sh ...
+
+# 10. Ask user before pushing my_master to origin
 echo ""
 echo "================================================"
 read -rp "Push '$TARGET_BRANCH' to '$FORK_REMOTE/$TARGET_BRANCH' with --force-with-lease? [y/N]: " PUSH_CONFIRM
