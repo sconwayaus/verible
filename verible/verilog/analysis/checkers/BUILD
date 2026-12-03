@@ -51,6 +51,7 @@ cc_library(
         ":macro-name-style-rule",
         ":macro-string-concatenation-rule",
         ":mismatched-labels-rule",
+        ":mixed-indentation-rule",
         ":module-begin-block-rule",
         ":module-filename-rule",
         ":module-instantiation-rules",
@@ -411,6 +412,37 @@ cc_test(
         ":mismatched-labels-rule",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "mixed-indentation-rule",
+    srcs = ["mixed-indentation-rule.cc"],
+    hdrs = ["mixed-indentation-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:text-structure-lint-rule",
+        "//verible/common/text:text-structure",
+        "//verible/common/text:token-info",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/strings",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "mixed-indentation-rule_test",
+    srcs = ["mixed-indentation-rule_test.cc"],
+    deps = [
+        ":mixed-indentation-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:text-structure-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
         "@googletest//:gtest",
