@@ -274,6 +274,29 @@ cc_test(
 )
 
 cc_library(
+    name = "directive",
+    srcs = ["directive.cc"],
+    hdrs = ["directive.h"],
+    deps = [
+        ":verilog-matchers",
+        "//verible/common/analysis:syntax-tree-search",
+        "//verible/common/text:symbol",
+    ],
+)
+
+cc_test(
+    name = "directive_test",
+    srcs = ["directive_test.cc"],
+    deps = [
+        ":directive",
+        ":match-test-utils",
+        "//verible/common/analysis:syntax-tree-search-test-utils",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "expression",
     srcs = ["expression.cc"],
     hdrs = ["expression.h"],
