@@ -14,6 +14,9 @@ BRANCHES_TO_MERGE=(
     # "origin/module_name_style_rule"
     # "origin/file-header-rule"
 
+    # This is just vscode extension changes which I don't need
+    # "origin/vscode_gen_project_file"
+
     # Has this merge script
     "origin/my_master_merge_script"
     "origin/interface_name_style_regex"
@@ -25,9 +28,6 @@ BRANCHES_TO_MERGE=(
     "origin/unpacked_arrays_rule"
     "origin/enum_name_declaration_style"
     "origin/default_nettype"
-
-    # This is just vscode extension changes which I don't need but may as well sholve them into this too.
-    "origin/vscode_gen_project_file"
 
     # There will be a conflict with these two
     "origin/forbid_port_type"
