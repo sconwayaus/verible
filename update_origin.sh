@@ -8,25 +8,26 @@ UPSTREAM_URL="https://github.com/chipsalliance/verible.git"
 BASE_BRANCH="master"
 
 BRANCHES_TO_UPDATE=(
-    "my_master_merge_script"
+    # Future feature
+    "module_name_style_rule"
     "file-header-rule"
+    "always_ff_rule"
+    "always_block_rule_2"
+    
+    # Implemented Features
+    "my_master_merge_script"
     "interface_name_style_regex"
     "literal-digit-separator"
     "mixed_indentation"
-    "module_name_style_rule"
     "package-name-style"
     "parameter_type_name_style_regex"
     "struct_union_name_style_regex"
     "unpacked_arrays_rule"
+    "enum_name_declaration_style"
+    "default_nettype"
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"
-
-    # Branch status is unconfirmed.
-    "always_block_rule_2"
-    "always_ff_rule"
-    "default_nettype"
-    "enum_name_declaration_style"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||

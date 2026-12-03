@@ -10,18 +10,21 @@ UPSTREAM_URL="https://github.com/""chipsalliance/verible.git"
 BASE_BRANCH="master"
 
 BRANCHES_TO_MERGE=(
+    # Nothing in this branch - planned rule to use regex for module names
+    # "origin/module_name_style_rule"
+    # "origin/file-header-rule"
+
     # Has this merge script
     "origin/my_master_merge_script"
-
-    # "origin/file-header-rule"
     "origin/interface_name_style_regex"
     "origin/literal-digit-separator"
     "origin/mixed_indentation"
-    "origin/module_name_style_rule"
     "origin/package-name-style"
     "origin/parameter_type_name_style_regex"
     "origin/struct_union_name_style_regex"
     "origin/unpacked_arrays_rule"
+    "origin/enum_name_declaration_style"
+    "origin/default_nettype"
 
     # This is just vscode extension changes which I don't need but may as well sholve them into this too.
     "origin/vscode_gen_project_file"
