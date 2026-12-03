@@ -1535,7 +1535,6 @@ cc_library(
     deps = [
         "//verible/common/analysis:lint-rule-status",
         "//verible/common/analysis:token-stream-lint-rule",
-        "//verible/common/strings:comment-utils",
         "//verible/common/text:token-info",
         "//verible/verilog/analysis:descriptions",
         "//verible/verilog/analysis:lint-rule-registry",
@@ -1553,6 +1552,7 @@ cc_test(
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:token-stream-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

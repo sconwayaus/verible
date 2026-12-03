@@ -291,6 +291,8 @@ cc_test(
         ":directive",
         ":match-test-utils",
         "//verible/common/analysis:syntax-tree-search-test-utils",
+        "//verible/common/text:text-structure",
+        "@abseil-cpp//absl/log:die_if_null",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
