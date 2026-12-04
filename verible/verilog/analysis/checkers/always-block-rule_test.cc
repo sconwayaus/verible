@@ -33,7 +33,8 @@ TEST(AlwaysBlockTest, FunctionFailures) {
   constexpr int kToken = TK_always;
   const std::initializer_list<LintTestCase> kAlwaysBlockTestCases = {
 
-      // FIXME: This rule should change to always-ff-rule and look for always @(posedge/negedge)
+      // FIXME: This rule should change to always-ff-rule and look for always
+      // @(posedge/negedge)
       {""},
       {"module m;\nendmodule\n"},
       {"module m;\ninitial begin end\nendmodule"},
