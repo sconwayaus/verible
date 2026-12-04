@@ -12,9 +12,9 @@ BRANCHES_TO_UPDATE=(
     "module_name_style_rule"
     "file-header-rule"
     "always_ff_rule"
-    "always_block_rule_2"
     
     # Implemented Features
+    "always_block_rule_2"
     "my_master_merge_script"
     "interface_name_style_regex"
     "literal-digit-separator"

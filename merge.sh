@@ -18,6 +18,7 @@ BRANCHES_TO_MERGE=(
     # "origin/vscode_gen_project_file"
 
     # Has this merge script
+    "origin/always_block_rule_2"
     "origin/my_master_merge_script"
     "origin/interface_name_style_regex"
     "origin/literal-digit-separator"
