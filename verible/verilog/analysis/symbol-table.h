@@ -93,6 +93,14 @@ enum class ReferenceType {
   // base (in "base::member") must be resolved in only the enclosing scope.
   kImmediate,
 
+  // The package name in an import declaration is resolved at the root.
+  kPackageImport,
+
+  // A package export starts at the root. A named export must match an import
+  // in the exporting package.
+  kPackageExport,
+  kPackageExportMember,
+
   // ::id (for packages, and class static members)
   // These symbols are resolved by searching in the parent symbol's
   // context (or its imported/inherited namespaces).
@@ -330,9 +338,15 @@ struct SymbolInfo {
   // Is this class-member static or non-static?
   // Is this definition complete or only a forward declaration?
 
-  // TODO(fangism): imported symbols and namespaces
-  // Applicable to packages, classes, modules.
-  // These should be looked up when searching for symbols (without copying).
+  // Roots of package import references owned by local_references_to_bind.
+  // An explicit import has one child naming the imported member.
+  std::vector<const ReferenceComponentNode *> package_imports;
+
+  struct PackageExport {
+    std::string_view package;  // "*" for export *::*.
+    std::string_view name;     // "*" for a wildcard export.
+  };
+  std::vector<PackageExport> package_exports;
 
   // For elements with inheritance only: this points to a base class.
   // Currently limited to single-inheritance.
