@@ -14,6 +14,7 @@
 
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -202,6 +203,84 @@ TEST_F(SymbolTableHandlerTest, DefinitionNotTrackedFile) {
   std::vector<verible::lsp::Location> location =
       symbol_table_handler.FindDefinitionLocation(gotorequest, parsed_buffers);
   EXPECT_EQ(location.size(), 0);
+}
+
+TEST_F(SymbolTableHandlerTest, FindReferencesToPackageEnumConstant) {
+  constexpr std::string_view package_source = R"(package state_pkg;
+  typedef enum logic {IDLE, BUSY} state_t;
+endpackage
+)";
+  constexpr std::string_view consumer_source = R"(module wildcard_user;
+  import state_pkg::*;
+  state_t state;
+  assign state = IDLE;
+endmodule
+module explicit_user;
+  import state_pkg::state_t, state_pkg::IDLE;
+  state_t state;
+  assign state = IDLE;
+endmodule
+module qualified_user;
+  state_pkg::state_t state;
+  assign state = state_pkg::IDLE;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      sources_dir, "consumers.sv\nstate_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package(
+      sources_dir, package_source, "state_pkg.sv");
+  const verible::file::testing::ScopedTestFile consumers(
+      sources_dir, consumer_source, "consumers.sv");
+  const std::string package_uri =
+      verible::lsp::PathToLSPUri(sources_dir + "/state_pkg.sv");
+  const std::string consumer_uri =
+      verible::lsp::PathToLSPUri(sources_dir + "/consumers.sv");
+
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}));
+  BufferTrackerContainer buffers;
+  buffers.AddChangeListener(handler.CreateBufferTrackerListener());
+  verible::lsp::EditTextBuffer package_buffer(package_source);
+  verible::lsp::EditTextBuffer consumer_buffer(consumer_source);
+  buffers.GetSubscriptionCallback()(package_uri, &package_buffer);
+  buffers.GetSubscriptionCallback()(consumer_uri, &consumer_buffer);
+  EXPECT_TRUE(handler.BuildProjectSymbolTable().empty());
+
+  const std::vector<verible::lsp::Location> expected = {
+      {{package_uri}, {{1, 22}, {1, 26}}},
+      {{consumer_uri}, {{3, 17}, {3, 21}}},
+      {{consumer_uri}, {{6, 40}, {6, 44}}},
+      {{consumer_uri}, {{8, 17}, {8, 21}}},
+      {{consumer_uri}, {{12, 28}, {12, 32}}},
+  };
+  const auto same_location = [](const auto &left, const auto &right) {
+    return left.uri == right.uri &&
+           left.range.start.line == right.range.start.line &&
+           left.range.start.character == right.range.start.character &&
+           left.range.end.line == right.range.end.line &&
+           left.range.end.character == right.range.end.character;
+  };
+  for (const auto &cursor : expected) {
+    SCOPED_TRACE(cursor.uri + " line " +
+                 std::to_string(cursor.range.start.line));
+    verible::lsp::ReferenceParams params;
+    params.textDocument.uri = cursor.uri;
+    params.position = cursor.range.start;
+    const auto definitions = handler.FindDefinitionLocation(params, buffers);
+    ASSERT_EQ(definitions.size(), 1);
+    EXPECT_TRUE(same_location(definitions.front(), expected.front()));
+
+    const auto references = handler.FindReferencesLocations(params, buffers);
+    ASSERT_EQ(references.size(), expected.size());
+    for (const auto &location : expected) {
+      EXPECT_EQ(std::count_if(references.begin(), references.end(),
+                              [&](const auto &reference) {
+                                return same_location(reference, location);
+                              }),
+                1);
+    }
+  }
 }
 
 TEST_F(SymbolTableHandlerTest,
