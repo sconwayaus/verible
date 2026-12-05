@@ -7,6 +7,7 @@ UPSTREAM_REMOTE="upstream"
 UPSTREAM_URL="https://github.com/chipsalliance/verible.git"
 BASE_BRANCH="master"
 
+# Entries can specify a base after the branch name. List each base before its dependents.
 BRANCHES_TO_UPDATE=(
     # Future feature
     "module_name_style_rule"
@@ -29,6 +30,7 @@ BRANCHES_TO_UPDATE=(
     "forbid_port_type"
     "port_name_style_rule"
     "fix-package_imports"
+    "fix-package_reexports fix-package_imports"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
@@ -58,10 +60,16 @@ fi
 git merge --ff-only "$master_commit"
 git push "$FORK_REMOTE" "refs/heads/$BASE_BRANCH:refs/heads/$BASE_BRANCH"
 
-for branch in "${BRANCHES_TO_UPDATE[@]}"; do
+for entry in "${BRANCHES_TO_UPDATE[@]}"; do
+    read -r branch base_branch <<< "$entry"
+    base_branch=${base_branch:-$BASE_BRANCH}
+    base_commit=$master_commit
+    if [[ "$base_branch" != "$BASE_BRANCH" ]]; then
+        base_commit=$(git rev-parse --verify "refs/heads/$base_branch^{commit}")
+    fi
     local_ref="refs/heads/$branch"
     remote_ref="refs/remotes/$FORK_REMOTE/$branch"
-    echo "Updating $branch with $BASE_BRANCH..."
+    echo "Updating $branch with $base_branch..."
     if git show-ref --verify --quiet "$local_ref"; then
         git switch "$branch"
         if git show-ref --verify --quiet "$remote_ref"; then
@@ -71,7 +79,7 @@ for branch in "${BRANCHES_TO_UPDATE[@]}"; do
         git switch --track -c "$branch" "$FORK_REMOTE/$branch"
     fi
 
-    if git merge --ff --no-edit "$master_commit"; then
+    if git merge --ff --no-edit "$base_commit"; then
         :
     else
         merge_status=$?
@@ -93,8 +101,8 @@ for branch in "${BRANCHES_TO_UPDATE[@]}"; do
                 printf 'Unresolved files remain:\n%s\n' "$unmerged" >&2
             elif git rev-parse --verify -q MERGE_HEAD >/dev/null; then
                 echo "The merge is still in progress. Commit the staged resolution before confirming." >&2
-            elif ! git merge-base --is-ancestor "$master_commit" "$local_ref"; then
-                echo "$branch still needs the master commit. Finish the merge before confirming." >&2
+            elif ! git merge-base --is-ancestor "$base_commit" "$local_ref"; then
+                echo "$branch still needs the $base_branch commit. Finish the merge before confirming." >&2
             elif [[ -n $(git status --porcelain -uno) ]]; then
                 echo "Tracked changes remain. Commit or stash them before confirming." >&2
             else
