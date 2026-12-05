@@ -29,6 +29,7 @@ BRANCHES_TO_MERGE=(
     "origin/unpacked_arrays_rule"
     "origin/enum_name_declaration_style"
     "origin/default_nettype"
+    "origin/fix-package_imports"
 
     # There will be a conflict with these two
     "origin/forbid_port_type"

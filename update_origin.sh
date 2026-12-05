@@ -28,6 +28,7 @@ BRANCHES_TO_UPDATE=(
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"
+    "fix-package_imports"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
