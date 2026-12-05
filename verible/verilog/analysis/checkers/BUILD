@@ -67,6 +67,7 @@ cc_library(
         ":parameter-name-style-rule",
         ":parameter-type-name-style-rule",
         ":plusarg-assignment-rule",
+        ":port-name-style-rule",
         ":port-name-suffix-rule",
         ":positive-meaning-parameter-name-rule",
         ":posix-eof-rule",
@@ -1986,6 +1987,47 @@ cc_test(
 )
 
 cc_library(
+    name = "port-name-style-rule",
+    srcs = ["port-name-style-rule.cc"],
+    hdrs = ["port-name-style-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:syntax-tree-lint-rule",
+        "//verible/common/analysis/matcher",
+        "//verible/common/analysis/matcher:bound-symbol-manager",
+        "//verible/common/text:config-utils",
+        "//verible/common/text:symbol",
+        "//verible/common/text:syntax-tree-context",
+        "//verible/common/text:token-info",
+        "//verible/common/util:logging",
+        "//verible/verilog/CST:port",
+        "//verible/verilog/CST:verilog-matchers",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@re2",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "port-name-style-rule_test",
+    srcs = ["port-name-style-rule_test.cc"],
+    deps = [
+        ":port-name-style-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "port-name-suffix-rule",
     srcs = ["port-name-suffix-rule.cc"],
     hdrs = ["port-name-suffix-rule.h"],
@@ -2109,7 +2151,6 @@ cc_library(
         "//verible/common/analysis:syntax-tree-lint-rule",
         "//verible/common/analysis/matcher",
         "//verible/common/analysis/matcher:bound-symbol-manager",
-        "//verible/common/text:concrete-syntax-leaf",
         "//verible/common/text:config-utils",
         "//verible/common/text:symbol",
         "//verible/common/text:syntax-tree-context",
@@ -2117,11 +2158,9 @@ cc_library(
         "//verible/common/util:logging",
         "//verible/verilog/CST:data",
         "//verible/verilog/CST:net",
-        "//verible/verilog/CST:port",
         "//verible/verilog/CST:verilog-matchers",
         "//verible/verilog/analysis:descriptions",
         "//verible/verilog/analysis:lint-rule-registry",
-        "@abseil-cpp//absl/log:die_if_null",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
         "@re2",
