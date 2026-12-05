@@ -13,6 +13,7 @@ BRANCHES_TO_UPDATE=(
     "module_name_style_rule"
     "file-header-rule"
     "always_ff_rule"
+    "interface_member_indexing"
     
     # Implemented Features
     "always_block_rule_2"

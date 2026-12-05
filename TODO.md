@@ -82,3 +82,19 @@
 - [ ] Investigate why `verible-verilog-ls` fails to find references to enum values declared in a package and used in modules that import it.
 
   Reproduce with a package declaring `typedef enum logic {IDLE, BUSY} state_t;` and a module that uses `import state_pkg::*;` and assigns `IDLE` to a variable of type `state_t`. Check that Go to Definition on the use of `IDLE` reaches the enum member declaration and that Find References on the declaration includes the use in the importing module. Compare wildcard and explicit imports to narrow down where resolution fails.
+
+- [ ] Fix `verible-verilog-format` putting multiple `export` declarations in a SystemVerilog package on one line. Format each declaration on its own line.
+
+  Very low priority. I don't use package exports.
+
+- [ ] Complete symbol-table indexing for SystemVerilog interface members.
+
+  Feature branch `interface_member_indexing` is based on `master`.
+
+  Audit named declarations in interface headers and bodies. Cover ports, nets and variables, parameters and localparams, typedefs and enum literals, functions and tasks, instances and named generate scopes, clocking blocks, properties and sequences, covergroups, and modports. Preserve lexical scope for nested declarations, including function and task arguments and locals.
+
+  In a `verible-verilog-project` repro, `symbol-table-defs` lists interface ports, nets, variables, parameters, typedefs, functions, and tasks, but omits modport names and the clocking block. `symbol-table-refs` resolves a task call through a plain interface instance, but fails to resolve `bus_if.reader` in a module port declaration or subsequent member access through that port.
+
+  Index each modport, including multiple modports in one declaration. Resolve listed signals, alias expressions, clocking blocks, and imported or exported functions and tasks to the appropriate declarations. Preserve modport-local names and keep imported or exported prototypes from creating duplicate interface-level symbols.
+
+  Add symbol-table regression tests for declaration scope and reference resolution within the interface and through instances, typed interface ports with and without a modport, and virtual interface handles. Verify that Go to Definition and Find References work across files for modports and the members exposed through them.

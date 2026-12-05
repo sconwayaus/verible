@@ -14,6 +14,9 @@ BRANCHES_TO_MERGE=(
     # "origin/module_name_style_rule"
     # "origin/file-header-rule"
 
+    # Enable once the interface member indexing feature is ready to merge.
+    # "origin/interface_member_indexing"
+
     # This is just vscode extension changes which I don't need
     # "origin/vscode_gen_project_file"
 
