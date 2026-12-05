@@ -24,6 +24,7 @@ cc_library(
         ":case-missing-default-rule",
         ":constraint-name-style-rule",
         ":create-object-name-match-rule",
+        ":default-nettype-rule",
         ":dff-name-style-rule",
         ":disable-statement-rule",
         ":endif-comment-rule",
@@ -1623,6 +1624,36 @@ cc_test(
         ":constraint-name-style-rule",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "default-nettype-rule",
+    srcs = ["default-nettype-rule.cc"],
+    hdrs = ["default-nettype-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:token-stream-lint-rule",
+        "//verible/common/text:token-info",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/strings",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "default-nettype-rule_test",
+    srcs = ["default-nettype-rule_test.cc"],
+    deps = [
+        ":default-nettype-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:token-stream-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
         "@googletest//:gtest",
