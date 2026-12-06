@@ -27,6 +27,7 @@ BRANCHES_TO_UPDATE=(
     "unpacked_arrays_rule"
     "enum_name_declaration_style"
     "default_nettype"
+    "preserve_syntax_diagnostics"
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"

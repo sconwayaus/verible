@@ -106,9 +106,9 @@
   - [ ] Resolve a bare modport export to its provider definition. Cover `export receive` with a connected module defining `task bus.receive` and verify that the export resolves without treating the interface port as a class qualifier.
   - [ ] Preserve the source type of simple modport signal aliases. With `input .message(payload)` and a struct-typed `payload`, resolve `bus.message.ready` to the struct field and keep `bus.message` linked to the modport alias declaration.
 
-- [ ] Fix syntax error highlighting when the source contains a macro invocation. This would be a new PR, so add a new branch.
+- [x] Preserve the original syntax diagnostic when a macro-expansion retry fails. Feature branch `preserve_syntax_diagnostics` is based on `master`.
 
-  In this example, the diagnostic highlights `` `TEST ``. It should point to the missing semicolon after `assign a = 1`.
+  In this example, a preprocessing diagnostic at `` `TEST `` masked the syntax diagnostic at `endmodule`, where the parser encounters the incomplete assignment.
 
   ```systemverilog
   `TEST
@@ -118,3 +118,5 @@
       assign a = 1
   endmodule
   ```
+
+- [ ] Report the missing semicolon after `assign a = 1` at the insertion point in the example above.
