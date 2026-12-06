@@ -16,12 +16,14 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/base/attributes.h"
@@ -157,13 +159,14 @@ TEST(ReferenceComponentTest, MatchesMetatypeTest) {
       EXPECT_TRUE(status.ok()) << status.message();
     }
   }
-  {  // kCallable matches only kFunction and kTask
+  {  // kCallable matches subroutines and assertions
     const ReferenceComponent component{
         .identifier = "",
         .ref_type = ReferenceType::kUnqualified,
         .required_metatype = SymbolMetaType::kCallable};
     for (const auto &other :
-         {SymbolMetaType::kFunction, SymbolMetaType::kTask}) {
+         {SymbolMetaType::kFunction, SymbolMetaType::kTask,
+          SymbolMetaType::kProperty, SymbolMetaType::kSequence}) {
       const auto status = component.MatchesMetatype(other);
       EXPECT_TRUE(status.ok()) << status.message();
     }
@@ -843,21 +846,16 @@ TEST_F(BuildSymbolTableTest, GenerateForVariableScope) {
 
   MUST_ASSIGN_LOOKUP_SYMBOL(module_node, root_symbol, "m");
 
-  // Module has one child: the generate for loop scope (anonymous).
+  // The generated block is addressable by name in the enclosing module.
   ASSERT_EQ(module_node.Children().size(), 1);
-  const SymbolTableNode &for_scope(module_node.Children().begin()->second);
-  EXPECT_EQ(for_scope.Value().metatype, SymbolMetaType::kGenerateLoop);
+  MUST_ASSIGN_LOOKUP_SYMBOL(for_scope, module_node, "gen_blk");
+  EXPECT_EQ(for_scope_info.metatype, SymbolMetaType::kGenerateLoop);
 
   // 'i' is declared in the for-loop scope.
   MUST_ASSIGN_LOOKUP_SYMBOL(var_i, for_scope, "i");
   EXPECT_EQ(var_i_info.metatype, SymbolMetaType::kGenvar);
 
-  // The generate for-loop body (begin...end) creates another nested scope
-  // containing 'j'.
-  MUST_ASSIGN_LOOKUP_SYMBOL(body_block, for_scope, "gen_blk");
-  EXPECT_EQ(body_block_info.metatype, SymbolMetaType::kGenerate);
-
-  MUST_ASSIGN_LOOKUP_SYMBOL(var_j, body_block, "j");
+  MUST_ASSIGN_LOOKUP_SYMBOL(var_j, for_scope, "j");
   EXPECT_EQ(var_j_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 
   {
@@ -9893,6 +9891,268 @@ TEST_F(BuildSymbolTableTest, InterfaceDeclarationWithPorts) {
     symbol_table.Resolve(&resolve_diagnostics);  // nothing to resolve
     EXPECT_EMPTY_STATUSES(resolve_diagnostics);
   }
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceMemberDeclarationScopes) {
+  TestVerilogSourceFile src("bus_if.sv", R"(
+module endpoint;
+endmodule
+interface bus_if #(parameter int WIDTH = 4)(input logic clk);
+  wire net_member;
+  logic [WIDTH-1:0] data;
+  localparam int LIMIT = WIDTH;
+  typedef enum logic {IDLE, BUSY} state_t;
+  state_t state = IDLE;
+  function int fetch(input int index);
+    int local_copy;
+    local_copy = index + LIMIT;
+    return local_copy;
+  endfunction
+  task put;
+    input int arg, extra;
+    int local_copy;
+    local_copy = arg + extra;
+  endtask
+  endpoint inst();
+  if (WIDTH > 0) begin : lane
+    logic ready;
+  end
+  for (genvar i = 0; i < WIDTH; ++i) begin : channel
+    wire active = data[i];
+  end
+  clocking cb @(posedge clk);
+    input data, sampled = state;
+  endclocking
+  default clocking cb;
+  sequence seq(logic sig);
+    sig;
+  endsequence
+  property prop(logic sig);
+    logic local_sig;
+    sig |-> local_sig;
+  endproperty
+  assert property (prop(data));
+  covergroup coverage(input int sample_value) @(posedge clk);
+    coverpoint sample_value;
+  endgroup
+endinterface
+module top;
+  bus_if bus(.clk(1'b0));
+  initial begin
+    bus.put(1, 2);
+    if (bus.lane.ready && bus.channel[0].active && bus.cb.sampled) begin end
+  end
+endmodule
+)");
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  ASSERT_TRUE(build_diagnostics.empty()) << build_diagnostics.front();
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(bus, symbol_table.Root(), "bus_if");
+  for (const auto &[name, metatype] :
+       std::initializer_list<std::pair<std::string_view, SymbolMetaType>>{
+           {"clk", SymbolMetaType::kDataNetVariableInstance},
+           {"net_member", SymbolMetaType::kDataNetVariableInstance},
+           {"data", SymbolMetaType::kDataNetVariableInstance},
+           {"WIDTH", SymbolMetaType::kParameter},
+           {"LIMIT", SymbolMetaType::kParameter},
+           {"state_t", SymbolMetaType::kTypeAlias},
+           {"IDLE", SymbolMetaType::kTypeAlias},
+           {"BUSY", SymbolMetaType::kTypeAlias},
+           {"state", SymbolMetaType::kDataNetVariableInstance},
+           {"fetch", SymbolMetaType::kFunction},
+           {"put", SymbolMetaType::kTask},
+           {"inst", SymbolMetaType::kDataNetVariableInstance},
+           {"lane", SymbolMetaType::kGenerate},
+           {"channel", SymbolMetaType::kGenerateLoop},
+           {"cb", SymbolMetaType::kClocking},
+           {"seq", SymbolMetaType::kSequence},
+           {"prop", SymbolMetaType::kProperty},
+           {"coverage", SymbolMetaType::kCovergroup},
+       }) {
+    MUST_ASSIGN_LOOKUP_SYMBOL(member, bus, name);
+    EXPECT_EQ(member_info.metatype, metatype) << name;
+  }
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch, bus, "fetch");
+  MUST_ASSIGN_LOOKUP_SYMBOL(index, fetch, "index");
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch_local, fetch, "local_copy");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put, bus, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(arg, put, "arg");
+  MUST_ASSIGN_LOOKUP_SYMBOL(extra, put, "extra");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_local, put, "local_copy");
+  MUST_ASSIGN_LOOKUP_SYMBOL(lane, bus, "lane");
+  MUST_ASSIGN_LOOKUP_SYMBOL(ready, lane, "ready");
+  MUST_ASSIGN_LOOKUP_SYMBOL(channel, bus, "channel");
+  MUST_ASSIGN_LOOKUP_SYMBOL(active, channel, "active");
+  MUST_ASSIGN_LOOKUP_SYMBOL(genvar, channel, "i");
+  MUST_ASSIGN_LOOKUP_SYMBOL(clock, bus, "cb");
+  MUST_ASSIGN_LOOKUP_SYMBOL(sampled, clock, "sampled");
+  MUST_ASSIGN_LOOKUP_SYMBOL(seq, bus, "seq");
+  MUST_ASSIGN_LOOKUP_SYMBOL(seq_arg, seq, "sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop, bus, "prop");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop_arg, prop, "sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop_local, prop, "local_sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(coverage, bus, "coverage");
+  MUST_ASSIGN_LOOKUP_SYMBOL(sample_value, coverage, "sample_value");
+  for (const std::string_view name :
+       {"index", "arg", "extra", "local_copy", "ready", "sampled", "sig",
+        "local_sig", "sample_value"}) {
+    EXPECT_EQ(bus.Find(name), bus.end()) << name;
+  }
+
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  EXPECT_EMPTY_STATUSES(resolve_diagnostics);
+  const auto refs = fetch_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(argument_ref, refs, "index");
+  EXPECT_EQ(argument_ref->components->Value().resolved_symbol, &index);
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceModportMemberReferences) {
+  constexpr std::string_view source = R"(
+module aaa_consumer(bus_if #(.WIDTH(2)).reader restricted, next_port,
+                    bus_if unrestricted);
+  bus_if bus_inst(.clk(1'b0));
+  wrapper_if wrapper();
+  virtual interface bus_if #(.WIDTH(4)).reader view;
+  virtual bus_if whole;
+  initial begin
+    bus_inst.put(1);
+    restricted.put(1);
+    bus_inst.reader.put(1);
+    bus_inst.writer.receive(1);
+    if (view.cb.data && restricted.valid && unrestricted.data && whole.data &&
+        next_port.data && wrapper.inner.data)
+      if (restricted.fetch(1) && restricted.data) begin end
+  end
+endmodule
+module nonansi(port_with_modport, plain_port);
+  bus_if.reader port_with_modport;
+  bus_if plain_port;
+  initial if (port_with_modport.data && plain_port.data) begin end
+endmodule
+interface bus_if #(parameter int WIDTH = 4)(input logic clk);
+  logic [WIDTH-1:0] data;
+  logic enabled;
+  function int fetch(input int index);
+    return index;
+  endfunction
+  task put(input int value);
+  endtask
+  clocking cb @(posedge clk);
+    input data;
+  endclocking
+  modport reader(input data, .valid(enabled && data[0]), clocking cb,
+                 import fetch, import task put(input int value)),
+          writer(output .data(data), export task receive(input int value));
+endinterface
+interface wrapper_if;
+  bus_if inner(.clk(1'b0));
+endinterface
+)";
+  TestVerilogSourceFile src("bus_if.sv", source);
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  ASSERT_TRUE(build_diagnostics.empty()) << build_diagnostics.front();
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(bus, symbol_table.Root(), "bus_if");
+  MUST_ASSIGN_LOOKUP_SYMBOL(data, bus, "data");
+  MUST_ASSIGN_LOOKUP_SYMBOL(enabled, bus, "enabled");
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch, bus, "fetch");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put, bus, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(clock, bus, "cb");
+  MUST_ASSIGN_LOOKUP_SYMBOL(width, bus, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(reader, bus, "reader");
+  MUST_ASSIGN_LOOKUP_SYMBOL(writer, bus, "writer");
+  EXPECT_EQ(reader_info.metatype, SymbolMetaType::kModport);
+  EXPECT_EQ(writer_info.metatype, SymbolMetaType::kModport);
+  MUST_ASSIGN_LOOKUP_SYMBOL(valid, reader, "valid");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_prototype, reader, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_formal, put_prototype, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(receive, writer, "receive");
+  MUST_ASSIGN_LOOKUP_SYMBOL(receive_formal, receive, "value");
+  EXPECT_EQ(bus.Find("valid"), bus.end());
+  EXPECT_EQ(bus.Find("receive"), bus.end());
+
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  EXPECT_EMPTY_STATUSES(resolve_diagnostics);
+
+  const auto expect_reference = [&](std::string_view spelling,
+                                    const SymbolTableNode &target) {
+    const size_t start = source.find(spelling);
+    ASSERT_NE(start, std::string_view::npos) << spelling;
+    const std::string_view name = *target.Key();
+    const size_t offset = spelling.rfind(name);
+    ASSERT_NE(offset, std::string_view::npos) << spelling;
+    const auto *position =
+        src.GetTextStructure()->Contents().data() + start + offset;
+    const ReferenceComponent *match = nullptr;
+    symbol_table.Root().ApplyPreOrder([&](const SymbolInfo &info) {
+      for (const auto &ref : info.local_references_to_bind) {
+        verible::ApplyPreOrder(*ref.components,
+                               [&](const ReferenceComponent &c) {
+                                 if (c.identifier.data() == position)
+                                   match = &c;
+                               });
+      }
+    });
+    ASSERT_NE(match, nullptr) << spelling;
+    EXPECT_EQ(match->resolved_symbol, &target) << spelling;
+  };
+  expect_reference(".WIDTH(2)", width);
+  expect_reference("#(.WIDTH(2)).reader restricted", reader);
+  expect_reference("bus_if.reader port_with_modport", reader);
+  expect_reference(".WIDTH(4)", width);
+  expect_reference("#(.WIDTH(4)).reader", reader);
+  expect_reference("bus_inst.put(1)", put);
+  expect_reference("bus_inst.reader.put(1)", put);
+  expect_reference("restricted.put(1)", put);
+  expect_reference("bus_inst.writer.receive(1)", receive);
+  expect_reference("view.cb", clock);
+  expect_reference("view.cb.data", data);
+  expect_reference("restricted.valid", valid);
+  expect_reference("unrestricted.data", data);
+  expect_reference("next_port.data", data);
+  expect_reference("port_with_modport.data", data);
+  expect_reference("plain_port.data", data);
+  expect_reference("wrapper.inner.data", data);
+  expect_reference("whole.data", data);
+  expect_reference("restricted.fetch(1)", fetch);
+  expect_reference("restricted.data)", data);
+  expect_reference("input data, .valid", data);
+  expect_reference(".data(data)", data);
+  expect_reference(".valid(enabled", enabled);
+  expect_reference("import fetch", fetch);
+  expect_reference("import task put(", put);
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceModportLimitsMemberLookup) {
+  TestVerilogSourceFile src("bus_if.sv", R"(
+interface bus_if;
+  logic visible, hidden;
+  modport reader(input visible);
+endinterface
+module consumer(bus_if.reader bus);
+  wire selected = bus.visible;
+  wire excluded = bus.hidden;
+endmodule
+)");
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  EXPECT_EMPTY_STATUSES(build_diagnostics);
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  ASSIGN_MUST_HAVE_UNIQUE(error, resolve_diagnostics);
+  EXPECT_EQ(error.code(), absl::StatusCode::kNotFound);
+  EXPECT_THAT(error.message(), HasSubstr("No member symbol \"hidden\""));
 }
 
 TEST_F(BuildSymbolTableTest, InterfaceDeclarationMultiple) {
