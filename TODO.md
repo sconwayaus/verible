@@ -99,7 +99,7 @@
 
   Add symbol-table regression tests for declaration scope and reference resolution within the interface and through instances, typed interface ports with and without a modport, and virtual interface handles. Verify that Go to Definition and Find References work across files for modports and the members exposed through them.
 
-  Code review follow-ups:
+  The four code review follow-ups are very low priority. I don't use these constructs.
 
   - [ ] Preserve separate scopes for a named generate loop's header and body. Add a regression where the loop bound refers to an interface parameter and a body-local parameter of the same name shadows it only within the body. The named block should still be reachable hierarchically.
   - [ ] Reuse extern prototype arguments when indexing legacy body-style argument declarations in out-of-line methods. Cover `extern task foo(input int value);` followed by `task C::foo;` with `input int value;` in its body. The body reference should resolve to the prototype argument without a duplicate-symbol diagnostic.
