@@ -21,7 +21,6 @@
 #include <memory>
 #include <ostream>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "absl/log/die_if_null.h"
@@ -233,7 +232,7 @@ VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(std::string_view text,
                           return token.phase ==
                                  verible::AnalysisPhase::kParsePhase;
                         })) {
-          original_syntax_error = std::move(parser);
+          original_syntax_error.swap(parser);
         }
       }
       if (!preprocess_filter_branches) {
