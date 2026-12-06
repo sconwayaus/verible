@@ -14,9 +14,6 @@ BRANCHES_TO_MERGE=(
     # "origin/module_name_style_rule"
     # "origin/file-header-rule"
 
-    # Enable once the interface member indexing feature is ready to merge.
-    # "origin/interface_member_indexing"
-
     # This is just vscode extension changes which I don't need
     # "origin/vscode_gen_project_file"
 
@@ -32,6 +29,7 @@ BRANCHES_TO_MERGE=(
     "origin/unpacked_arrays_rule"
     "origin/enum_name_declaration_style"
     "origin/default_nettype"
+    "origin/interface_member_indexing"
 
     # fix-package_reexports branches (and includes) fix-package_imports
     # "origin/fix-package_imports"
