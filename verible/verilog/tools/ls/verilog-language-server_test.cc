@@ -2153,8 +2153,9 @@ endmodule
   ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 5, 2, 11)));
   const json modport_refs = json::parse(GetResponse());
   ASSERT_EQ(modport_refs["id"], 5);
-  CheckReferenceResults(modport_refs["result"],
-                        {ReferenceEntry({0, 18}, {0, 24}, top_uri)});
+  CheckReferenceResults(
+      modport_refs["result"],
+      json::array({ReferenceEntry({0, 18}, {0, 24}, top_uri)}));
 
   ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 6, 1, 9)));
   const json signal_refs = json::parse(GetResponse());
@@ -2167,8 +2168,9 @@ endmodule
   ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 7, 2, 31)));
   const json alias_refs = json::parse(GetResponse());
   ASSERT_EQ(alias_refs["id"], 7);
-  CheckReferenceResults(alias_refs["result"],
-                        {ReferenceEntry({2, 26}, {2, 36}, top_uri)});
+  CheckReferenceResults(
+      alias_refs["result"],
+      json::array({ReferenceEntry({2, 26}, {2, 36}, top_uri)}));
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {
