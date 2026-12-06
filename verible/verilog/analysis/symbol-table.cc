@@ -101,6 +101,11 @@ static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
       {"enum", SymbolMetaType::kEnumType},
       {"<enum constant>", SymbolMetaType::kEnumConstant},
       {"interface", SymbolMetaType::kInterface},
+      {"modport", SymbolMetaType::kModport},
+      {"clocking", SymbolMetaType::kClocking},
+      {"property", SymbolMetaType::kProperty},
+      {"sequence", SymbolMetaType::kSequence},
+      {"covergroup", SymbolMetaType::kCovergroup},
       {"genvar", SymbolMetaType::kGenvar},
       {"generate loop", SymbolMetaType::kGenerateLoop},
       {"<unspecified>", SymbolMetaType::kUnspecified},
@@ -236,6 +241,33 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kInterfaceDeclaration:
         DeclareInterface(node);
         break;
+      case NodeEnum::kModportItem:
+        DeclareNamedScope(node, verible::GetLeftmostLeaf(node),
+                          SymbolMetaType::kModport);
+        break;
+      case NodeEnum::kModportSimplePort:
+        DeclareModportSignal(node);
+        break;
+      case NodeEnum::kClockingDeclaration:
+        DeclareClocking(node);
+        break;
+      case NodeEnum::kClockingAssign:
+        DeclareClockingSignal(node);
+        break;
+      case NodeEnum::kPropertyDeclaration:
+        DeclareNamedScope(node, verible::MaybeLeaf(node[1].get()),
+                          SymbolMetaType::kProperty);
+        break;
+      case NodeEnum::kSequenceDeclaration:
+        DeclareNamedScope(node, verible::MaybeLeaf(node[1].get()),
+                          SymbolMetaType::kSequence);
+        break;
+      case NodeEnum::kCovergroupDeclaration: {
+        const auto &header = verible::SymbolCastToNode(*node[0]);
+        DeclareNamedScope(node, verible::MaybeLeaf(header[1].get()),
+                          SymbolMetaType::kCovergroup);
+        break;
+      }
       case NodeEnum::kFunctionPrototype:  // fall-through
       case NodeEnum::kFunctionDeclaration:
         DeclareFunction(node);
@@ -254,10 +286,17 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kPortList:
         DeclarePorts(node);
         break;
+      case NodeEnum::kPortDeclarationList:
+        DeclareAnsiPorts(node);
+        break;
       case NodeEnum::kModulePortDeclaration:
-      case NodeEnum::kPortItem:           // fall-through
-                                          // for function/task parameters
-      case NodeEnum::kPortDeclaration:    // fall-through
+      case NodeEnum::kPortItem:         // fall-through
+                                        // for function/task parameters
+      case NodeEnum::kPortDeclaration:  // fall-through
+      case NodeEnum::kTFPortDeclaration:
+      case NodeEnum::kPropertyPortItem:
+      case NodeEnum::kSequencePortItem:
+      case NodeEnum::kAssertionVariableDeclaration:
       case NodeEnum::kNetDeclaration:     // fall-through
       case NodeEnum::kStructUnionMember:  // fall-through
       case NodeEnum::kTypeDeclaration:    // fall-through
@@ -270,6 +309,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kTypeInfo:  // fall-through
       case NodeEnum::kDataType:
         DescendDataType(node);
+        break;
+      case NodeEnum::kInterfacePortHeader:
+      case NodeEnum::kInterfaceType:
+        DescendInterfaceType(node);
         break;
       case NodeEnum::kReference:
       case NodeEnum::kReferenceCallBase:
@@ -290,6 +333,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
         break;
       }
       case NodeEnum::kNetVariable:
+      case NodeEnum::kNetDeclarationAssignment:
         DeclareNet(node);
         break;
       case NodeEnum::kRegisterVariable:
@@ -392,6 +436,12 @@ class SymbolTable::Builder : public TreeContextVisitor {
   };
 
   void DescendReferenceExpression(const SyntaxTreeNode &reference) {
+    if (Context().DirectParentIs(NodeEnum::kInstantiationType)) {
+      // A type written as interface.modport in a non-ANSI declaration
+      // can be parsed as a reference directly under the instantiation type.
+      DescendDataType(reference);
+      return;
+    }
     // capture expressions referenced from the current scope
     if (!Context().DirectParentIs(NodeEnum::kReferenceCallBase)) {
       const CaptureDependentReference capture(this);
@@ -482,6 +532,45 @@ class SymbolTable::Builder : public TreeContextVisitor {
     // In all cases, a type is being referenced from the current scope, so add
     // it to the list of references to resolve (done by 'capture').
     VLOG(2) << "end of " << __FUNCTION__;
+  }
+
+  void DescendInterfaceType(const SyntaxTreeNode &node) {
+    const bool is_virtual = node.MatchesTag(NodeEnum::kInterfaceType);
+    const auto &interface_id = node[is_virtual ? 2 : 0];
+    const auto *interface =
+        interface_id ? verible::GetLeftmostLeaf(*interface_id) : nullptr;
+    // Generic interface ports get their type from the instance connection.
+    if (interface == nullptr ||
+        interface->get().token_enum() != verilog_tokentype::SymbolIdentifier) {
+      return;
+    }
+
+    const CaptureDependentReference capture(this);
+    reference_branch_point_ = capture.Ref().PushReferenceComponent({
+        .identifier = interface->get().text(),
+        .ref_type = ReferenceType::kUnqualified,
+        .required_metatype = SymbolMetaType::kInterface,
+    });
+    const auto *parameters = is_virtual
+                                 ? node[3].get()
+                                 : GetParamListFromUnqualifiedId(*interface_id);
+    if (parameters != nullptr) parameters->Accept(this);
+
+    const size_t modport_index = is_virtual ? 5 : 2;
+    if (modport_index < node.size()) {
+      if (const auto *modport = verible::MaybeLeaf(node[modport_index].get())) {
+        capture.Ref().PushReferenceComponent({
+            .identifier = modport->get().text(),
+            .ref_type = ReferenceType::kDirectMember,
+            .required_metatype = SymbolMetaType::kModport,
+        });
+      }
+    }
+    if (declaration_type_info_ != nullptr) {
+      declaration_type_info_->syntax_origin = &node;
+      declaration_type_info_->user_defined_type =
+          capture.Ref().LastTypeComponent();
+    }
   }
 
   void DescendActualParameterList(const SyntaxTreeNode &node) {
@@ -635,7 +724,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void HandleDirection(const SyntaxTreeLeaf &leaf) {
     if (!declaration_type_info_) return;
     if (Context().DirectParentIs(NodeEnum::kModulePortDeclaration) ||
-        Context().DirectParentIs(NodeEnum::kPortDeclaration)) {
+        Context().DirectParentIs(NodeEnum::kPortDeclaration) ||
+        Context().DirectParentIs(NodeEnum::kTFPortDeclaration)) {
       declaration_type_info_->direction = leaf.get().text();
     }
   }
@@ -682,7 +772,18 @@ class SymbolTable::Builder : public TreeContextVisitor {
         Context().DirectParentsAre(
             {NodeEnum::kUnqualifiedId,
              NodeEnum::kDataTypeImplicitBasicIdDimensions,
-             NodeEnum::kPortItem})) {
+             NodeEnum::kPortItem}) ||
+        Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId, NodeEnum::kTFVariableIdentifier}) ||
+        Context().DirectParentIs(NodeEnum::kTFVariableIdentifier) ||
+        Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId,
+             NodeEnum::kDataTypeImplicitBasicIdDimensions,
+             NodeEnum::kAssertionVariableDeclaration}) ||
+        Context().DirectParentsAre({NodeEnum::kDataTypeImplicitBasicId,
+                                    NodeEnum::kPropertyPortItem}) ||
+        Context().DirectParentsAre({NodeEnum::kDataTypeImplicitBasicId,
+                                    NodeEnum::kSequencePortItem})) {
       EmplaceTypedElementInCurrentScope(
           leaf, text, SymbolMetaType::kDataNetVariableInstance);
       // TODO(fangism): Add attributes to distinguish public ports from
@@ -705,6 +806,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
       if (decl_syntax == nullptr) return;
       SymbolTableNode *declared_function = &EmplaceTypedElementInCurrentScope(
           *decl_syntax, text, SymbolMetaType::kFunction);
+      if (current_scope_->Value().metatype == SymbolMetaType::kModport) {
+        ForwardMember(leaf, SymbolMetaType::kFunction);
+      }
       // After this point, we've registered the new function with its return
       // type, so we can switch context over to the newly declared function
       // for its port interface and definition internals.
@@ -738,10 +842,31 @@ class SymbolTable::Builder : public TreeContextVisitor {
       if (decl_syntax == nullptr) return;
       SymbolTableNode *declared_task = EmplaceElementInCurrentScope(
           *decl_syntax, text, SymbolMetaType::kTask);
+      if (current_scope_->Value().metatype == SymbolMetaType::kModport) {
+        ForwardMember(leaf, SymbolMetaType::kTask);
+      }
       // After this point, we've registered the new task,
       // so we can switch context over to the newly declared function
       // for its port interface and definition internals.
       current_scope_ = declared_task;
+      return;
+    }
+
+    if (Context().DirectParentIs(NodeEnum::kModportTFPortsDeclaration)) {
+      ForwardMember(leaf, SymbolMetaType::kCallable);
+      return;
+    }
+    if (Context().DirectParentIs(NodeEnum::kModportClockingPortsDeclaration)) {
+      ForwardMember(leaf, SymbolMetaType::kClocking);
+      return;
+    }
+    if (Context().DirectParentIs(NodeEnum::kDefaultClockingStatement)) {
+      const CaptureDependentReference capture(this);
+      capture.Ref().PushReferenceComponent({
+          .identifier = text,
+          .ref_type = ReferenceType::kUnqualified,
+          .required_metatype = SymbolMetaType::kClocking,
+      });
       return;
     }
 
@@ -915,6 +1040,13 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   bool ExtendedCallIsLast() const {
+    const auto *reference =
+        Context().NearestParentWithTag(NodeEnum::kReference);
+    const auto *extension =
+        Context().NearestParentWithTag(NodeEnum::kHierarchyExtension);
+    if (reference == nullptr || reference->back().get() != extension) {
+      return false;
+    }
     const SyntaxTreeNode *reference_call_base =
         Context().NearestParentWithTag(NodeEnum::kReferenceCallBase);
     if (reference_call_base == nullptr) return false;
@@ -1018,7 +1150,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
             {NodeEnum::kUnqualifiedId, NodeEnum::kHierarchyExtension,
              NodeEnum::kReference, NodeEnum::kReferenceCallBase})) {
       // method call like "obj.method_name(...)"
-      return SymbolMetaType::kCallable;
+      if (ExtendedCallIsLast()) return SymbolMetaType::kCallable;
       // TODO(fangism): check that method is non-static
     }
 
@@ -1305,6 +1437,23 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   void DeclareGenerateLoop(const SyntaxTreeNode &node) {
+    const auto *body = verible::MaybeNode(node[1].get());
+    const auto *begin =
+        body != nullptr && body->MatchesTag(NodeEnum::kGenerateBlock)
+            ? GetGenerateBlockBegin(*body)
+            : nullptr;
+    const auto *label =
+        begin != nullptr ? GetBeginLabelTokenInfo(*begin) : nullptr;
+    if (label != nullptr) {
+      // The loop's genvar is visible as an implicit localparam in each
+      // generated block. The label names that scope in the enclosing design.
+      auto *scope = EmplaceElementInCurrentScope(*body, label->text(),
+                                                 SymbolMetaType::kGenerateLoop);
+      const ValueSaver<SymbolTableNode *> save_scope(&current_scope_, scope);
+      if (node[0]) node[0]->Accept(this);
+      Descend(*body);
+      return;
+    }
     const std::string_view scope_name =
         current_scope_->Value().CreateAnonymousScope("generate-for");
     DeclareScopedElementAndDescend(node, scope_name,
@@ -1386,6 +1535,70 @@ class SymbolTable::Builder : public TreeContextVisitor {
     if (!token) return;
     DeclareScopedElementAndDescend(interface, token->text(),
                                    SymbolMetaType::kInterface);
+  }
+
+  void DeclareNamedScope(const SyntaxTreeNode &node, const SyntaxTreeLeaf *name,
+                         SymbolMetaType metatype) {
+    if (name != nullptr) {
+      DeclareScopedElementAndDescend(node, name->get().text(), metatype);
+    } else {
+      Descend(node);
+    }
+  }
+
+  void ForwardMember(const SyntaxTreeLeaf &name, SymbolMetaType metatype) {
+    const CaptureDependentReference capture(this);
+    const auto *reference = capture.Ref().PushReferenceComponent({
+        .identifier = name.get().text(),
+        .ref_type = ReferenceType::kEnclosingScopeMember,
+        .required_metatype = metatype,
+    });
+    current_scope_->Value().forwarded_members.try_emplace(name.get().text(),
+                                                          &reference->Value());
+  }
+
+  void DeclareModportSignal(const SyntaxTreeNode &port) {
+    if (port.size() == 1) {
+      if (const auto *name = verible::MaybeLeaf(port[0].get())) {
+        ForwardMember(*name, SymbolMetaType::kDataNetVariableInstance);
+      }
+      return;
+    }
+
+    if (const auto *name = verible::MaybeLeaf(port[1].get())) {
+      EmplaceElementInCurrentScope(*name, name->get().text(),
+                                   SymbolMetaType::kDataNetVariableInstance);
+    }
+    // The expression is written in the interface's scope. In particular,
+    // `.signal(signal)` refers to the original signal on the right.
+    Descend(port, current_scope_->Parent());
+  }
+
+  void DeclareClocking(const SyntaxTreeNode &node) {
+    const auto *name = verible::MaybeLeaf(node[2].get());
+    const auto scope_name =
+        name != nullptr
+            ? name->get().text()
+            : current_scope_->Value().CreateAnonymousScope("clocking");
+    if (node[3]) node[3]->Accept(this);  // Clock event in the enclosing scope.
+    auto *scope = EmplaceElementInCurrentScope(node, scope_name,
+                                               SymbolMetaType::kClocking);
+    if (node[5]) {
+      const ValueSaver<SymbolTableNode *> save_scope(&current_scope_, scope);
+      node[5]->Accept(this);
+    }
+  }
+
+  void DeclareClockingSignal(const SyntaxTreeNode &node) {
+    const auto *name = verible::MaybeLeaf(node[0].get());
+    if (name == nullptr) return;
+    if (!node[1]) {
+      ForwardMember(*name, SymbolMetaType::kDataNetVariableInstance);
+      return;
+    }
+    EmplaceElementInCurrentScope(*name, name->get().text(),
+                                 SymbolMetaType::kDataNetVariableInstance);
+    Descend(node, current_scope_->Parent());
   }
 
   void DeclareTask(const SyntaxTreeNode &task_node) {
@@ -1480,6 +1693,40 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
     // In all other cases, declare ports normally at the declaration site.
     Descend(port_list);
+  }
+
+  void DeclareAnsiPorts(const SyntaxTreeNode &port_list) {
+    DeclarationTypeInfo type;
+    bool has_explicit_declaration = false;
+    for (const auto &child : port_list.children()) {
+      if (!child) continue;
+      const auto *item = verible::MaybeNode(child.get());
+      if (item != nullptr && item->MatchesTag(NodeEnum::kPortDeclaration)) {
+        type = {};
+        const ValueSaver<DeclarationTypeInfo *> save_type(
+            &declaration_type_info_, &type);
+        Descend(*item);
+        has_explicit_declaration = true;
+        continue;
+      }
+      if (has_explicit_declaration && item != nullptr &&
+          item->MatchesTag(NodeEnum::kPort)) {
+        // The grammar represents a bare name in a port list as a port
+        // reference. In an ANSI list it inherits the preceding declaration.
+        const auto *port_ref = GetPortReferenceFromPort(*item);
+        const auto *name = port_ref != nullptr
+                               ? GetIdentifierFromPortReference(*port_ref)
+                               : nullptr;
+        if (name != nullptr) {
+          const ValueSaver<DeclarationTypeInfo *> save_type(
+              &declaration_type_info_, &type);
+          EmplaceTypedElementInCurrentScope(
+              *name, name->get().text(),
+              SymbolMetaType::kDataNetVariableInstance);
+        }
+      }
+      child->Accept(this);
+    }
   }
 
   // Capture the declared function's return type.
@@ -1587,7 +1834,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
 
   void DeclareNet(const SyntaxTreeNode &net_variable) {
     const SyntaxTreeLeaf *net_variable_name =
-        GetNameLeafOfNetVariable(net_variable);
+        verible::MaybeLeaf(net_variable[0].get());
     if (!net_variable_name) return;
     const std::string_view net_name(net_variable_name->get().text());
     EmplaceTypedElementInCurrentScope(net_variable, net_name,
@@ -1860,7 +2107,9 @@ absl::Status ReferenceComponent::MatchesMetatype(
       return absl::OkStatus();
     case SymbolMetaType::kCallable:
       if (found_metatype == SymbolMetaType::kFunction ||
-          found_metatype == SymbolMetaType::kTask) {
+          found_metatype == SymbolMetaType::kTask ||
+          found_metatype == SymbolMetaType::kProperty ||
+          found_metatype == SymbolMetaType::kSequence) {
         return absl::OkStatus();
       }
       break;
@@ -1996,11 +2245,26 @@ static const SymbolTableNode *CanonicalizeTypeForMemberLookup(
   return current_context;
 }
 
-// Search through base class's scopes for a symbol.
+static const SymbolTableNode *FindEnclosingMember(const SymbolTableNode &scope,
+                                                  std::string_view name) {
+  const auto *enclosing_scope = ABSL_DIE_IF_NULL(scope.Parent());
+  const auto member = enclosing_scope->Find(name);
+  return member == enclosing_scope->end() ? nullptr : &member->second;
+}
+
+// Search the scope, its forwarded members, and any base class scopes.
 static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
     const SymbolTableNode &context, std::string_view symbol) {
   const SymbolTableNode *current_context = &context;
   do {
+    const auto &forwarded = current_context->Value().forwarded_members;
+    if (const auto entry = forwarded.find(symbol); entry != forwarded.end()) {
+      const auto *member = FindEnclosingMember(*current_context, symbol);
+      if (member != nullptr &&
+          entry->second->MatchesMetatype(member->Value().metatype).ok()) {
+        return member;
+      }
+    }
     // Look directly in current scope.
     const auto found = current_context->Find(symbol);
     if (found != current_context->end()) {
@@ -2055,6 +2319,7 @@ static void ResolveReferenceComponentNodeLocal(ReferenceComponentNode *node,
   const std::string_view key(component.identifier);
   CHECK(node->Parent() == nullptr);  // is root
   // root node: lookup this symbol from its context upward
+  if (component.ref_type == ReferenceType::kEnclosingScopeMember) return;
   CHECK_EQ(component.ref_type, ReferenceType::kUnqualified);
 
   // Only try to resolve using the same scope in which the reference appeared,
@@ -2140,6 +2405,32 @@ static void ResolveDirectMember(ReferenceComponent *component,
   VLOG(2) << "end of " << __FUNCTION__;
 }
 
+// The interface declaration may be in a scope that has not been visited by
+// the resolver yet, as with a port or instance reached through another scope.
+static const SymbolTableNode *LookupInterfaceType(
+    const ReferenceComponentNode &type, const SymbolTableNode &declaration) {
+  const auto *base = type.Parent() != nullptr ? type.Parent() : &type;
+  if (base->Parent() != nullptr ||
+      base->Value().ref_type != ReferenceType::kUnqualified ||
+      declaration.Parent() == nullptr) {
+    return nullptr;
+  }
+  const auto *interface =
+      LookupSymbolUpwards(*declaration.Parent(), base->Value().identifier);
+  if (interface == nullptr ||
+      interface->Value().metatype != SymbolMetaType::kInterface) {
+    return nullptr;
+  }
+  if (base == &type) return interface;
+
+  const auto member = interface->Find(type.Value().identifier);
+  if (member == interface->end() ||
+      member->second.Value().metatype != SymbolMetaType::kModport) {
+    return nullptr;
+  }
+  return &member->second;
+}
+
 // This is the primary function that resolves references.
 // Dependent (parent) nodes must already be resolved before attempting to
 // resolve children references (guaranteed by calling this in a pre-order
@@ -2167,6 +2458,23 @@ static void ResolveReferenceComponentNode(
       ResolveImmediateMember(&component, context, diagnostics);
       break;
     }
+    case ReferenceType::kEnclosingScopeMember: {
+      const auto *member = FindEnclosingMember(context, component.identifier);
+      if (member == nullptr) {
+        // A prototype can declare a modport-local method whose implementation
+        // resides in a connected module.
+        const auto local = context.Find(component.identifier);
+        if (local != context.end()) member = &local->second;
+      }
+      if (member == nullptr) {
+        diagnostics->push_back(DiagnoseMemberSymbolResolutionFailure(
+            component.identifier, *context.Parent()));
+        break;
+      }
+      const auto status = component.ResolveSymbol(*member);
+      if (!status.ok()) diagnostics->push_back(status);
+      break;
+    }
     case ReferenceType::kDirectMember: {
       // Use parent's scope (if resolved successfully) to resolve this node.
       const ReferenceComponent &parent_component(node->Parent()->Value());
@@ -2183,6 +2491,18 @@ static void ResolveReferenceComponentNode(
       const ReferenceComponent &parent_component(node->Parent()->Value());
       const SymbolTableNode *parent_scope = parent_component.resolved_symbol;
       if (parent_scope == nullptr) return;  // leave this subtree unresolved
+
+      switch (parent_scope->Value().metatype) {
+        case SymbolMetaType::kInterface:
+        case SymbolMetaType::kModport:
+        case SymbolMetaType::kClocking:
+        case SymbolMetaType::kGenerate:
+        case SymbolMetaType::kGenerateLoop:
+          ResolveDirectMember(&component, *parent_scope, diagnostics);
+          return;
+        default:
+          break;
+      }
 
       const DeclarationTypeInfo &type_info =
           parent_scope->Value().declared_type;
@@ -2204,11 +2524,14 @@ static void ResolveReferenceComponentNode(
         return;
       }
 
-      // This referenced object's scope is not a parent of this node, and
-      // thus, not guaranteed to have been resolved first.
-      // TODO(fangism): resolve on-demand
+      // A hierarchical reference can reach a declaration before its type
+      // reference is visited.
       const SymbolTableNode *type_scope =
           type_info.user_defined_type->Value().resolved_symbol;
+      if (type_scope == nullptr) {
+        type_scope =
+            LookupInterfaceType(*type_info.user_defined_type, *parent_scope);
+      }
       if (type_scope == nullptr) return;
 
       ResolveDirectMember(&component, *type_scope, diagnostics);
@@ -2279,6 +2602,7 @@ std::ostream &operator<<(std::ostream &stream, ReferenceType ref_type) {
       {"@", ReferenceType::kUnqualified},
       {"!", ReferenceType::kImmediate},
       {"::", ReferenceType::kDirectMember},
+      {"(enclosing scope)", ReferenceType::kEnclosingScopeMember},
       {".", ReferenceType::kMemberOfTypeOfParent},
   });
   return kReferenceTypeNames.Unparse(ref_type, stream);
