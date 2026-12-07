@@ -320,6 +320,12 @@ struct SymbolInfo {
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
 
+  // Multiple declarations of the same name in this scope.
+  bool has_conflicting_declaration = false;
+
+  // A modport alias of a single signal in the enclosing interface.
+  std::string_view aliased_signal;
+
   // What is the type associated with this symbol?
   // Only applicable to typed elements: variables, nets, instances,
   // typedefs, etc.
@@ -448,6 +454,9 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
+// Complete the member names of a resolved interface, modport or struct.
+std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
+
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,
 // or in a unified table across all translation units.
@@ -505,8 +514,10 @@ class SymbolTable {
   // not attempt to resolve the symbols.
   // The ordering of translation units processing is implementation defined,
   // and should not be relied upon, but this only maatters when there are
-  // duplicate definitions among translation units.
-  void Build(std::vector<absl::Status> *diagnostics);
+  // duplicate definitions among translation units. An optional replacement
+  // supplies a temporary parse for the translation unit with the same path.
+  void Build(std::vector<absl::Status> *diagnostics,
+             VerilogSourceFile *replacement = nullptr);
 
   // Lookup all symbol references, and bind references where successful.
   // Only attempt to resolve after merging symbol tables.

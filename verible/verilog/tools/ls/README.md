@@ -22,6 +22,7 @@ progress
   - [o] Provide useful information on hover
         ([#1187](https://github.com/chipsalliance/verible/issues/1187))
         Experimental right now, enable with `--lsp_enable_hover`
+  - [x] Complete interface, modport, and struct members after `.`.
   - [x] Find definition of a symbol even if in another file (check [Configuring the Language Server for a project](#configuring-the-language-server-for-a-project)).
   - [x] Find references of a symbol even if in another file (check [Configuring the Language Server for a project](#configuring-the-language-server-for-a-project)).
   - [ ] Find declaration of a symbol even if in another file.
