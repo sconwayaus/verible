@@ -66,6 +66,11 @@ enum class SymbolMetaType {
   kEnumType,
   kEnumConstant,
   kInterface,
+  kModport,
+  kClocking,
+  kProperty,
+  kSequence,
+  kCovergroup,
   kGenvar,
   kGenerateLoop,
 
@@ -73,7 +78,7 @@ enum class SymbolMetaType {
   // and are used for validating metatypes of symbol references.
 
   kUnspecified,  // matches all of the above (any type)
-  kCallable,     // matches only kFunction or kTask
+  kCallable,     // matches functions, tasks, properties, and sequences
 };
 
 std::ostream &operator<<(std::ostream &, SymbolMetaType);
@@ -92,6 +97,10 @@ enum class ReferenceType {
   // upward search.  This is suitable for out-of-line definitions, where the
   // base (in "base::member") must be resolved in only the enclosing scope.
   kImmediate,
+
+  // A member exposed by a modport or clocking block, declared in its
+  // enclosing scope.
+  kEnclosingScopeMember,
 
   // ::id (for packages, and class static members)
   // These symbols are resolved by searching in the parent symbol's
@@ -339,6 +348,12 @@ struct SymbolInfo {
   // TODO: extend to support multiple-implementation and interface-class
   // multiple inheritance.
   DeclarationTypeInfo parent_type;
+
+  // Unaliased members exposed by a modport or clocking block. Keep the
+  // reference to the enclosing declaration so external uses share its
+  // definition and reference locations.
+  std::map<std::string_view, const ReferenceComponent *, std::less<>>
+      forwarded_members;
 
   // Collection of references to resolve and bind that appear in the same
   // context. There is no sequential ordering dependency among these references,

@@ -2114,6 +2114,65 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
       << "Invalid result size for id:  ";
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, InterfaceModportNavigation) {
+  constexpr std::string_view bus_source = R"(interface bus_if;
+  logic data;
+  modport reader(input data, .alias_data(data));
+endinterface
+)";
+  constexpr std::string_view top_source = R"(module top(bus_if.reader bus);
+  wire plain_data = bus.data;
+  wire renamed_data = bus.alias_data;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_if.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile bus_file(root_dir, bus_source,
+                                                        "bus_if.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string bus_uri = PathToLSPUri(bus_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, 0, 20)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2,
+                                          {2, 10}, {2, 16}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 3, 1, 26)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {1, 8},
+                                          {1, 12}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 4, 2, 28)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {2, 30}, {2, 40}, bus_uri);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(bus_uri, bus_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 5, 2, 11)));
+  const json modport_refs = json::parse(GetResponse());
+  ASSERT_EQ(modport_refs["id"], 5);
+  CheckReferenceResults(
+      modport_refs["result"],
+      json::array({ReferenceEntry({0, 18}, {0, 24}, top_uri)}));
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 6, 1, 9)));
+  const json signal_refs = json::parse(GetResponse());
+  ASSERT_EQ(signal_refs["id"], 6);
+  CheckReferenceResults(signal_refs["result"],
+                        {ReferenceEntry({2, 23}, {2, 27}, bus_uri),
+                         ReferenceEntry({2, 41}, {2, 45}, bus_uri),
+                         ReferenceEntry({1, 24}, {1, 28}, top_uri)});
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 7, 2, 31)));
+  const json alias_refs = json::parse(GetResponse());
+  ASSERT_EQ(alias_refs["id"], 7);
+  CheckReferenceResults(
+      alias_refs["result"],
+      json::array({ReferenceEntry({2, 26}, {2, 36}, top_uri)}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {
   // Create sample file and make sure diagnostics do not have errors
   std::string top_uri = PathToLSPUri(std::string_view(root_dir + "/top.sv"));
