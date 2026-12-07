@@ -2380,6 +2380,276 @@ TEST_F(BuildSymbolTableTest, ReferenceOneParameterFromRootToPackage) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, PackageImportsInNestedScopes) {
+  TestVerilogSourceFile src("imports.sv", R"(
+localparam int BANKS = 2;
+package defaults;
+  typedef logic state_t;
+  parameter int WIDTH = 4;
+  parameter int DEPTH = 8;
+endpackage
+package overrides;
+  parameter int WIDTH = 16;
+endpackage
+module consumer import defaults::*; ();
+  import overrides::WIDTH;
+  state_t state;
+  if (1) begin : inner
+    localparam int WIDTH = 32;
+    localparam int local_width = WIDTH;
+    localparam int depth_from_package = DEPTH;
+    localparam int bank_count = BANKS;
+  end
+  localparam int imported_width = WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+
+  const SymbolTableNode &root = symbol_table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(banks, root, "BANKS");
+  MUST_ASSIGN_LOOKUP_SYMBOL(defaults, root, "defaults");
+  MUST_ASSIGN_LOOKUP_SYMBOL(overrides, root, "overrides");
+  MUST_ASSIGN_LOOKUP_SYMBOL(state_type, defaults, "state_t");
+  MUST_ASSIGN_LOOKUP_SYMBOL(depth, defaults, "DEPTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(override_width, overrides, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, root, "consumer");
+  MUST_ASSIGN_LOOKUP_SYMBOL(state, consumer, "state");
+  MUST_ASSIGN_LOOKUP_SYMBOL(inner, consumer, "inner");
+  MUST_ASSIGN_LOOKUP_SYMBOL(local_width, inner, "WIDTH");
+
+  ASSERT_NE(state_info.declared_type.user_defined_type, nullptr);
+  const auto consumer_refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(width_ref, consumer_refs, "WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(import_ref, consumer_refs, "overrides");
+
+  symbol_table.ResolveLocallyOnly();
+  EXPECT_EQ(import_ref->components->Value().resolved_symbol, nullptr);
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+
+  std::ostringstream import_path;
+  ReferenceNodeFullPath(import_path, *import_ref->LastLeaf());
+  EXPECT_EQ(import_path.str(), "import overrides[package]::WIDTH");
+
+  EXPECT_EQ(state_info.declared_type.user_defined_type->Value().resolved_symbol,
+            &state_type);
+  EXPECT_EQ(width_ref->LastLeaf()->Value().resolved_symbol, &override_width);
+  EXPECT_EQ(import_ref->components->Value().resolved_symbol, &overrides);
+  EXPECT_EQ(import_ref->LastLeaf()->Value().resolved_symbol, &override_width);
+  const auto inner_refs = inner_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(inner_width_ref, inner_refs, "WIDTH");
+  EXPECT_EQ(inner_width_ref->LastLeaf()->Value().resolved_symbol, &local_width);
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(depth_ref, inner_refs, "DEPTH");
+  EXPECT_EQ(depth_ref->LastLeaf()->Value().resolved_symbol, &depth);
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(bank_count_ref, inner_refs, "BANKS");
+  EXPECT_EQ(bank_count_ref->LastLeaf()->Value().resolved_symbol, &banks);
+}
+
+TEST_F(BuildSymbolTableTest, PackageReexportsResolveToOriginalDeclaration) {
+  TestVerilogSourceFile src("package_export.sv", R"(
+package defaults;
+  parameter int WIDTH = 8;
+  parameter int DEPTH = 16;
+endpackage
+package alternate_config;
+  parameter int WIDTH = 32;
+endpackage
+package selected_config;
+  import defaults::*, alternate_config::*;
+  export defaults::WIDTH;
+  localparam int SELECTED_WIDTH = WIDTH;
+endpackage
+package public_config;
+  import defaults::*, selected_config::*;
+  export selected_config::*;
+  function automatic int data_width();
+    return WIDTH;
+  endfunction
+endpackage
+package board_config;
+  import public_config::WIDTH, defaults::DEPTH;
+  export *::*;
+endpackage
+module consumer;
+  import board_config::DEPTH, public_config::*;
+  localparam int BUS_WIDTH = WIDTH;
+  localparam int BUFFER_DEPTH = DEPTH;
+  localparam int QUALIFIED_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+
+  const SymbolTableNode &root = symbol_table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(defaults, root, "defaults");
+  MUST_ASSIGN_LOOKUP_SYMBOL(width, defaults, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(depth, defaults, "DEPTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(selected_config, root, "selected_config");
+  const auto export_refs =
+      selected_config_info.LocalReferencesMapViewForTesting();
+  const auto &default_refs = export_refs.at("defaults");
+  ASSERT_EQ(default_refs.size(), 2);
+  const auto export_ref = std::find_if(
+      default_refs.begin(), default_refs.end(), [](const auto *ref) {
+        return ref->components->Value().ref_type ==
+               ReferenceType::kPackageExport;
+      });
+  ASSERT_NE(export_ref, default_refs.end());
+  EXPECT_EQ((*export_ref)->LastLeaf()->Value().resolved_symbol, &width);
+  std::ostringstream export_path;
+  ReferenceNodeFullPath(export_path, *(*export_ref)->LastLeaf());
+  EXPECT_EQ(export_path.str(), "export defaults[package]::WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(selected_width_ref, export_refs, "WIDTH");
+  EXPECT_EQ(selected_width_ref->LastLeaf()->Value().resolved_symbol, &width);
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, root, "consumer");
+  const auto refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(width_ref, refs, "WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(depth_ref, refs, "DEPTH");
+  EXPECT_EQ(width_ref->LastLeaf()->Value().resolved_symbol, &width);
+  EXPECT_EQ(depth_ref->LastLeaf()->Value().resolved_symbol, &depth);
+  const auto &board_refs = refs.at("board_config");
+  ASSERT_EQ(board_refs.size(), 2);
+  for (const auto *ref : board_refs) {
+    const auto &member = ref->LastLeaf()->Value();
+    EXPECT_EQ(member.resolved_symbol,
+              member.identifier == "WIDTH" ? &width : &depth);
+  }
+}
+
+TEST_F(BuildSymbolTableTest, PackageExportsRequireAnActualImport) {
+  TestVerilogSourceFile src("unused_exports.sv", R"(
+package defaults;
+  parameter int WIDTH = 8;
+  parameter int DEPTH = 16;
+  parameter int CHANNELS = 2;
+endpackage
+package board_limits;
+  parameter int MAX_LANES = 16;
+endpackage
+package public_config;
+  import defaults::*;
+  import board_limits::MAX_LANES;
+  export defaults::*;
+  localparam int DATA_WIDTH = WIDTH;
+  function automatic int channel_count(int CHANNELS);
+    return CHANNELS;
+  endfunction
+endpackage
+package invalid_config;
+  export defaults::WIDTH;
+endpackage
+module consumer;
+  localparam int BUS_WIDTH = public_config::WIDTH;
+  localparam int UNUSED_DEPTH = public_config::DEPTH;
+  localparam int SHADOWED_COUNT = public_config::CHANNELS;
+  localparam int PRIVATE_LANES = public_config::MAX_LANES;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 4);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("DEPTH"));
+  EXPECT_THAT(diagnostics[1].message(), HasSubstr("CHANNELS"));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("MAX_LANES"));
+  EXPECT_THAT(diagnostics[3].message(), HasSubstr("without a matching import"));
+}
+
+TEST_F(BuildSymbolTableTest, CyclicPackageExportsLeaveMissingNameUnresolved) {
+  TestVerilogSourceFile src("cyclic_exports.sv", R"(
+package board_config;
+  import platform_config::*;
+  export platform_config::WIDTH;
+endpackage
+package platform_config;
+  import board_config::*;
+  export board_config::WIDTH;
+endpackage
+module consumer;
+  localparam int BUS_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 3);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("platform_config::WIDTH"));
+  EXPECT_THAT(diagnostics[1].message(),
+              HasSubstr("No member symbol \"WIDTH\""));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("board_config::WIDTH"));
+}
+
+TEST_F(BuildSymbolTableTest, PackageReexportsDiagnoseConflictingDeclarations) {
+  TestVerilogSourceFile src("conflicting_exports.sv", R"(
+package low_power_config;
+  parameter int WIDTH = 8;
+endpackage
+package high_speed_config;
+  parameter int WIDTH = 32;
+endpackage
+package board_config;
+  import low_power_config::*, high_speed_config::*;
+  export low_power_config::WIDTH, high_speed_config::WIDTH;
+endpackage
+module consumer;
+  import board_config::*;
+  localparam int BUS_WIDTH = WIDTH;
+  localparam int QUALIFIED_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 4);
+  for (const auto &diagnostic : diagnostics) {
+    EXPECT_THAT(diagnostic.message(),
+                HasSubstr("Ambiguous imported symbol \"WIDTH\""));
+  }
+}
+
+TEST_F(BuildSymbolTableTest, PackageImportLookupFailures) {
+  TestVerilogSourceFile src("invalid_imports.sv", R"(
+package first;
+  parameter int VALUE = 1;
+endpackage
+package second;
+  parameter int VALUE = 2;
+endpackage
+module consumer;
+  import unknown::*, first::*, second::*, first::MISSING;
+  localparam int result = VALUE;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 3);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("unknown"));
+  EXPECT_THAT(diagnostics[1].message(), HasSubstr("MISSING"));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("Ambiguous imported symbol"));
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, symbol_table.Root(), "consumer");
+  const auto refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(value_ref, refs, "VALUE");
+  EXPECT_EQ(value_ref->LastLeaf()->Value().resolved_symbol, nullptr);
+}
+
 TEST_F(BuildSymbolTableTest,
        ReferenceOneParameterFromRootToPackageNoSuchMember) {
   TestVerilogSourceFile src("foobar.sv",
