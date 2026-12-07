@@ -209,6 +209,10 @@ TEST_F(SymbolTableHandlerTest, FindReferencesToPackageEnumConstant) {
   constexpr std::string_view package_source = R"(package state_pkg;
   typedef enum logic {IDLE, BUSY} state_t;
 endpackage
+package public_state_pkg;
+  import state_pkg::*;
+  export state_pkg::state_t, state_pkg::IDLE;
+endpackage
 )";
   constexpr std::string_view consumer_source = R"(module wildcard_user;
   import state_pkg::*;
@@ -223,6 +227,11 @@ endmodule
 module qualified_user;
   state_pkg::state_t state;
   assign state = state_pkg::IDLE;
+endmodule
+module reexport_user;
+  import public_state_pkg::state_t;
+  state_t state;
+  assign state = public_state_pkg::IDLE;
 endmodule
 )";
   const verible::file::testing::ScopedTestFile filelist(
@@ -249,10 +258,12 @@ endmodule
 
   const std::vector<verible::lsp::Location> expected = {
       {{package_uri}, {{1, 22}, {1, 26}}},
+      {{package_uri}, {{5, 40}, {5, 44}}},
       {{consumer_uri}, {{3, 17}, {3, 21}}},
       {{consumer_uri}, {{6, 40}, {6, 44}}},
       {{consumer_uri}, {{8, 17}, {8, 21}}},
       {{consumer_uri}, {{12, 28}, {12, 32}}},
+      {{consumer_uri}, {{17, 35}, {17, 39}}},
   };
   const auto same_location = [](const auto &left, const auto &right) {
     return left.uri == right.uri &&
