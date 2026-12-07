@@ -101,6 +101,8 @@ enum class ReferenceType {
   // A member exposed by a modport or clocking block, declared in its
   // enclosing scope.
   kEnclosingScopeMember,
+  // The package name in an import declaration is resolved at the root.
+  kPackageImport,
 
   // ::id (for packages, and class static members)
   // These symbols are resolved by searching in the parent symbol's
@@ -339,9 +341,12 @@ struct SymbolInfo {
   // Is this class-member static or non-static?
   // Is this definition complete or only a forward declaration?
 
-  // TODO(fangism): imported symbols and namespaces
-  // Applicable to packages, classes, modules.
-  // These should be looked up when searching for symbols (without copying).
+  // TODO(fangism): honor declaration order when looking up imported symbols
+  // and namespaces, and handle package exports.
+
+  // Roots of package import references owned by local_references_to_bind.
+  // An explicit import has one child naming the imported member.
+  std::vector<const ReferenceComponentNode *> package_imports;
 
   // For elements with inheritance only: this points to a base class.
   // Currently limited to single-inheritance.
