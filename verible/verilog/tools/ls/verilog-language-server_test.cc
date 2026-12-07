@@ -2249,8 +2249,9 @@ endmodule
     const auto edit_start = position(source, start + start_in_expression);
     const auto edit_end = position(source, start + end_in_expression);
     for (size_t i = 0; i < labels.size(); ++i) {
-      EXPECT_EQ(result[i]["label"], labels[i]);
-      EXPECT_EQ(result[i]["textEdit"]["newText"], labels[i]);
+      const json expected_label(labels[i]);
+      EXPECT_EQ(result[i]["label"], expected_label);
+      EXPECT_EQ(result[i]["textEdit"]["newText"], expected_label);
       EXPECT_EQ(
           result[i]["textEdit"]["range"],
           (json{{"start",
