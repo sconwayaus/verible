@@ -15,10 +15,13 @@
 #ifndef VERIBLE_VERILOG_ANALYSIS_CHECKERS_PACKAGE_FILENAME_RULE_H_
 #define VERIBLE_VERILOG_ANALYSIS_CHECKERS_PACKAGE_FILENAME_RULE_H_
 
+#include <memory>
 #include <set>
+#include <string>
 #include <string_view>
 
 #include "absl/status/status.h"
+#include "re2/re2.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/text-structure-lint-rule.h"
 #include "verible/common/text/text-structure.h"
@@ -29,13 +32,15 @@ namespace analysis {
 
 // PackageFilenameRule detects when the package name does not match filename
 // (modulo optional _pkg suffix, which is removed before name comparison).
+// InterfaceNameStyleRule checks that all interface names follow
+// a naming convention matching a regex pattern.
 class PackageFilenameRule : public verible::TextStructureLintRule {
  public:
   using rule_type = verible::TextStructureLintRule;
 
   static const LintRuleDescriptor &GetDescriptor();
 
-  PackageFilenameRule() = default;
+  PackageFilenameRule();
 
   absl::Status Configure(std::string_view configuration) final;
   void Lint(const verible::TextStructureView &, std::string_view) final;
@@ -48,6 +53,15 @@ class PackageFilenameRule : public verible::TextStructureLintRule {
 
   // Collection of found violations.
   std::set<verible::LintViolation> violations_;
+
+  // A regex to check the style against
+  std::unique_ptr<re2::RE2> style_regex_;
+
+  // An optional filename suffix
+  std::string optional_filename_suffix;
+
+  std::string kMessageFilename;
+  std::string kMessagePackageName;
 };
 
 }  // namespace analysis
