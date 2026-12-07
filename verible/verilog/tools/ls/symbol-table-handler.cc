@@ -36,6 +36,7 @@
 #include "verible/common/lsp/lsp-file-utils.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/strings/line-column-map.h"
+#include "verible/common/strings/utf8.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
@@ -47,6 +48,9 @@
 #include "verible/verilog/analysis/verilog-analyzer.h"
 #include "verible/verilog/analysis/verilog-filelist.h"
 #include "verible/verilog/analysis/verilog-project.h"
+#include "verible/verilog/parser/verilog-lexer.h"
+#include "verible/verilog/parser/verilog-token-classifications.h"
+#include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/tools/ls/lsp-conversion.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 
@@ -269,6 +273,132 @@ const SymbolTableNode *SymbolTableHandler::ScanSymbolTreeForDefinition(
   return nullptr;
 }
 
+static const ReferenceComponentNode *FindMemberReference(
+    const ReferenceComponentNode &ref, std::string_view token) {
+  if (ref.Value().ref_type == ReferenceType::kMemberOfTypeOfParent &&
+      ref.Value().identifier.data() == token.data() &&
+      ref.Value().identifier.size() == token.size()) {
+    return &ref;
+  }
+  for (const auto &child : ref.Children()) {
+    if (const auto *match = FindMemberReference(child, token)) return match;
+  }
+  return nullptr;
+}
+
+static const ReferenceComponentNode *FindMemberReference(
+    const SymbolTableNode &root, std::string_view token) {
+  for (const auto &ref : root.Value().local_references_to_bind) {
+    if (const auto *match = FindMemberReference(*ref.components, token)) {
+      return match;
+    }
+  }
+  for (const auto &[name, child] : root.Children()) {
+    if (const auto *match = FindMemberReference(child, token)) return match;
+  }
+  return nullptr;
+}
+
+std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
+    const verible::lsp::TextDocumentPositionParams &params,
+    const BufferTrackerContainer &parsed_buffers) {
+  const auto *tracker =
+      parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
+  if (!curr_project_ || !tracker || !tracker->current()) return {};
+
+  const auto &text = tracker->current()->parser().Data();
+  const verible::LineColumn cursor{params.position.line,
+                                   params.position.character};
+  if (cursor.line < 0 || cursor.column <= 0 ||
+      static_cast<size_t>(cursor.line) >= text.Lines().size()) {
+    return {};
+  }
+  const auto line = text.Lines()[cursor.line];
+  if (cursor.column > verible::utf8_len(line)) return {};
+
+  auto token = text.FindTokenAt(cursor);
+  if (token.token_enum() != SymbolIdentifier) {
+    token = text.FindTokenAt({cursor.line, cursor.column - 1});
+  }
+  const bool has_member = token.token_enum() == SymbolIdentifier;
+  const auto range = has_member ? text.GetRangeForToken(token)
+                                : verible::LineColumnRange{cursor, cursor};
+  auto before = range.start;
+  if (before.line != cursor.line || range.end.line != cursor.line) return {};
+  while (before.column > 0) {
+    --before.column;
+    token = text.FindTokenAt(before);
+    if (!IsWhitespace(static_cast<verilog_tokentype>(token.token_enum())))
+      break;
+  }
+  if (token.token_enum() != '.') return {};
+
+  const auto offset = [&](const verible::LineColumn &position) {
+    return text.GetLineColumnMap().OffsetAtLine(position.line) + line.size() -
+           verible::utf8_substr(line, position.column).size();
+  };
+  const auto contents = text.Contents();
+  const auto start = offset(range.start);
+  const auto length = offset(range.end) - start;
+  const auto prefix = contents.substr(start, offset(cursor) - start);
+  const auto make_items = [&](const ReferenceComponentNode &member) {
+    std::vector<verible::lsp::CompletionItem> items;
+    for (const auto name : GetMemberNames(*member.Parent())) {
+      if (!name.starts_with(prefix)) continue;
+      items.push_back({
+          .label = std::string(name),
+          .sortText = "0" + std::string(name),
+          .textEdit = {.range = RangeFromLineColumn(range),
+                       .newText = std::string(name)},
+      });
+    }
+    return items;
+  };
+
+  if (has_member) {
+    Prepare();
+    if (const auto *ref = FindMemberReference(symbol_table_->Root(),
+                                              contents.substr(start, length))) {
+      return make_items(*ref);
+    }
+  } else {
+    LoadProjectFileList(curr_project_->TranslationUnitRoot());
+  }
+
+  // The parser drops the expression containing a dangling dot. Fill in the
+  // member in a temporary copy so the CST supplies the receiver, including
+  // any dimensions and the enclosing lexical scope.
+  constexpr std::string_view kPlaceholder = "verible_completion_member";
+  std::string source(contents);
+  source.replace(start, length, kPlaceholder);
+  for (const auto &next :
+       text.TokenRangeSpanningOffsets(start + length, contents.size())) {
+    auto kind = static_cast<verilog_tokentype>(next.token_enum());
+    if (IsWhitespace(kind) || IsComment(kind)) continue;
+    // After a dot, the lexer treats keywords as identifiers. Re-lex this
+    // token on its own to detect a block terminator after a missing semicolon.
+    if (kind == SymbolIdentifier) {
+      VerilogLexer lexer(next.text());
+      kind = static_cast<verilog_tokentype>(lexer.DoNextToken().token_enum());
+    }
+    if (IsEndKeyword(kind)) source.insert(start + kPlaceholder.size(), "; ");
+    break;
+  }
+  const auto path = LSPUriToPath(params.textDocument.uri);
+  const auto relative = curr_project_->GetRelativePathToSource(path);
+  const auto recovered =
+      VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
+  ParsedVerilogSourceFile replacement(relative, path, *recovered);
+  SymbolTable completion_table(curr_project_.get());
+  std::vector<absl::Status> diagnostics;
+  completion_table.Build(&diagnostics, &replacement);
+  completion_table.Resolve(&diagnostics);
+  const auto member =
+      recovered->Data().Contents().substr(start, kPlaceholder.size());
+  const auto *ref = FindMemberReference(completion_table.Root(), member);
+  return ref ? make_items(*ref) : std::vector<verible::lsp::CompletionItem>{};
+}
+
 void SymbolTableHandler::Prepare() {
   LoadProjectFileList(curr_project_->TranslationUnitRoot());
   if (files_dirty_) BuildProjectSymbolTable();
@@ -412,6 +542,25 @@ const verible::Symbol *SymbolTableHandler::FindDefinitionSymbol(
   return nullptr;
 }
 
+// An enum constant has a scope-visible alias and a declaration in the
+// anonymous enum scope. Both represent the same source declaration.
+static const SymbolTableNode *CanonicalReferenceTarget(
+    const SymbolTableNode *symbol) {
+  if (symbol == nullptr ||
+      symbol->Value().metatype != SymbolMetaType::kTypeAlias) {
+    return symbol;
+  }
+  const auto *type = symbol->Value().declared_type.user_defined_type;
+  if (type == nullptr) return symbol;
+  const auto *target = type->Value().resolved_symbol;
+  if (target != nullptr &&
+      target->Value().metatype == SymbolMetaType::kEnumConstant &&
+      target->Value().syntax_origin == symbol->Value().syntax_origin) {
+    return target;
+  }
+  return symbol;
+}
+
 std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
     const verible::lsp::ReferenceParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
@@ -426,7 +575,7 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
     return {};
   }
   std::vector<verible::lsp::Location> locations;
-  CollectReferences(&root, node, &locations);
+  CollectReferences(&root, CanonicalReferenceTarget(node), &locations);
   return locations;
 }
 
@@ -468,7 +617,7 @@ SymbolTableHandler::FindRenameLocationsAndCreateEdits(
   std::vector<verible::lsp::Location> locations;
   locations.push_back(location.value());
   std::vector<verible::lsp::TextEdit> textedits;
-  CollectReferences(&root, node, &locations);
+  CollectReferences(&root, CanonicalReferenceTarget(node), &locations);
   if (locations.empty()) return {};
   std::map<std::string_view, std::vector<verible::lsp::TextEdit>>
       file_edit_pairs;
@@ -499,11 +648,13 @@ SymbolTableHandler::FindRenameLocationsAndCreateEdits(
   edit.changes = file_edit_pairs;
   return edit;
 }
+
 void SymbolTableHandler::CollectReferencesReferenceComponents(
     const ReferenceComponentNode *ref, const SymbolTableNode *ref_origin,
     const SymbolTableNode *definition_node,
     std::vector<verible::lsp::Location> *references) {
-  if (ref->Value().resolved_symbol == definition_node) {
+  if (CanonicalReferenceTarget(ref->Value().resolved_symbol) ==
+      definition_node) {
     const auto loc = GetLocationFromSymbolName(ref->Value().identifier,
                                                ref_origin->Value().file_origin);
     if (loc) references->push_back(*loc);

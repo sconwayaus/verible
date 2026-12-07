@@ -66,6 +66,11 @@ enum class SymbolMetaType {
   kEnumType,
   kEnumConstant,
   kInterface,
+  kModport,
+  kClocking,
+  kProperty,
+  kSequence,
+  kCovergroup,
   kGenvar,
   kGenerateLoop,
 
@@ -73,7 +78,7 @@ enum class SymbolMetaType {
   // and are used for validating metatypes of symbol references.
 
   kUnspecified,  // matches all of the above (any type)
-  kCallable,     // matches only kFunction or kTask
+  kCallable,     // matches functions, tasks, properties, and sequences
 };
 
 std::ostream &operator<<(std::ostream &, SymbolMetaType);
@@ -92,6 +97,18 @@ enum class ReferenceType {
   // upward search.  This is suitable for out-of-line definitions, where the
   // base (in "base::member") must be resolved in only the enclosing scope.
   kImmediate,
+
+  // The package name in an import declaration is resolved at the root.
+  kPackageImport,
+
+  // A package export starts at the root. A named export must match an import
+  // in the exporting package.
+  kPackageExport,
+  kPackageExportMember,
+
+  // A member exposed by a modport or clocking block, declared in its
+  // enclosing scope.
+  kEnclosingScopeMember,
 
   // ::id (for packages, and class static members)
   // These symbols are resolved by searching in the parent symbol's
@@ -309,6 +326,12 @@ struct SymbolInfo {
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
 
+  // Multiple declarations of the same name in this scope.
+  bool has_conflicting_declaration = false;
+
+  // A modport alias of a single signal in the enclosing interface.
+  std::string_view aliased_signal;
+
   // What is the type associated with this symbol?
   // Only applicable to typed elements: variables, nets, instances,
   // typedefs, etc.
@@ -330,15 +353,27 @@ struct SymbolInfo {
   // Is this class-member static or non-static?
   // Is this definition complete or only a forward declaration?
 
-  // TODO(fangism): imported symbols and namespaces
-  // Applicable to packages, classes, modules.
-  // These should be looked up when searching for symbols (without copying).
+  // Roots of package import references owned by local_references_to_bind.
+  // An explicit import has one child naming the imported member.
+  std::vector<const ReferenceComponentNode *> package_imports;
+
+  struct PackageExport {
+    std::string_view package;  // "*" for export *::*.
+    std::string_view name;     // "*" for a wildcard export.
+  };
+  std::vector<PackageExport> package_exports;
 
   // For elements with inheritance only: this points to a base class.
   // Currently limited to single-inheritance.
   // TODO: extend to support multiple-implementation and interface-class
   // multiple inheritance.
   DeclarationTypeInfo parent_type;
+
+  // Unaliased members exposed by a modport or clocking block. Keep the
+  // reference to the enclosing declaration so external uses share its
+  // definition and reference locations.
+  std::map<std::string_view, const ReferenceComponent *, std::less<>>
+      forwarded_members;
 
   // Collection of references to resolve and bind that appear in the same
   // context. There is no sequential ordering dependency among these references,
@@ -428,6 +463,9 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
+// Complete the member names of a resolved interface, modport or struct.
+std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
+
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,
 // or in a unified table across all translation units.
@@ -485,8 +523,10 @@ class SymbolTable {
   // not attempt to resolve the symbols.
   // The ordering of translation units processing is implementation defined,
   // and should not be relied upon, but this only maatters when there are
-  // duplicate definitions among translation units.
-  void Build(std::vector<absl::Status> *diagnostics);
+  // duplicate definitions among translation units. An optional replacement
+  // supplies a temporary parse for the translation unit with the same path.
+  void Build(std::vector<absl::Status> *diagnostics,
+             VerilogSourceFile *replacement = nullptr);
 
   // Lookup all symbol references, and bind references where successful.
   // Only attempt to resolve after merging symbol tables.

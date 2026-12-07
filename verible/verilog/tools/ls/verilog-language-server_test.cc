@@ -2114,6 +2114,278 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
       << "Invalid result size for id:  ";
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, MemberCompletionAndDefinition) {
+  constexpr std::string_view package_source = R"(package packet_pkg;
+  typedef struct packed { logic ready; int length; } header_t;
+  typedef header_t header_alias_t;
+  typedef struct packed { header_alias_t header; } packet_t;
+endpackage
+package other_pkg;
+  typedef struct packed { bit other; } packet_t;
+endpackage
+)";
+  constexpr std::string_view interface_source = R"(interface bus_if;
+  logic valid, hidden;
+  packet_pkg::header_t header;
+  packet_pkg::header_t headers[2];
+  modport client(input valid, header, .message(header));
+endinterface
+)";
+  constexpr std::string_view header_source = R"(typedef struct packed {
+  int from_header;
+} included_t;
+)";
+  constexpr std::string_view top_source =
+      R"(module top(bus_if.client bus, bus_if plain);
+  import packet_pkg::*;
+  import packet_pkg::header_t;
+  `include "fields.svh"
+  bus_if local_bus();
+  bus_if buses[2]();
+  packet_t packet, packets[2];
+  packet_pkg::header_t qualified_header;
+  header_t imported_header;
+  included_t included;
+  int i, j;
+  wire out;
+  assign out = buses[i].headers[j].ready + bus.valid + bus.header.ready
+               + bus.message.length + packet.header.length + included.from_header;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_bus.sv\nz_packet.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "z_packet.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "z_bus.sv");
+  const verible::file::testing::ScopedTestFile header_file(
+      root_dir, header_source, "fields.svh");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(
+      init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
+      json::array({"."}));
+  EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  const auto check_definition =
+      [&](std::string_view receiver, std::string_view member,
+          std::string_view declaration, std::string_view declaration_prefix,
+          const verible::file::testing::ScopedTestFile &file) {
+        SCOPED_TRACE(absl::StrCat(receiver, member));
+        const auto use = top_source.find(absl::StrCat(receiver, member));
+        const auto definition =
+            declaration.find(absl::StrCat(declaration_prefix, member));
+        ASSERT_NE(use, std::string_view::npos);
+        ASSERT_NE(definition, std::string_view::npos);
+        const auto cursor = position(top_source, use + receiver.size());
+        const auto start = definition + declaration_prefix.size();
+        ASSERT_OK(SendRequest(
+            DefinitionRequest(top_uri, 2, cursor.line, cursor.column)));
+        CheckDefinitionResponseSingleDefinition(
+            json::parse(GetResponse()), 2, position(declaration, start),
+            position(declaration, start + member.size()),
+            PathToLSPUri(file.filename()));
+      };
+  check_definition("buses[i].", "headers", interface_source,
+                   "packet_pkg::header_t ", interface_file);
+  check_definition("buses[i].headers[j].", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "valid", interface_source, "logic ", interface_file);
+  check_definition("bus.", "header", interface_source, "packet_pkg::header_t ",
+                   interface_file);
+  check_definition("bus.header.", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "message", interface_source, ".", interface_file);
+  check_definition("bus.message.", "length", package_source, "int ",
+                   package_file);
+  check_definition("packet.", "header", package_source, "header_alias_t ",
+                   package_file);
+  check_definition("packet.header.", "length", package_source, "int ",
+                   package_file);
+  check_definition("included.", "from_header", header_source, "int ",
+                   header_file);
+
+  const auto change = [&](const std::string &uri, std::string_view source) {
+    const json notification = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto check_completion = [&](std::string_view expression,
+                                    size_t cursor_in_expression,
+                                    size_t start_in_expression,
+                                    size_t end_in_expression, int trigger,
+                                    std::vector<std::string_view> labels) {
+    SCOPED_TRACE(expression);
+    const auto start = top_source.find("assign out = ") + 13;
+    std::string source(top_source.substr(0, start));
+    source.append(expression);
+    source.append("\nendmodule\n");
+    change(top_uri, source);
+    const auto cursor = position(source, start + cursor_in_expression);
+    json request = json::parse(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 3, cursor.line, cursor.column));
+    request["params"]["context"] = {{"triggerKind", trigger}};
+    if (trigger == 2) request["params"]["context"]["triggerCharacter"] = ".";
+    ASSERT_OK(SendRequest(request.dump()));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    const auto &result = response["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    ASSERT_EQ(result.size(), labels.size()) << result;
+    const auto edit_start = position(source, start + start_in_expression);
+    const auto edit_end = position(source, start + end_in_expression);
+    for (size_t i = 0; i < labels.size(); ++i) {
+      EXPECT_EQ(result[i]["label"], labels[i]);
+      EXPECT_EQ(result[i]["textEdit"]["newText"], labels[i]);
+      EXPECT_EQ(
+          result[i]["textEdit"]["range"],
+          (json{{"start",
+                 {{"line", edit_start.line}, {"character", edit_start.column}}},
+                {"end",
+                 {{"line", edit_end.line}, {"character", edit_end.column}}}}));
+    }
+  };
+
+  check_completion("bus.;", 4, 4, 4, 2, {"header", "message", "valid"});
+  check_completion("bus.;", 4, 4, 4, 1, {"header", "message", "valid"});
+  check_completion("bus.va;", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.", 4, 4, 4, 2, {"header", "message", "valid"});
+  check_completion("bus.va", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.valid;", 6, 4, 9, 1, {"valid"});
+  check_completion("local_bus.;", 10, 10, 10, 2,
+                   {"client", "header", "headers", "hidden", "valid"});
+  check_completion("plain.;", 6, 6, 6, 2,
+                   {"client", "header", "headers", "hidden", "valid"});
+  check_completion("bus.header.;", 11, 11, 11, 2, {"length", "ready"});
+  check_completion("bus.message.;", 12, 12, 12, 2, {"length", "ready"});
+  check_completion("packet.header.;", 14, 14, 14, 2, {"length", "ready"});
+  check_completion("packets[i].;", 11, 11, 11, 2, {"header"});
+  check_completion("buses[i].headers[j].;", 20, 20, 20, 2, {"length", "ready"});
+  check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
+  check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
+  check_completion("included.;", 9, 9, 9, 2, {"from_header"});
+  check_completion("bus.hidden.;", 11, 11, 11, 2, {});
+  check_completion("missing.;", 8, 8, 8, 2, {});
+  check_completion("i.;", 2, 2, 2, 2, {});
+  check_completion("0; // bus.", 10, 10, 10, 2, {});
+
+  const std::string header_uri = PathToLSPUri(header_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(header_uri, header_source)));
+  GetResponse();
+  change(header_uri,
+         "typedef struct packed { int unsaved_field; } included_t;\n");
+  check_completion("included.;", 9, 9, 9, 2, {"unsaved_field"});
+
+  const std::string package_uri = PathToLSPUri(package_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_source)));
+  GetResponse();
+  change(package_uri,
+         absl::StrReplaceAll(package_source, {{"packet_t", "old_packet_t"}}));
+  check_completion("packets[i].;", 11, 11, 11, 2, {});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
+  constexpr std::string_view source = R"(package first_pkg;
+  typedef struct packed { int first; } value_t;
+endpackage
+package second_pkg;
+  typedef struct packed { int second; } value_t;
+endpackage
+module top;
+  import first_pkg::*;
+  import second_pkg::*;
+  value_t item;
+  first_pkg::value_t duplicate;
+  second_pkg::value_t duplicate;
+  assign out = item.;
+  assign out = duplicate.;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 12, 20)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 13, 25)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, InterfaceModportNavigation) {
+  constexpr std::string_view bus_source = R"(interface bus_if;
+  logic data;
+  modport reader(input data, .alias_data(data));
+endinterface
+)";
+  constexpr std::string_view top_source = R"(module top(bus_if.reader bus);
+  wire plain_data = bus.data;
+  wire renamed_data = bus.alias_data;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_if.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile bus_file(root_dir, bus_source,
+                                                        "bus_if.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string bus_uri = PathToLSPUri(bus_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, 0, 20)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2,
+                                          {2, 10}, {2, 16}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 3, 1, 26)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {1, 8},
+                                          {1, 12}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 4, 2, 28)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {2, 30}, {2, 40}, bus_uri);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(bus_uri, bus_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 5, 2, 11)));
+  const json modport_refs = json::parse(GetResponse());
+  ASSERT_EQ(modport_refs["id"], 5);
+  CheckReferenceResults(
+      modport_refs["result"],
+      json::array({ReferenceEntry({0, 18}, {0, 24}, top_uri)}));
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 6, 1, 9)));
+  const json signal_refs = json::parse(GetResponse());
+  ASSERT_EQ(signal_refs["id"], 6);
+  CheckReferenceResults(signal_refs["result"],
+                        {ReferenceEntry({2, 23}, {2, 27}, bus_uri),
+                         ReferenceEntry({2, 41}, {2, 45}, bus_uri),
+                         ReferenceEntry({1, 24}, {1, 28}, top_uri)});
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 7, 2, 31)));
+  const json alias_refs = json::parse(GetResponse());
+  ASSERT_EQ(alias_refs["id"], 7);
+  CheckReferenceResults(
+      alias_refs["result"],
+      json::array({ReferenceEntry({2, 26}, {2, 36}, top_uri)}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {
   // Create sample file and make sure diagnostics do not have errors
   std::string top_uri = PathToLSPUri(std::string_view(root_dir + "/top.sv"));
