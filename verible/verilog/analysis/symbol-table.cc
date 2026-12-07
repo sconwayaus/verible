@@ -2626,6 +2626,32 @@ static void ResolveDirectMember(ReferenceComponent *component,
   VLOG(2) << "end of " << __FUNCTION__;
 }
 
+// The interface declaration may be in a scope that has not been visited by
+// the resolver yet, as with a port or instance reached through another scope.
+static const SymbolTableNode *LookupInterfaceType(
+    const ReferenceComponentNode &type, const SymbolTableNode &declaration) {
+  const auto *base = type.Parent() != nullptr ? type.Parent() : &type;
+  if (base->Parent() != nullptr ||
+      base->Value().ref_type != ReferenceType::kUnqualified ||
+      declaration.Parent() == nullptr) {
+    return nullptr;
+  }
+  const auto interface =
+      LookupSymbolUpwards(*declaration.Parent(), base->Value().identifier);
+  if (!interface.ok() || *interface == nullptr ||
+      (*interface)->Value().metatype != SymbolMetaType::kInterface) {
+    return nullptr;
+  }
+  if (base == &type) return *interface;
+
+  const auto member = (*interface)->Find(type.Value().identifier);
+  if (member == (*interface)->end() ||
+      member->second.Value().metatype != SymbolMetaType::kModport) {
+    return nullptr;
+  }
+  return &member->second;
+}
+
 // A chain can reach a declaration before its type reference is visited. Use
 // the declaration's lexical scope to resolve the type path in that case.
 static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
@@ -2638,10 +2664,8 @@ static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
     if (component.ref_type != ReferenceType::kUnqualified) return nullptr;
     const auto found = LookupSymbolUpwards(context, component.identifier);
     if (found.ok()) target = *found;
-  } else if (const auto *parent = LookupTypePath(*type.Parent(), context)) {
-    // A dot in a type path denotes an interface modport.
-    if (component.ref_type == ReferenceType::kDirectMember ||
-        parent->Value().metatype == SymbolMetaType::kInterface) {
+  } else if (component.ref_type == ReferenceType::kDirectMember) {
+    if (const auto *parent = LookupTypePath(*type.Parent(), context)) {
       const auto found = LookupDirectMember(*parent, component.identifier);
       if (found.ok()) target = *found;
     }
@@ -2655,6 +2679,11 @@ static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
 static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node) {
   const auto *ref = node.Value().declared_type.user_defined_type;
   if (ref == nullptr || node.Parent() == nullptr) return nullptr;
+  if (ref->Value().resolved_symbol != nullptr)
+    return ref->Value().resolved_symbol;
+  if (ref->Value().ref_type == ReferenceType::kMemberOfTypeOfParent) {
+    return LookupInterfaceType(*ref, node);
+  }
   return LookupTypePath(*ref, *node.Parent());
 }
 
