@@ -106,6 +106,18 @@
   - [ ] Resolve a bare modport export to its provider definition. Cover `export receive` with a connected module defining `task bus.receive` and verify that the export resolves without treating the interface port as a class qualifier.
   - [ ] Preserve the source type of simple modport signal aliases. With `input .message(payload)` and a struct-typed `payload`, resolve `bus.message.ready` to the struct field and keep `bus.message` linked to the modport alias declaration.
 
+- [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
+
+  Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
+
+- [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
+
+  `SymbolTable` already opens literal `include` targets and visits their syntax trees when they parse independently. Its `EnterIncludeFile` comment points to preprocessing for headers that fail standalone parsing. Assess the existing `VerilogPreprocess` include and macro expansion support as the starting point.
+
+  Apply the project's include paths and macro definitions before parsing the combined token stream. Handle nested includes and conditional branches, and retain original file and token locations so Go to Definition and Find References work across include boundaries. Test a header containing a fragment that only parses at its include site and a guarded header whose declarations are referenced from the including file.
+
+  Verible's developer notes call out directives inside macro expansions and propose a standalone preprocessing test suite. The language server discussion covers file lists as input to project-wide symbol resolution. [SystemVerilog Preprocessor (#183)](https://github.com/chipsalliance/verible/issues/183) · [Language server project configuration (#1188)](https://github.com/chipsalliance/verible/issues/1188) · [Parser design](doc/parser_design.md)
+
 - [x] Preserve the original syntax diagnostic when a macro-expansion retry fails. Feature branch `preserve_syntax_diagnostics` is based on `master`.
 
   In this example, a preprocessing diagnostic at `` `TEST `` masked the syntax diagnostic at `endmodule`, where the parser encounters the incomplete assignment.
