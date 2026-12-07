@@ -2617,16 +2617,16 @@ static const SymbolTableNode *LookupInterfaceType(
       declaration.Parent() == nullptr) {
     return nullptr;
   }
-  const auto *interface =
+  const auto interface =
       LookupSymbolUpwards(*declaration.Parent(), base->Value().identifier);
-  if (interface == nullptr ||
-      interface->Value().metatype != SymbolMetaType::kInterface) {
+  if (!interface.ok() || *interface == nullptr ||
+      (*interface)->Value().metatype != SymbolMetaType::kInterface) {
     return nullptr;
   }
-  if (base == &type) return interface;
+  if (base == &type) return *interface;
 
-  const auto member = interface->Find(type.Value().identifier);
-  if (member == interface->end() ||
+  const auto member = (*interface)->Find(type.Value().identifier);
+  if (member == (*interface)->end() ||
       member->second.Value().metatype != SymbolMetaType::kModport) {
     return nullptr;
   }
