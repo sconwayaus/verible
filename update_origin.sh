@@ -36,6 +36,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_member_completion interface_member_indexing fix-package_reexports"
     "lsp_argument_hints lsp_member_completion"
     "lsp_completion_kind lsp_member_completion"
+    "lsp_package_enum_completion lsp_completion_kind lsp_argument_hints"
     "clang-json-comparison-check"
 )
 
