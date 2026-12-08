@@ -2613,6 +2613,181 @@ endmodule
   check_completion("u.snapshot().", json::array({"ready"}));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, ObjectAndBuiltinMemberCompletion) {
+  constexpr std::string_view types_source = R"(package types;
+  typedef union packed {
+    int raw;
+    struct packed { logic [31:0] word; } decoded;
+  } data_t;
+  typedef int index_t;
+  class z_base;
+    int public_field;
+    protected int protected_field;
+    local int local_field;
+    protected function int protected_method();
+      return 0;
+    endfunction
+    local function int local_method();
+      return 0;
+    endfunction
+    function int base_access(z_base peer);
+      return peer.local_field;
+    endfunction
+  endclass
+  class a_child extends z_base;
+    int own_field;
+    function int child_access();
+      return this.protected_field;
+    endfunction
+    function int base_view();
+      return super.protected_field;
+    endfunction
+  endclass
+  class broken extends broken::missing;
+    int field;
+  endclass
+endpackage
+)";
+  constexpr std::string_view top_source = R"(module top;
+  types::a_child obj;
+  types::broken broken_handle;
+  types::data_t payload;
+  typedef int row_t[];
+  row_t rows[2];
+  int pending[$:4];
+  int lookup[string];
+  int keyed[types::index_t];
+  int by_integral[*];
+  int fixed[3];
+  typedef string text_t;
+  text_t message;
+  typedef enum {IDLE, BUSY} state_t;
+  state_t state;
+  covergroup cg(input int left, right);
+    axis: coverpoint left;
+    coverpoint right;
+    combo: cross axis, right;
+  endgroup
+  cg cov = new(0, 0);
+  initial cov.combo.option.weight = 1;
+  function types::data_t build();
+    build.raw = 0;
+  endfunction
+  wire out = obj.public_field + payload.decoded.word;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_types.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile types_file(
+      root_dir, types_source, "z_types.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string types_uri = PathToLSPUri(types_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  const auto check_navigation = [&](std::string_view path,
+                                    std::string_view name,
+                                    const std::string &decl_uri,
+                                    std::string_view decl_source,
+                                    std::string_view decl_prefix) {
+    SCOPED_TRACE(path);
+    const auto decl_offset = decl_source.find(absl::StrCat(decl_prefix, name));
+    const auto use_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(use_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + decl_prefix.size();
+    const auto use_start = use_offset + path.size() - name.size();
+    const auto decl = position(decl_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(decl_source, decl_start + name.size()), decl_uri);
+    ASSERT_OK(
+        SendRequest(ReferencesRequest(decl_uri, 3, decl.line, decl.column)));
+    CheckReferenceResults(
+        json::parse(GetResponse())["result"],
+        json::array({ReferenceEntry(
+            use, position(top_source, use_start + name.size()), top_uri)}));
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(types_uri, types_source)));
+  GetResponse();
+  check_navigation("obj.public_field", "public_field", types_uri, types_source,
+                   "int ");
+  check_navigation("payload.decoded.word", "word", types_uri, types_source,
+                   "[31:0] ");
+  check_navigation("cov.combo", "combo", top_uri, top_source, "");
+
+  const auto check_completion =
+      [&](const std::string &uri, std::string_view source,
+          std::string_view original, std::string_view expression,
+          const json &expected) {
+        SCOPED_TRACE(expression);
+        const auto offset = source.find(original);
+        ASSERT_NE(offset, std::string_view::npos);
+        std::string edited(source);
+        edited.replace(offset, original.size(), expression);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", edited}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        const auto cursor = position(edited, offset + expression.size());
+        ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 4, cursor.line, cursor.column)));
+        const json result = json::parse(GetResponse())["result"];
+        ASSERT_TRUE(result.is_array()) << result;
+        json labels = json::array();
+        for (const auto &item : result) labels.push_back(item["label"]);
+        EXPECT_EQ(labels, expected);
+      };
+  const auto complete_top = [&](std::string_view expression,
+                                const json &expected) {
+    check_completion(top_uri, top_source, "obj.public_field", expression,
+                     expected);
+  };
+  complete_top("payload.", json::array({"decoded", "raw"}));
+  complete_top("payload.decoded.", json::array({"word"}));
+  complete_top("obj.", json::array({"base_access", "base_view", "child_access",
+                                    "own_field", "public_field"}));
+  complete_top("broken_handle.", json::array({"field"}));
+  complete_top("cov.", json::array({"axis", "combo", "get_coverage",
+                                    "get_inst_coverage", "right", "sample",
+                                    "set_inst_name", "start", "stop"}));
+  complete_top("rows[0].si", json::array({"size"}));
+  complete_top("rows.si", json::array());
+  complete_top("rows[0][1].si", json::array());
+  complete_top("pending.pu", json::array({"push_back", "push_front"}));
+  complete_top("lookup.ne", json::array({"next"}));
+  complete_top("keyed.ne", json::array({"next"}));
+  complete_top("by_integral.ne", json::array());
+  complete_top("fixed.si", json::array());
+  complete_top("fixed.so", json::array({"sort"}));
+  complete_top("fixed.find",
+               json::array({"find", "find_first", "find_first_index",
+                            "find_index", "find_last", "find_last_index"}));
+  complete_top("message.le", json::array({"len"}));
+  complete_top("message[0].le", json::array());
+  complete_top("state.na", json::array({"name"}));
+  complete_top("cg.sa", json::array());
+  check_completion(top_uri, top_source, "build.raw", "build.r",
+                   json::array({"raw"}));
+  check_completion(types_uri, types_source, "peer.local_field", "peer.lo",
+                   json::array({"local_field", "local_method"}));
+  check_completion(types_uri, types_source, "this.protected_field", "this.pr",
+                   json::array({"protected_field", "protected_method"}));
+  check_completion(types_uri, types_source, "super.protected_field", "super.pr",
+                   json::array({"protected_field", "protected_method"}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;

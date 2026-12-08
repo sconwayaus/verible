@@ -64,6 +64,7 @@ enum class SymbolMetaType {
   kFunction,  // includes constructors
   kTask,
   kStruct,
+  kUnion,
   kEnumType,
   kEnumConstant,
   kInterface,
@@ -73,6 +74,7 @@ enum class SymbolMetaType {
   kSequence,
   kAssertion,
   kCovergroup,
+  kCoverageItem,
   kGenvar,
   kGenerateLoop,
 
@@ -164,6 +166,9 @@ struct ReferenceComponent {
 
   // A following dot selects a member of the call result.
   bool is_call = false;
+
+  // Number of single-element subscripts applied to this component.
+  size_t selected_dimensions = 0;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
@@ -266,6 +271,9 @@ struct DeclarationTypeInfo {
   // which can be recovered by StringSpanOfSymbol(const verible::Symbol&).
   const verible::Symbol *syntax_origin = nullptr;
 
+  // Unpacked dimensions written on this declaration, before following aliases.
+  const verible::SyntaxTreeNode *unpacked_dimensions = nullptr;
+
   // holds optional string_view describing direction of the port
   std::string_view direction;
 
@@ -305,6 +313,8 @@ struct DeclarationTypeInfo {
 
 std::ostream &operator<<(std::ostream &, const DeclarationTypeInfo &);
 
+enum class ClassMemberVisibility { kPublic, kProtected, kLocal };
+
 // This data type holds information about what each SystemVerilog symbol is.
 // An alternative implementation could be done using an abstract base class,
 // and subclasses for each element type.
@@ -336,6 +346,8 @@ struct SymbolInfo {
 
   // Multiple declarations of the same name in this scope.
   bool has_conflicting_declaration = false;
+
+  ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
 
   // A modport alias of a single signal in the enclosing interface.
   std::string_view aliased_signal;
@@ -472,7 +484,8 @@ using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
 // Complete member names of a resolved scope or object type.
-std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
+std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
+                                             const SymbolTableNode &context);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,

@@ -10,13 +10,7 @@
 - Added cross-file completion through module and interface instances, labeled generate blocks, and clocking blocks. Indexed generate paths use the block's declared members for any index. Completion preserves modport visibility and works in unfinished continuous assignments. Go-to-definition and find-references use the same source declarations.
 - Added hierarchical completion and navigation through named `begin` and `fork` blocks and through task and function scopes. These paths expose static variables, including variables with inherited static lifetime and explicitly static variables inside automatic scopes.
 - Added completion and navigation for named concurrent assertions, with regression coverage for named events, sequences, and properties in instance paths.
+- Added completion and navigation for union fields, class properties and methods, and covergroup coverpoints and crosses. Class completion follows inheritance and respects `local` and `protected` visibility.
+- Added built-in method completion for unpacked arrays, queues, strings, enums, and covergroups. Method suggestions follow the declared type through typedefs and array subscripts.
 
-## Changes pending
-
-The remaining stages extend source-based completion using project declarations. Completion does not require elaboration. Callable completions insert the name. Where a member has a source declaration, its path should also support go-to-definition and find-references.
-
-### Stage 4 — Object and built-in members
-
-- Complete union fields and class members, accounting for visibility and inheritance.
-- Complete covergroup instance members, including coverpoints and crosses.
-- Complete built-in methods such as `.size()` for the receiver types that support them.
+Hierarchy completion follows project source declarations. Callable completions insert the name. Go-to-definition and find-references use source declarations where available.
