@@ -502,6 +502,15 @@ struct MemberCandidate {
 std::vector<MemberCandidate> GetMemberCandidates(
     const ReferenceComponentNode &ref, const SymbolTableNode &context);
 
+// Find package enum constants visible from a lexical scope, or through the
+// supplied package qualifier.
+std::vector<MemberCandidate> GetPackageEnumCandidates(
+    const SymbolTableNode &context, const SymbolTableNode *package,
+    std::string_view prefix);
+
+// Return the declaration behind a scope-visible enum constant alias.
+const SymbolTableNode *GetEnumConstantDeclaration(const SymbolTableNode &alias);
+
 const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for

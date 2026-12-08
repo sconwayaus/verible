@@ -88,10 +88,10 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       },
       {"codeActionProvider", true},               // Autofixes for lint errors
       {"documentSymbolProvider", true},           // Symbol-outline of file
+      {"completionProvider", {{"triggerCharacters", {".", ":"}}}},
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"completionProvider", {{"triggerCharacters", {"."}}}},
       {"definitionProvider", true},  // Provide going to definition
       {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
