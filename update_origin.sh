@@ -34,6 +34,7 @@ BRANCHES_TO_UPDATE=(
     "fix-package_imports"
     "fix-package_reexports fix-package_imports"
     "lsp_member_completion interface_member_indexing fix-package_reexports"
+    "lsp_argument_hints lsp_member_completion"
     "lsp_completion_kind lsp_member_completion"
     "clang-json-comparison-check"
 )
