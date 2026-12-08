@@ -2131,6 +2131,25 @@ endpackage
   modport client(input valid, header, .message(header));
 endinterface
 )";
+  constexpr std::string_view child_source = R"(module child(input logic clk);
+  wire ready;
+  bus_if link();
+  if (1) begin : selected
+    logic enabled;
+  end
+  for (genvar i = 0; i < 2; ++i) begin : lane
+    wire active;
+  end
+  clocking cb @(posedge clk);
+    input ready;
+  endclocking
+  task start;
+  endtask
+  function int status();
+    return 0;
+  endfunction
+endmodule
+)";
   constexpr std::string_view header_source = R"(typedef struct packed {
   int from_header;
 } included_t;
@@ -2142,6 +2161,7 @@ endinterface
   `include "fields.svh"
   bus_if local_bus();
   bus_if buses[2]();
+  child u_child(.clk(1'b0));
   packet_t packet, packets[2];
   packet_pkg::header_t qualified_header;
   header_t imported_header;
@@ -2149,15 +2169,19 @@ endinterface
   int i, j;
   wire out;
   assign out = buses[i].headers[j].ready + bus.valid + bus.header.ready
-               + bus.message.length + packet.header.length + included.from_header;
+               + bus.message.length + packet.header.length + included.from_header
+               + u_child.lane[7].active;
 endmodule
 )";
   const verible::file::testing::ScopedTestFile filelist(
-      root_dir, "top.sv\nz_bus.sv\nz_packet.sv\n", "verible.filelist");
+      root_dir, "top.sv\nz_bus.sv\nz_child.sv\nz_packet.sv\n",
+      "verible.filelist");
   const verible::file::testing::ScopedTestFile package_file(
       root_dir, package_source, "z_packet.sv");
   const verible::file::testing::ScopedTestFile interface_file(
       root_dir, interface_source, "z_bus.sv");
+  const verible::file::testing::ScopedTestFile child_file(
+      root_dir, child_source, "z_child.sv");
   const verible::file::testing::ScopedTestFile header_file(
       root_dir, header_source, "fields.svh");
   const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
@@ -2213,6 +2237,21 @@ endmodule
                    package_file);
   check_definition("included.", "from_header", header_source, "int ",
                    header_file);
+  check_definition("u_child.lane[7].", "active", child_source, "wire ",
+                   child_file);
+
+  const std::string child_uri = PathToLSPUri(child_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child_source)));
+  GetResponse();
+  const auto active_declaration = child_source.find("wire active") + 5;
+  const auto active_use = top_source.find(".active") + 1;
+  const auto active = position(child_source, active_declaration);
+  ASSERT_OK(
+      SendRequest(ReferencesRequest(child_uri, 4, active.line, active.column)));
+  CheckReferenceResults(json::parse(GetResponse())["result"],
+                        json::array({ReferenceEntry(
+                            position(top_source, active_use),
+                            position(top_source, active_use + 6), top_uri)}));
 
   const auto change = [&](const std::string &uri, std::string_view source) {
     const json notification = {
@@ -2284,6 +2323,16 @@ endmodule
   check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
   check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
   check_completion("included.;", 9, 9, 9, 2, {"from_header"});
+  check_completion(
+      "u_child.", 8, 8, 8, 2,
+      {"cb", "clk", "lane", "link", "ready", "selected", "start", "status"});
+  check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
+  check_completion("u_child.lane[7].", 16, 16, 16, 2, {"active"}, "assign ");
+  check_completion("u_child.lane[7].ac", 18, 16, 18, 1, {"active"});
+  check_completion("u_child.cb.", 11, 11, 11, 2, {"ready"});
+  check_completion("u_child.link.client.", 20, 20, 20, 2,
+                   {"header", "message", "valid"});
   check_completion("bus.hidden.;", 11, 11, 11, 2, {});
   check_completion("missing.;", 8, 8, 8, 2, {});
   check_completion("i.;", 2, 2, 2, 2, {});

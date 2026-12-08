@@ -2731,9 +2731,13 @@ std::vector<std::string_view> GetMemberNames(
     if (part == &ref) type = scope;
   }
   switch (type->Value().metatype) {
+    case SymbolMetaType::kModule:
     case SymbolMetaType::kInterface:
     case SymbolMetaType::kModport:
     case SymbolMetaType::kStruct:
+    case SymbolMetaType::kClocking:
+    case SymbolMetaType::kGenerate:
+    case SymbolMetaType::kGenerateLoop:
       break;
     default:
       return {};
