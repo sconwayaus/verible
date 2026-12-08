@@ -343,7 +343,7 @@ static bool IsMemberNameToken(const verible::TokenInfo &token) {
 }
 
 // Close module and generate scopes left open when the user is typing at EOF.
-static void CloseAssignmentScopes(const verible::TokenRange &prefix,
+static void CloseCompletionScopes(const verible::TokenRange &prefix,
                                   std::string *source) {
   std::vector<std::string_view> closers;
   for (const auto &token : prefix) {
@@ -414,8 +414,14 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   while (before.column > 0) {
     --before.column;
     token = text.FindTokenAt(before);
-    if (!IsWhitespace(static_cast<verilog_tokentype>(token.token_enum())))
-      break;
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind)) continue;
+    if (kind != TK_COMMENT_BLOCK) break;
+    const auto comment = text.GetRangeForToken(token);
+    if (range.start < comment.end || comment.start.line != cursor.line) {
+      return {};
+    }
+    before = comment.start;
   }
   if (token.token_enum() != '.') return {};
 
@@ -423,6 +429,15 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     return text.GetLineColumnMap().OffsetAtLine(position.line) + line.size() -
            verible::utf8_substr(line, position.column).size();
   };
+  // A named port or argument starts with a dot but has no receiver.
+  const auto receiver_prefix =
+      text.TokenRangeSpanningOffsets(0, offset(before));
+  for (const auto &previous : verible::const_reversed_view(receiver_prefix)) {
+    const auto kind = static_cast<verilog_tokentype>(previous.token_enum());
+    if (IsWhitespace(kind) || IsComment(kind)) continue;
+    if (kind == '(' || kind == ',') return {};
+    break;
+  }
   const auto contents = text.Contents();
   const auto start = offset(range.start);
   const auto length = offset(range.end) - start;
@@ -458,7 +473,9 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   std::string source(contents);
   source.replace(start, length, kPlaceholder);
   const auto member_end = start + kPlaceholder.size();
+  const auto line_start = offset({cursor.line, 0});
   auto next_kind = yyToken_EOF;
+  bool next_on_later_line = false;
   for (const auto &next :
        text.TokenRangeSpanningOffsets(start + length, contents.size())) {
     auto kind = static_cast<verilog_tokentype>(next.token_enum());
@@ -470,14 +487,16 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
       kind = static_cast<verilog_tokentype>(lexer.DoNextToken().token_enum());
     }
     next_kind = kind;
+    next_on_later_line =
+        static_cast<size_t>(next.left(contents)) >= line_start + line.size();
     break;
   }
   const auto path = LSPUriToPath(params.textDocument.uri);
   const auto relative = curr_project_->GetRelativePathToSource(path);
-  const auto resolve_member = [&](std::string_view candidate)
+  const auto resolve_member = [&](size_t member_start)
       -> std::optional<std::vector<verible::lsp::CompletionItem>> {
     const auto recovered =
-        VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(candidate, path);
+        VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
     if (!recovered->Data().SyntaxTree()) return std::nullopt;
 
     ParsedVerilogSourceFile replacement(relative, path, *recovered);
@@ -486,29 +505,60 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     completion_table.Build(&diagnostics, &replacement);
     completion_table.Resolve(&diagnostics);
     const auto member =
-        recovered->Data().Contents().substr(start, kPlaceholder.size());
+        recovered->Data().Contents().substr(member_start, kPlaceholder.size());
     if (const auto ref = FindMemberReference(completion_table.Root(), member)) {
       return make_items(*ref);
     }
     return std::nullopt;
   };
 
-  if (IsEndKeyword(next_kind)) source.insert(member_end, "; ");
-  if (auto items = resolve_member(source)) return std::move(*items);
+  if (auto items = resolve_member(start)) return std::move(*items);
 
-  // An assignment with only an lvalue is discarded by parser recovery.
-  // Supply an RHS and terminator so the resolver can see the lvalue.
   const auto statement_prefix = text.TokenRangeSpanningOffsets(0, start);
-  if (next_kind == '=' || !StartsWithAssign(statement_prefix)) return {};
-  if (IsEndKeyword(next_kind) || next_kind == ';' || next_kind == ',') {
-    source.insert(member_end, " = 0");
-  } else {
-    source.insert(member_end, " = 0; ");
+  const bool at_eof = next_kind == yyToken_EOF;
+  if (at_eof) CloseCompletionScopes(statement_prefix, &source);
+  constexpr std::string_view kTerminator = "; ";
+  const bool added_terminator =
+      next_kind != ';' && next_kind != ',' && next_kind != '=' &&
+      (at_eof || IsEndKeyword(next_kind) || next_on_later_line);
+  if (added_terminator) {
+    source.insert(member_end, kTerminator);
+    if (auto items = resolve_member(start)) return std::move(*items);
   }
-  if (next_kind == yyToken_EOF)
-    CloseAssignmentScopes(statement_prefix, &source);
-  return resolve_member(source).value_or(
-      std::vector<verible::lsp::CompletionItem>{});
+
+  // A continuous assignment with only an lvalue still needs an RHS.
+  if (next_kind != '=' && StartsWithAssign(statement_prefix)) {
+    source.insert(member_end,
+                  added_terminator || next_kind == ';' || next_kind == ','
+                      ? " = 0"
+                      : " = 0; ");
+    return resolve_member(start).value_or(
+        std::vector<verible::lsp::CompletionItem>{});
+  }
+
+  // A bare member expression is not a module item or a statement. Put it in
+  // a condition so the parser retains the receiver in its original scope.
+  if (!added_terminator && next_kind != ';') return {};
+  const verible::TokenInfo *first = nullptr;
+  for (const auto &part :
+       text.TokenRangeSpanningOffsets(line_start, offset(before))) {
+    const auto kind = static_cast<verilog_tokentype>(part.token_enum());
+    if (kind == ';' || kind == TK_begin) {
+      first = nullptr;
+    } else if (!first && !IsWhitespace(kind) && !IsComment(kind)) {
+      first = &part;
+    }
+  }
+  if (!first || !(IsMemberNameToken(*first) || first->token_enum() == TK_this ||
+                  first->token_enum() == TK_super)) {
+    return {};
+  }
+  constexpr std::string_view kCondition = "if (";
+  source.replace(member_end, added_terminator ? kTerminator.size() : 0,
+                 ") begin end ");
+  source.insert(first->left(contents), kCondition);
+  return resolve_member(start + kCondition.size())
+      .value_or(std::vector<verible::lsp::CompletionItem>{});
 }
 
 void SymbolTableHandler::Prepare() {
