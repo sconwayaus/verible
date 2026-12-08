@@ -2228,10 +2228,13 @@ endmodule
                                     size_t cursor_in_expression,
                                     size_t start_in_expression,
                                     size_t end_in_expression, int trigger,
-                                    std::vector<std::string_view> labels) {
+                                    std::vector<std::string_view> labels,
+                                    std::string_view assignment =
+                                        "assign out = ") {
     SCOPED_TRACE(expression);
-    const auto start = top_source.find("assign out = ") + 13;
-    std::string source(top_source.substr(0, start));
+    std::string source(top_source.substr(0, top_source.find("assign out = ")));
+    source.append(assignment);
+    const auto start = source.size();
     source.append(expression);
     source.append("\nendmodule\n");
     change(top_uri, source);
@@ -2276,6 +2279,8 @@ endmodule
   check_completion("packet.header.;", 14, 14, 14, 2, {"length", "ready"});
   check_completion("packets[i].;", 11, 11, 11, 2, {"header"});
   check_completion("buses[i].headers[j].;", 20, 20, 20, 2, {"length", "ready"});
+  check_completion("buses[i].headers[j].", 20, 20, 20, 2, {"length", "ready"},
+                   "assign ");
   check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
   check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
   check_completion("included.;", 9, 9, 9, 2, {"from_header"});
@@ -2297,6 +2302,92 @@ endmodule
   change(package_uri,
          absl::StrReplaceAll(package_source, {{"packet_t", "old_packet_t"}}));
   check_completion("packets[i].;", 11, 11, 11, 2, {});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       UnfinishedContinuousAssignmentMemberCompletion) {
+  constexpr std::string_view interface_source =
+      R"(interface rv32i_imem_interface;
+  logic req_addr, req_ready, req_valid, rsp_data, rsp_error, rsp_valid, hidden;
+  modport initiator(output req_addr, req_valid,
+                    input req_ready, rsp_data, rsp_error, rsp_valid);
+endinterface
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "rv32i_imem_interface.sv\nfetch.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "rv32i_imem_interface.sv");
+  const verible::file::testing::ScopedTestFile fetch_file(
+      root_dir, "module fetch; endmodule\n", "fetch.sv");
+  const std::string uri = PathToLSPUri(fetch_file.filename());
+  GetInitializeResponse();
+
+  const auto position = [](int line, int column) {
+    return json{{"line", line}, {"character", column}};
+  };
+  const auto change = [&](const json &start, const json &end,
+                          std::string_view value) {
+    const json edit = {{"range", {{"start", start}, {"end", end}}},
+                       {"text", value}};
+    const json notification = {{"jsonrpc", "2.0"},
+                               {"method", "textDocument/didChange"},
+                               {"params",
+                                {{"textDocument", {{"uri", uri}}},
+                                 {"contentChanges", json::array({edit})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto insert = [&](int column, std::string_view value) {
+    const auto point = position(3, column);
+    change(point, point, value);
+  };
+  const auto check_completion =
+      [&](int line, int start, int end, int trigger,
+          const std::vector<std::string_view> &labels) {
+        SCOPED_TRACE(trigger);
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, line, end));
+        request["params"]["context"] = {{"triggerKind", trigger}};
+        if (trigger == 2)
+          request["params"]["context"]["triggerCharacter"] = ".";
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        for (const auto label : labels) {
+          expected.push_back({{"label", label},
+                              {"sortText", absl::StrCat("0", label)},
+                              {"textEdit",
+                               {{"range",
+                                 {{"start", position(line, start)},
+                                  {"end", position(line, end)}}},
+                                {"newText", label}}}});
+        }
+        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+      };
+
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, R"(module fetch(
+    rv32i_imem_interface.initiator imem
+);
+    // keep this comment
+    wire existing;
+endmodule)")));
+  GetResponse();
+
+  const std::vector<std::string_view> members = {"req_addr",  "req_ready",
+                                                 "req_valid", "rsp_data",
+                                                 "rsp_error", "rsp_valid"};
+  insert(4, "assign imem");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
+
+  change(position(3, 15), position(5, 9), "");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {

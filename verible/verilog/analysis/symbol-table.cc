@@ -974,8 +974,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
       return;
     }
 
-    // Handle possible implicit declarations here
-    if (declaration_type_info_ != nullptr && declaration_type_info_->implicit) {
+    // Only the root of a reference can name an implicit net in this scope.
+    // Resolve member components through the preceding component.
+    if (ref.Empty() && declaration_type_info_ != nullptr &&
+        declaration_type_info_->implicit) {
       const auto resolved =
           LookupSymbolUpwards(*ABSL_DIE_IF_NULL(current_scope_), text);
       if (resolved.ok() && *resolved == nullptr) {
