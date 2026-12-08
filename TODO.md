@@ -85,9 +85,13 @@
 
   Start with the instantiation and named-list handling in `verible/verilog/formatting/tree-unwrapper.cc` for line breaks and `verible/verilog/formatting/align.cc` for padding. Add a formatter regression case for this example that checks both the expected output and idempotence.
 
-- [ ] Investigate why `verible-verilog-ls` fails to find references to enum values declared in a package and used in modules that import it.
+- [x] Verify that Go to Definition and Find References work for package enum values in `verible-verilog-ls`.
 
-  Reproduce with a package declaring `typedef enum logic {IDLE, BUSY} state_t;` and a module that uses `import state_pkg::*;` and assigns `IDLE` to a variable of type `state_t`. Check that Go to Definition on the use of `IDLE` reaches the enum member declaration and that Find References on the declaration includes the use in the importing module. Compare wildcard and explicit imports to narrow down where resolution fails.
+  The regression in `symbol-table-handler_test.cc` covers wildcard and explicit imports, package-qualified values, and re-exported values.
+
+- [x] Complete package enum values in `verible-verilog-ls`.
+
+  Branch `lsp_package_enum_completion` builds on `lsp_completion_kind` and integrates `lsp_argument_hints`. It suggests visible enum members after `package_name::` and when completing a name in a scope that imports them.
 
 - [ ] Fix `verible-verilog-format` putting multiple `export` declarations in a SystemVerilog package on one line. Format each declaration on its own line.
 
