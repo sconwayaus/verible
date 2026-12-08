@@ -1479,6 +1479,18 @@ json ReferenceEntry(verible::LineColumn start, verible::LineColumn end,
           {"uri", uri}};
 }
 
+void CheckNoSyntaxErrors(std::string_view response) {
+  const json notification = json::parse(response);
+  ASSERT_EQ(notification["method"], "textDocument/publishDiagnostics");
+  const auto &diagnostics = notification["params"]["diagnostics"];
+  ASSERT_TRUE(diagnostics.is_array()) << notification;
+  for (const auto &diagnostic : diagnostics) {
+    EXPECT_NE(diagnostic["severity"],
+              static_cast<int>(verible::lsp::DiagnosticSeverity::kError))
+        << diagnostic;
+  }
+}
+
 // Check textDocument/references request when there are two symbols of the same
 // name (variable name) in two modules
 TEST_F(VerilogLanguageServerSymbolTableTest,
@@ -2112,6 +2124,1014 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
       << "Invalid result size for id:  ";
   EXPECT_EQ(response["result"]["changes"][file_uri].size(), 3)
       << "Invalid result size for id:  ";
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, MemberCompletionAndDefinition) {
+  constexpr std::string_view package_source = R"(package packet_pkg;
+  typedef struct packed { logic ready; int length; } header_t;
+  typedef header_t header_alias_t;
+  typedef struct packed { header_alias_t header; } packet_t;
+endpackage
+package other_pkg;
+  typedef struct packed { bit other; } packet_t;
+endpackage
+)";
+  constexpr std::string_view reexport_source = R"(package public_pkg;
+  import packet_pkg::header_t;
+  export packet_pkg::header_t;
+endpackage
+)";
+  constexpr std::string_view interface_source =
+      R"(interface bus_if(input logic clk);
+  logic valid, hidden;
+  public_pkg::header_t header;
+  public_pkg::header_t headers[2];
+  clocking monitor_cb @(posedge clk);
+    input valid;
+    input sample_header = header;
+  endclocking
+  modport client(input valid, header, .message(header), clocking monitor_cb);
+endinterface
+)";
+  constexpr std::string_view child_source = R"(module child #(
+    parameter int ADDR_BITS = 10,
+    parameter ROM_INIT_FILE = "demo.hex",
+    parameter RAM_INIT_FILE = ""
+)(input logic clk);
+  parameter DEFAULT_FILE = ROM_INIT_FILE, BACKUP_FILE = DEFAULT_FILE;
+  wire ready;
+  bus_if link(clk);
+  if (1) begin : selected
+    logic enabled;
+  end
+  for (genvar i = 0; i < 2; ++i) begin : lane
+    import public_pkg::*;
+    header_t block_header[2];
+    wire active;
+    bus_if lane_bus(clk);
+  end
+  clocking cb @(posedge clk);
+    input ready;
+  endclocking
+  event monitor_ready;
+  sequence monitor_seq;
+    ready;
+  endsequence
+  property monitor_prop;
+    @(posedge clk) monitor_seq;
+  endproperty
+  monitor_assert: assert property (monitor_prop);
+  monitor_assume: assume property (monitor_prop);
+  monitor_cover_prop: cover property (monitor_prop);
+  monitor_cover_seq: cover sequence (monitor_seq);
+  monitor_restrict: restrict property (monitor_prop);
+  assert property (monitor_prop);
+  monitor_immediate: assert #0 (ready);
+  task start;
+  endtask
+  function int status();
+    return 0;
+  endfunction
+endmodule
+)";
+  constexpr std::string_view header_source = R"(typedef struct packed {
+  int from_header;
+} included_t;
+)";
+  constexpr std::string_view top_source =
+      R"(module top(bus_if.client bus, bus_if plain);
+  import packet_pkg::*;
+  import public_pkg::header_t;
+  `include "fields.svh"
+  logic clk;
+  bus_if local_bus(clk);
+  bus_if buses[2](clk);
+  child u_child (.*);
+  packet_t packet, packets[2];
+  public_pkg::header_t qualified_header;
+  header_t imported_header;
+  included_t included;
+  int i, j;
+  wire out;
+  assign out = buses[1].headers[j].ready + bus.valid + bus.header.ready
+               + bus.message.length + packet.header.length + included.from_header
+               + u_child.lane[1].active + u_child.lane[1].lane_bus.headers[j].length
+               + u_child.lane[1].block_header[0].length;
+  cover property (u_child.monitor_prop);
+  cover sequence (u_child.monitor_seq);
+  initial begin
+    -> u_child.monitor_ready;
+    $assertoff(0, u_child.monitor_assert);
+    $display(bus.monitor_cb.sample_header.ready, u_child.cb.ready);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_bus.sv\nz_child.sv\nz_public.sv\nz_packet.sv\n",
+      "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "z_packet.sv");
+  const verible::file::testing::ScopedTestFile reexport_file(
+      root_dir, reexport_source, "z_public.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "z_bus.sv");
+  const verible::file::testing::ScopedTestFile child_file(
+      root_dir, child_source, "z_child.sv");
+  const verible::file::testing::ScopedTestFile header_file(
+      root_dir, header_source, "fields.svh");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(
+      init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
+      json::array({"."}));
+  EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_definition =
+      [&](std::string_view receiver, std::string_view member,
+          std::string_view declaration, std::string_view declaration_prefix,
+          const verible::file::testing::ScopedTestFile &file) {
+        SCOPED_TRACE(absl::StrCat(receiver, member));
+        const auto use = top_source.find(absl::StrCat(receiver, member));
+        const auto definition =
+            declaration.find(absl::StrCat(declaration_prefix, member));
+        ASSERT_NE(use, std::string_view::npos);
+        ASSERT_NE(definition, std::string_view::npos);
+        const auto cursor = position(top_source, use + receiver.size());
+        const auto start = definition + declaration_prefix.size();
+        ASSERT_OK(SendRequest(
+            DefinitionRequest(top_uri, 2, cursor.line, cursor.column)));
+        CheckDefinitionResponseSingleDefinition(
+            json::parse(GetResponse()), 2, position(declaration, start),
+            position(declaration, start + member.size()),
+            PathToLSPUri(file.filename()));
+      };
+  check_definition("buses[1].", "headers", interface_source,
+                   "public_pkg::header_t ", interface_file);
+  check_definition("buses[1].headers[j].", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "valid", interface_source, "logic ", interface_file);
+  check_definition("bus.", "header", interface_source, "public_pkg::header_t ",
+                   interface_file);
+  check_definition("bus.header.", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "message", interface_source, ".", interface_file);
+  check_definition("bus.message.", "length", package_source, "int ",
+                   package_file);
+  check_definition("packet.", "header", package_source, "header_alias_t ",
+                   package_file);
+  check_definition("packet.header.", "length", package_source, "int ",
+                   package_file);
+  check_definition("included.", "from_header", header_source, "int ",
+                   header_file);
+  check_definition("u_child.lane[1].", "active", child_source, "wire ",
+                   child_file);
+  check_definition("u_child.lane[1].lane_bus.headers[j].", "length",
+                   package_source, "int ", package_file);
+  check_definition("u_child.lane[1].block_header[0].", "length", package_source,
+                   "int ", package_file);
+  check_definition("\n  public_pkg::", "header_t", package_source, "} ",
+                   package_file);
+  check_definition("u_child.cb.", "ready", child_source, "wire ", child_file);
+  check_definition("u_child.", "monitor_ready", child_source, "event ",
+                   child_file);
+  check_definition("u_child.", "monitor_assert", child_source, "", child_file);
+  check_definition("u_child.", "monitor_prop", child_source, "property ",
+                   child_file);
+  check_definition("u_child.", "monitor_seq", child_source, "sequence ",
+                   child_file);
+  check_definition("bus.monitor_cb.", "sample_header", interface_source,
+                   "input ", interface_file);
+  check_definition("bus.monitor_cb.sample_header.", "ready", package_source,
+                   "logic ", package_file);
+
+  const std::string child_uri = PathToLSPUri(child_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  const auto check_references = [&](std::string_view name,
+                                    std::string_view declaration_prefix) {
+    SCOPED_TRACE(name);
+    const auto declaration =
+        child_source.find(absl::StrCat(declaration_prefix, name));
+    const auto use = top_source.find(absl::StrCat(".", name));
+    ASSERT_NE(declaration, std::string_view::npos);
+    ASSERT_NE(use, std::string_view::npos);
+    const auto cursor =
+        position(child_source, declaration + declaration_prefix.size());
+    ASSERT_OK(SendRequest(
+        ReferencesRequest(child_uri, 4, cursor.line, cursor.column)));
+    CheckReferenceResults(
+        json::parse(GetResponse())["result"],
+        json::array({ReferenceEntry(position(top_source, use + 1),
+                                    position(top_source, use + 1 + name.size()),
+                                    top_uri)}));
+  };
+  check_references("active", "wire ");
+  check_references("monitor_ready", "event ");
+  check_references("monitor_assert", "");
+
+  const std::string interface_uri = PathToLSPUri(interface_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(interface_uri, interface_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  constexpr std::string_view alias = "sample_header";
+  const auto alias_declaration = interface_source.find(alias);
+  const auto alias_use = top_source.find(alias);
+  ASSERT_NE(alias_declaration, std::string_view::npos);
+  ASSERT_NE(alias_use, std::string_view::npos);
+  const auto alias_position = position(interface_source, alias_declaration);
+  ASSERT_OK(SendRequest(ReferencesRequest(interface_uri, 4, alias_position.line,
+                                          alias_position.column)));
+  CheckReferenceResults(
+      json::parse(GetResponse())["result"],
+      json::array({ReferenceEntry(
+          position(top_source, alias_use),
+          position(top_source, alias_use + alias.size()), top_uri)}));
+
+  const auto change = [&](const std::string &uri, std::string_view source) {
+    const json notification = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto check_completion = [&](std::string_view expression,
+                                    size_t cursor_in_expression,
+                                    size_t start_in_expression,
+                                    size_t end_in_expression, int trigger,
+                                    std::vector<std::string_view> labels,
+                                    std::string_view line_prefix =
+                                        "assign out = ",
+                                    std::string_view suffix = "\nendmodule\n") {
+    SCOPED_TRACE(expression);
+    std::string source(top_source.substr(0, top_source.find("assign out = ")));
+    source.append(line_prefix);
+    const auto start = source.size();
+    source.append(expression);
+    source.append(suffix);
+    change(top_uri, source);
+    const auto cursor = position(source, start + cursor_in_expression);
+    json request = json::parse(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 3, cursor.line, cursor.column));
+    request["params"]["context"] = {{"triggerKind", trigger}};
+    if (trigger == 2) request["params"]["context"]["triggerCharacter"] = ".";
+    ASSERT_OK(SendRequest(request.dump()));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    const auto &result = response["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    ASSERT_EQ(result.size(), labels.size()) << result;
+    const auto edit_start = position(source, start + start_in_expression);
+    const auto edit_end = position(source, start + end_in_expression);
+    for (size_t i = 0; i < labels.size(); ++i) {
+      const json expected_label(labels[i]);
+      EXPECT_EQ(result[i]["label"], expected_label);
+      EXPECT_EQ(result[i]["textEdit"]["newText"], expected_label);
+      EXPECT_EQ(
+          result[i]["textEdit"]["range"],
+          (json{{"start",
+                 {{"line", edit_start.line}, {"character", edit_start.column}}},
+                {"end",
+                 {{"line", edit_end.line}, {"character", edit_end.column}}}}));
+    }
+  };
+
+  const std::vector<std::string_view> client_members = {"header", "message",
+                                                        "monitor_cb", "valid"};
+  const std::vector<std::string_view> interface_members = {
+      "client", "clk", "header", "headers", "hidden", "monitor_cb", "valid"};
+  check_completion("bus.;", 4, 4, 4, 2, client_members);
+  check_completion("bus.;", 4, 4, 4, 1, client_members);
+  check_completion("bus.va;", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.", 4, 4, 4, 2, client_members);
+  check_completion("bus.va", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.valid;", 6, 4, 9, 1, {"valid"});
+  // Preserve comments between the dot and the member being edited.
+  check_completion("bus./* keep */valid;", 16, 14, 19, 1, {"valid"});
+  check_completion("bus./* keep */;", 14, 14, 14, 1, client_members);
+  check_completion("bus./* keep */;", 10, 10, 10, 1, {});
+  check_completion("bus. // note", 12, 12, 12, 1, {});
+  constexpr std::string_view windows_expression =
+      "bus\r\n      /* \xc3\xa9 */ .valid;";
+  const auto member_start = windows_expression.find("valid");
+  check_completion(windows_expression, member_start + 2, member_start,
+                   member_start + 5, 1, {"valid"});
+  check_completion("local_bus.;", 10, 10, 10, 2, interface_members);
+  check_completion("plain.;", 6, 6, 6, 2, interface_members);
+  check_completion("bus.header.;", 11, 11, 11, 2, {"length", "ready"});
+  check_completion("bus.message.;", 12, 12, 12, 2, {"length", "ready"});
+  check_completion("packet.header.;", 14, 14, 14, 2, {"length", "ready"});
+  check_completion("packets[i].;", 11, 11, 11, 2, {"header"});
+  check_completion("buses[1].headers[j].;", 20, 20, 20, 2, {"length", "ready"});
+  check_completion("buses[1].headers[j].", 20, 20, 20, 2, {"length", "ready"},
+                   "assign ");
+  check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
+  check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
+  check_completion("included.;", 9, 9, 9, 2, {"from_header"});
+  const std::vector<std::string_view> child_members = {"ADDR_BITS",
+                                                       "BACKUP_FILE",
+                                                       "DEFAULT_FILE",
+                                                       "RAM_INIT_FILE",
+                                                       "ROM_INIT_FILE",
+                                                       "cb",
+                                                       "clk",
+                                                       "lane",
+                                                       "link",
+                                                       "monitor_assert",
+                                                       "monitor_assume",
+                                                       "monitor_cover_prop",
+                                                       "monitor_cover_seq",
+                                                       "monitor_prop",
+                                                       "monitor_ready",
+                                                       "monitor_restrict",
+                                                       "monitor_seq",
+                                                       "ready",
+                                                       "selected",
+                                                       "start",
+                                                       "status"};
+  check_completion("u_child.", 8, 8, 8, 2, child_members);
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"});
+  check_completion("u_child.RAM_", 12, 8, 12, 1, {"RAM_INIT_FILE"});
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.va", 15, 13, 15, 1, {"valid"},
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial $display(", ");\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display($unsigned(", "))");
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"},
+                   "initial $display(", ");\nendmodule\n");
+  check_completion("u_child.monitor_", 16, 8, 16, 1,
+                   {"monitor_assert", "monitor_assume", "monitor_cover_prop",
+                    "monitor_cover_seq", "monitor_prop", "monitor_ready",
+                    "monitor_restrict", "monitor_seq"});
+  check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
+  check_completion("u_child.lane[7].", 16, 16, 16, 2,
+                   {"active", "block_header", "lane_bus"}, "assign ");
+  check_completion("u_child.lane[7].ac", 18, 16, 18, 1, {"active"});
+  check_completion("u_child.cb.", 11, 11, 11, 2, {"ready"});
+  check_completion("u_child.link.client.", 20, 20, 20, 2, client_members);
+  for (const std::string_view receiver :
+       {"u_child.lane[1].lane_bus.headers[j].",
+        "u_child.lane[1].block_header[0]."}) {
+    const auto cursor = receiver.size();
+    check_completion(receiver, cursor, cursor, cursor, 2, {"length", "ready"});
+  }
+  constexpr std::string_view clocking_receiver =
+      "bus.monitor_cb.sample_header.";
+  const auto clocking_cursor = clocking_receiver.size();
+  check_completion(clocking_receiver, clocking_cursor, clocking_cursor,
+                   clocking_cursor, 2, {"length", "ready"}, "initial $display(",
+                   ");\nendmodule\n");
+  // Edit a new line between module items, with no enclosing expression yet.
+  constexpr std::string_view following_item =
+      "\n  wire following;\nendmodule\n";
+  check_completion("u_child.", 8, 8, 8, 2, child_members, "\t", following_item);
+  check_completion("local_bus.", 10, 10, 10, 2, interface_members, "  ",
+                   following_item);
+  check_completion("packet.", 7, 7, 7, 2, {"header"}, "  ", following_item);
+  check_completion("packets[i].header.re", 20, 18, 20, 1, {"ready"}, "  ",
+                   following_item);
+  check_completion("u_child.", 8, 8, 8, 2, child_members,
+                   "wire completion = ", following_item);
+  check_completion("packet.header.", 14, 14, 14, 2, {"length", "ready"},
+                   "if (1) begin : unfinished\n    ", "");
+  check_completion("local_bus.va\n    , out = 0;", 12, 10, 12, 1, {"valid"},
+                   "assign ");
+  check_completion("local_bus.va\n    = 0;", 12, 10, 12, 1, {"valid"},
+                   "assign ");
+  check_completion(".", 1, 1, 1, 2, {}, "child extra(", ");\nendmodule\n");
+  check_completion("bus.", 4, 4, 4, 2, client_members, "child extra(.clk(",
+                   "));\nendmodule\n");
+  check_completion("bus.hidden.;", 11, 11, 11, 2, {});
+  check_completion("missing.;", 8, 8, 8, 2, {});
+  check_completion("i.;", 2, 2, 2, 2, {});
+  check_completion("0; // bus.", 10, 10, 10, 2, {});
+
+  const std::string header_uri = PathToLSPUri(header_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(header_uri, header_source)));
+  GetResponse();
+  change(header_uri,
+         "typedef struct packed { int unsaved_field; } included_t;\n");
+  check_completion("included.;", 9, 9, 9, 2, {"unsaved_field"});
+
+  const std::string package_uri = PathToLSPUri(package_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_source)));
+  GetResponse();
+  change(package_uri,
+         absl::StrReplaceAll(package_source, {{"packet_t", "old_packet_t"}}));
+  check_completion("packets[i].;", 11, 11, 11, 2, {});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       UnfinishedContinuousAssignmentMemberCompletion) {
+  constexpr std::string_view interface_source =
+      R"(interface rv32i_imem_interface;
+  logic req_addr, req_ready, req_valid, rsp_data, rsp_error, rsp_valid, hidden;
+  modport initiator(output req_addr, req_valid,
+                    input req_ready, rsp_data, rsp_error, rsp_valid);
+endinterface
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "rv32i_imem_interface.sv\nfetch.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "rv32i_imem_interface.sv");
+  const verible::file::testing::ScopedTestFile fetch_file(
+      root_dir, "module fetch; endmodule\n", "fetch.sv");
+  const std::string uri = PathToLSPUri(fetch_file.filename());
+  GetInitializeResponse();
+
+  const auto position = [](int line, int column) {
+    return json{{"line", line}, {"character", column}};
+  };
+  const auto change = [&](const json &start, const json &end,
+                          std::string_view value) {
+    const json edit = {{"range", {{"start", start}, {"end", end}}},
+                       {"text", value}};
+    const json notification = {{"jsonrpc", "2.0"},
+                               {"method", "textDocument/didChange"},
+                               {"params",
+                                {{"textDocument", {{"uri", uri}}},
+                                 {"contentChanges", json::array({edit})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto insert = [&](int column, std::string_view value) {
+    const auto point = position(3, column);
+    change(point, point, value);
+  };
+  const auto check_completion =
+      [&](int line, int start, int end, int trigger,
+          const std::vector<std::string_view> &labels) {
+        SCOPED_TRACE(trigger);
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, line, end));
+        request["params"]["context"] = {{"triggerKind", trigger}};
+        if (trigger == 2)
+          request["params"]["context"]["triggerCharacter"] = ".";
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        for (const auto label : labels) {
+          expected.push_back({{"label", label},
+                              {"sortText", absl::StrCat("0", label)},
+                              {"textEdit",
+                               {{"range",
+                                 {{"start", position(line, start)},
+                                  {"end", position(line, end)}}},
+                                {"newText", label}}}});
+        }
+        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+      };
+
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, R"(module fetch(
+    rv32i_imem_interface.initiator imem
+);
+    // keep this comment
+    wire existing;
+endmodule)")));
+  GetResponse();
+
+  const std::vector<std::string_view> members = {"req_addr",  "req_ready",
+                                                 "req_valid", "rsp_data",
+                                                 "rsp_error", "rsp_valid"};
+  insert(4, "assign imem");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
+
+  change(position(3, 15), position(5, 9), "");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {
+  constexpr std::string_view device_source = R"(module automatic device;
+  typedef struct packed { logic ready; } status_t;
+  task worker(input int item);
+    int transient_state;
+    static int retained_state;
+    begin : nested
+      int transient_nested;
+      static int retained_nested;
+      $display(transient_state + transient_nested + item);
+    end
+  endtask
+  function static status_t snapshot();
+    status_t saved;
+    automatic int temporary;
+    return saved;
+  endfunction
+  function automatic int query();
+    static int count;
+    int temporary;
+    return count + temporary;
+  endfunction
+  initial begin
+    begin : setup
+      static int state;
+      fork : threads
+        int transient_count;
+        static int retained_count;
+        begin : producer
+          static int value;
+          $display(retained_count + transient_count);
+        end
+      join
+    end
+  end
+  initial fork
+    static int hidden;
+    $display(hidden);
+  join
+endmodule
+module static_device;
+  int index;
+  initial for (index = 0; index < 1; index++) begin : loop_body
+    int state;
+  end
+  task worker(input int item);
+    int retained_state;
+    automatic int temporary;
+  endtask
+endmodule
+)";
+  constexpr std::string_view top_source = R"(module top;
+  device u();
+  static_device v();
+  wire out;
+  assign out = u.setup.threads.producer.value + u.worker.retained_state;
+  wire ready = u.snapshot.saved.ready;
+  wire count = u.query.count;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_device.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile device_file(
+      root_dir, device_source, "z_device.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string device_uri = PathToLSPUri(device_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_navigation = [&](std::string_view declaration,
+                                    std::string_view path,
+                                    std::string_view name,
+                                    std::string_view local_use = "") {
+    SCOPED_TRACE(path);
+    const auto decl_offset = device_source.find(declaration);
+    const auto path_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(path_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + declaration.find(name);
+    const auto use_start = path_offset + path.size() - name.size();
+    const auto decl = position(device_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(device_source, decl_start + name.size()), device_uri);
+    ASSERT_OK(
+        SendRequest(ReferencesRequest(device_uri, 3, decl.line, decl.column)));
+    json references = json::array({ReferenceEntry(
+        use, position(top_source, use_start + name.size()), top_uri)});
+    if (!local_use.empty()) {
+      const auto local_offset = device_source.find(local_use);
+      ASSERT_NE(local_offset, std::string_view::npos);
+      const auto local_start = local_offset + local_use.size() - name.size();
+      references.push_back(ReferenceEntry(
+          position(device_source, local_start),
+          position(device_source, local_start + name.size()), device_uri));
+    }
+    CheckReferenceResults(json::parse(GetResponse())["result"], references);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(device_uri, device_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  check_navigation("static int value;", "u.setup.threads.producer.value",
+                   "value");
+  check_navigation("static int retained_state;", "u.worker.retained_state",
+                   "retained_state");
+  check_navigation("begin : setup", "u.setup", "setup");
+  check_navigation("fork : threads", "u.setup.threads", "threads");
+  check_navigation("task worker(", "u.worker", "worker");
+  check_navigation("status_t snapshot()", "u.snapshot", "snapshot");
+  check_navigation("static int count;", "u.query.count", "count",
+                   "return count");
+  check_navigation("status_t saved;", "u.snapshot.saved", "saved",
+                   "return saved");
+
+  const auto check_completion = [&](std::string_view expression,
+                                    const json &expected) {
+    SCOPED_TRACE(expression);
+    const auto expression_start = top_source.find("u.setup");
+    const std::string source = absl::StrCat(
+        top_source.substr(0, expression_start), expression, "\nendmodule\n");
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", top_uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    const auto cursor = position(source, expression_start + expression.size());
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 4, cursor.line, cursor.column)));
+    const json result = json::parse(GetResponse())["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    json labels = json::array();
+    for (const auto &item : result) labels.push_back(item["label"]);
+    EXPECT_EQ(labels, expected);
+  };
+  check_completion("u.", json::array({"query", "setup", "snapshot", "worker"}));
+  check_completion("u.setup.", json::array({"state", "threads"}));
+  check_completion("u.setup.threads.",
+                   json::array({"producer", "retained_count"}));
+  check_completion("u.setup.threads.producer.va", json::array({"value"}));
+  check_completion("u.worker.", json::array({"nested", "retained_state"}));
+  check_completion("u.worker.tr", json::array());
+  check_completion("u.worker.nested.", json::array({"retained_nested"}));
+  check_completion("v.loop_body.", json::array({"state"}));
+  check_completion("v.worker.", json::array({"item", "retained_state"}));
+  check_completion("u.query.", json::array({"count"}));
+  check_completion("u.snapshot.", json::array({"saved"}));
+  check_completion("u.snapshot.saved.", json::array({"ready"}));
+  check_completion("u.snapshot().", json::array({"ready"}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, ObjectAndBuiltinMemberCompletion) {
+  constexpr std::string_view types_source = R"(package types;
+  typedef union packed {
+    int raw;
+    struct packed { logic [31:0] word; } decoded;
+  } data_t;
+  typedef int index_t;
+  typedef string text_t;
+  class z_base;
+    int public_field;
+    protected int protected_field;
+    local int local_field;
+    protected function int protected_method();
+      return 0;
+    endfunction
+    local function int local_method();
+      return 0;
+    endfunction
+    function int base_access(z_base peer);
+      return peer.local_field;
+    endfunction
+    function text_t title();
+      return "base";
+    endfunction
+  endclass
+  class a_child extends z_base;
+    int own_field;
+    covergroup measurements;
+      value: coverpoint own_field;
+    endgroup
+    function new();
+      measurements = new;
+    endfunction
+    function int child_access();
+      return this.protected_field;
+    endfunction
+    function int base_view();
+      return super.protected_field;
+    endfunction
+  endclass
+  class broken extends broken::missing;
+    int field;
+  endclass
+endpackage
+)";
+  constexpr std::string_view top_source = R"(module top #(
+  parameter types::data_t UNPACKED_ROW[2] = '{default:'0},
+  parameter logic [1:0][7:0] PACKED_BITS = '0
+);
+  types::a_child obj;
+  types::a_child objects[2];
+  types::broken broken_handle;
+  types::data_t payload;
+  types::data_t payloads[2];
+  types::data_t unpacked_cells[2][2];
+  typedef types::data_t [1:0] packed_row_t;
+  packed_row_t [1:0] packed_cells;
+  packed_row_t [1:0] mixed_cells[2][2];
+  logic [1:0][7:0] packed_bits;
+  logic [1:0][7:0] mixed_bits[2][2];
+  parameter types::data_t UNPACKED[2][2] = '{default:'{default:'0}};
+  parameter types::data_t [1:0][1:0] PACKED = '0;
+  parameter packed_row_t [1:0] MIXED[2][2] = '{default:'{default:'0}};
+  typedef int row_t[];
+  row_t rows[2];
+  int pending[$:4];
+  int lookup[string];
+  int keyed[types::index_t];
+  int by_integral[*];
+  int fixed[3];
+  types::text_t message;
+  types::text_t messages[$];
+  typedef enum {IDLE, BUSY} state_t;
+  state_t state;
+  state_t states[2];
+  covergroup cg(input int left, right, extra);
+    axis: coverpoint left;
+    coverpoint right;
+    combo: cross axis, right, extra;
+  endgroup
+  cg cov = new(0, 0, 0);
+  initial begin
+    foreach (objects[i]) objects[i] = new;
+    cov.combo.option.weight = 1;
+    cov.axis.option.weight = 1;
+    cov.right.option.weight = 1;
+    objects[0].measurements.value.option.weight = 1;
+    $display(objects[0].title());
+  end
+  function types::data_t build();
+    build.raw = 0;
+  endfunction
+  wire out = obj.public_field + payload.decoded.word;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_types.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile types_file(
+      root_dir, types_source, "z_types.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string types_uri = PathToLSPUri(types_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_navigation = [&](std::string_view path,
+                                    std::string_view name,
+                                    const std::string &decl_uri,
+                                    std::string_view decl_source,
+                                    std::string_view decl_prefix,
+                                    std::string_view other_reference = "") {
+    SCOPED_TRACE(path);
+    const auto decl_offset = decl_source.find(absl::StrCat(decl_prefix, name));
+    const auto use_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(use_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + decl_prefix.size();
+    const auto use_start = use_offset + path.size() - name.size();
+    const auto decl = position(decl_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(decl_source, decl_start + name.size()), decl_uri);
+    ASSERT_OK(SendRequest(ReferencesRequest(top_uri, 3, use.line, use.column)));
+    json references = json::array({ReferenceEntry(
+        use, position(top_source, use_start + name.size()), top_uri)});
+    if (!other_reference.empty()) {
+      const auto other_offset = decl_source.find(other_reference);
+      ASSERT_NE(other_offset, std::string_view::npos);
+      const auto other_start =
+          other_offset + other_reference.size() - name.size();
+      references.push_back(ReferenceEntry(
+          position(decl_source, other_start),
+          position(decl_source, other_start + name.size()), decl_uri));
+    }
+    CheckReferenceResults(json::parse(GetResponse())["result"], references);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(types_uri, types_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  check_navigation("obj.public_field", "public_field", types_uri, types_source,
+                   "int ");
+  check_navigation("payload.decoded.word", "word", types_uri, types_source,
+                   "[31:0] ");
+  check_navigation("cov.combo", "combo", top_uri, top_source, "");
+  check_navigation("cov.axis", "axis", top_uri, top_source, "    ",
+                   "cross axis");
+  check_navigation("cov.right", "right", top_uri, top_source, "coverpoint ",
+                   "cross axis, right");
+  check_navigation("coverpoint right", "right", top_uri, top_source, "left, ");
+  check_navigation("cross axis, right, extra", "extra", top_uri, top_source,
+                   "right, ");
+  check_navigation("objects[0].measurements.value", "value", types_uri,
+                   types_source, "      ");
+  check_navigation("objects[0].title", "title", types_uri, types_source,
+                   "text_t ");
+
+  const auto check_completion =
+      [&](const std::string &uri, std::string_view source,
+          std::string_view original, std::string_view expression,
+          const json &expected) {
+        SCOPED_TRACE(expression);
+        const auto offset = source.find(original);
+        ASSERT_NE(offset, std::string_view::npos);
+        std::string edited(source);
+        edited.replace(offset, original.size(), expression);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", edited}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        const auto cursor = position(edited, offset + expression.size());
+        ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 4, cursor.line, cursor.column)));
+        const json result = json::parse(GetResponse())["result"];
+        ASSERT_TRUE(result.is_array()) << result;
+        json labels = json::array();
+        for (const auto &item : result) {
+          labels.push_back(item["label"]);
+          EXPECT_EQ(item["textEdit"]["newText"], item["label"]);
+        }
+        EXPECT_EQ(labels, expected);
+      };
+  const auto complete_top = [&](std::string_view expression,
+                                const json &expected) {
+    check_completion(top_uri, top_source, "obj.public_field", expression,
+                     expected);
+  };
+  complete_top("payload.", json::array({"decoded", "raw"}));
+  complete_top("payload.decoded.", json::array({"word"}));
+  complete_top("payloads[0].decoded.", json::array({"word"}));
+  complete_top("unpacked_cells[0].so", json::array({"sort"}));
+  complete_top("unpacked_cells[0].de", json::array());
+  complete_top("unpacked_cells[0].decoded.", json::array());
+  complete_top("unpacked_cells[0][1].decoded.", json::array({"word"}));
+  complete_top("packed_cells.", json::array());
+  complete_top("packed_cells[0].", json::array());
+  complete_top("packed_cells[0][1].", json::array({"decoded", "raw"}));
+  complete_top("packed_cells[0][1][0].", json::array());
+  complete_top("packed_bits.", json::array());
+  complete_top("packed_bits[0].", json::array());
+  complete_top("packed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0].su", json::array({"sum"}));
+  complete_top("mixed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0][1][0].", json::array());
+  complete_top("mixed_cells[0].so", json::array({"sort"}));
+  complete_top("mixed_cells[0][1].", json::array());
+  complete_top("mixed_cells[0][1][0].", json::array());
+  complete_top("mixed_cells[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("UNPACKED_ROW.su", json::array({"sum"}));
+  complete_top("UNPACKED_ROW.so", json::array());
+  complete_top("UNPACKED_ROW[0].decoded.", json::array({"word"}));
+  complete_top("UNPACKED.de", json::array());
+  complete_top("UNPACKED[0].su", json::array({"sum"}));
+  complete_top("UNPACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED[0].", json::array());
+  complete_top("PACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("MIXED[0].su", json::array({"sum"}));
+  complete_top("MIXED[0][1][0].", json::array());
+  complete_top("MIXED[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED_BITS[0].", json::array());
+  complete_top("obj.", json::array({"base_access", "base_view", "child_access",
+                                    "measurements", "own_field", "public_field",
+                                    "title"}));
+  complete_top("objects[0].title().le", json::array({"len"}));
+  complete_top("objects[0].measurements.sa", json::array({"sample"}));
+  complete_top("objects[0].measurements.va", json::array({"value"}));
+  complete_top("broken_handle.", json::array({"field"}));
+  complete_top("cov.", json::array({"axis", "combo", "get_coverage",
+                                    "get_inst_coverage", "right", "sample",
+                                    "set_inst_name", "start", "stop"}));
+  complete_top("rows[0].si", json::array({"size"}));
+  complete_top("rows.si", json::array());
+  complete_top("rows[0][1].si", json::array());
+  complete_top("pending.pu", json::array({"push_back", "push_front"}));
+  complete_top("lookup.ne", json::array({"next"}));
+  complete_top("keyed.ne", json::array({"next"}));
+  complete_top("by_integral.ne", json::array());
+  complete_top("fixed.si", json::array());
+  complete_top("fixed.so", json::array({"sort"}));
+  complete_top("fixed.find",
+               json::array({"find", "find_first", "find_first_index",
+                            "find_index", "find_last", "find_last_index"}));
+  complete_top("message.le", json::array({"len"}));
+  complete_top("messages[0].le", json::array({"len"}));
+  complete_top("message[0].le", json::array());
+  complete_top("state.na", json::array({"name"}));
+  complete_top("states[0].na", json::array({"name"}));
+  complete_top("cg.sa", json::array());
+  check_completion(top_uri, top_source, "build.raw", "build.r",
+                   json::array({"raw"}));
+  check_completion(types_uri, types_source, "peer.local_field", "peer.lo",
+                   json::array({"local_field", "local_method"}));
+  check_completion(types_uri, types_source, "this.protected_field", "this.pr",
+                   json::array({"protected_field", "protected_method"}));
+  check_completion(types_uri, types_source, "super.protected_field", "super.pr",
+                   json::array({"protected_field", "protected_method"}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
+  constexpr std::string_view source = R"(package first_pkg;
+  typedef struct packed { int first; } value_t;
+endpackage
+package second_pkg;
+  typedef struct packed { int second; } value_t;
+endpackage
+module top;
+  import first_pkg::*;
+  import second_pkg::*;
+  value_t item;
+  first_pkg::value_t duplicate;
+  second_pkg::value_t duplicate;
+  assign out = item.;
+  assign out = duplicate.;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 12, 20)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 13, 25)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, InterfaceModportNavigation) {
+  constexpr std::string_view bus_source = R"(interface bus_if;
+  logic data;
+  modport reader(input data, .alias_data(data));
+endinterface
+)";
+  constexpr std::string_view top_source = R"(module top(bus_if.reader bus);
+  wire plain_data = bus.data;
+  wire renamed_data = bus.alias_data;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_if.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile bus_file(root_dir, bus_source,
+                                                        "bus_if.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string bus_uri = PathToLSPUri(bus_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, 0, 20)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2,
+                                          {2, 10}, {2, 16}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 3, 1, 26)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {1, 8},
+                                          {1, 12}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 4, 2, 28)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {2, 30}, {2, 40}, bus_uri);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(bus_uri, bus_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 5, 2, 11)));
+  const json modport_refs = json::parse(GetResponse());
+  ASSERT_EQ(modport_refs["id"], 5);
+  CheckReferenceResults(
+      modport_refs["result"],
+      json::array({ReferenceEntry({0, 18}, {0, 24}, top_uri)}));
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 6, 1, 9)));
+  const json signal_refs = json::parse(GetResponse());
+  ASSERT_EQ(signal_refs["id"], 6);
+  CheckReferenceResults(signal_refs["result"],
+                        {ReferenceEntry({2, 23}, {2, 27}, bus_uri),
+                         ReferenceEntry({2, 41}, {2, 45}, bus_uri),
+                         ReferenceEntry({1, 24}, {1, 28}, top_uri)});
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 7, 2, 31)));
+  const json alias_refs = json::parse(GetResponse());
+  ASSERT_EQ(alias_refs["id"], 7);
+  CheckReferenceResults(
+      alias_refs["result"],
+      json::array({ReferenceEntry({2, 26}, {2, 36}, top_uri)}));
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {
