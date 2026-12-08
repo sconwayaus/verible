@@ -180,4 +180,3 @@
       assign a = 1
   endmodule
   ```
-
