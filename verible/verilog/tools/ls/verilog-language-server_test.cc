@@ -2171,7 +2171,8 @@ endmodule
   `include "fields.svh"
   bus_if local_bus();
   bus_if buses[2]();
-  child u_child(.clk(1'b0));
+  logic clk;
+  child u_child (.*);
   packet_t packet, packets[2];
   packet_pkg::header_t qualified_header;
   header_t imported_header;
@@ -2297,14 +2298,15 @@ endmodule
                                     size_t start_in_expression,
                                     size_t end_in_expression, int trigger,
                                     std::vector<std::string_view> labels,
-                                    std::string_view assignment =
-                                        "assign out = ") {
+                                    std::string_view line_prefix =
+                                        "assign out = ",
+                                    std::string_view suffix = "\nendmodule\n") {
     SCOPED_TRACE(expression);
     std::string source(top_source.substr(0, top_source.find("assign out = ")));
-    source.append(assignment);
+    source.append(line_prefix);
     const auto start = source.size();
     source.append(expression);
-    source.append("\nendmodule\n");
+    source.append(suffix);
     change(top_uri, source);
     const auto cursor = position(source, start + cursor_in_expression);
     json request = json::parse(TextDocumentPositionBasedRequest(
@@ -2352,10 +2354,10 @@ endmodule
   check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
   check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
   check_completion("included.;", 9, 9, 9, 2, {"from_header"});
-  check_completion(
-      "u_child.", 8, 8, 8, 2,
-      {"cb", "clk", "lane", "link", "monitor_assert", "monitor_prop",
-       "monitor_ready", "monitor_seq", "ready", "selected", "start", "status"});
+  const std::vector<std::string_view> child_members = {
+      "cb", "clk", "lane", "link", "monitor_assert", "monitor_prop",
+      "monitor_ready", "monitor_seq", "ready", "selected", "start", "status"};
+  check_completion("u_child.", 8, 8, 8, 2, child_members);
   check_completion(
       "u_child.monitor_", 16, 8, 16, 1,
       {"monitor_assert", "monitor_prop", "monitor_ready", "monitor_seq"});
@@ -2366,6 +2368,18 @@ endmodule
   check_completion("u_child.cb.", 11, 11, 11, 2, {"ready"});
   check_completion("u_child.link.client.", 20, 20, 20, 2,
                    {"header", "message", "valid"});
+  // Edit a new line between module items, with no enclosing expression yet.
+  constexpr std::string_view following_item =
+      "\n  wire following;\nendmodule\n";
+  check_completion("u_child.", 8, 8, 8, 2, child_members, "\t", following_item);
+  check_completion("local_bus.", 10, 10, 10, 2,
+                   {"client", "header", "headers", "hidden", "valid"}, "  ",
+                   following_item);
+  check_completion("packet.", 7, 7, 7, 2, {"header"}, "  ", following_item);
+  check_completion("packets[i].header.re", 20, 18, 20, 1, {"ready"}, "  ",
+                   following_item);
+  check_completion("u_child.", 8, 8, 8, 2, child_members,
+                   "wire completion = ", following_item);
   check_completion("bus.hidden.;", 11, 11, 11, 2, {});
   check_completion("missing.;", 8, 8, 8, 2, {});
   check_completion("i.;", 2, 2, 2, 2, {});
