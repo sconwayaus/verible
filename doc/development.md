@@ -46,6 +46,12 @@ run this locally):
 This will also run `clang-tidy`, and so will take a while the first time
 you run it.
 
+The clang-tidy CI job also runs `.github/bin/check-json-comparisons.sh` with
+`clang-query-18`. After generating the compilation flags, run the script
+locally to catch comparisons between `nlohmann::json` and `std::string_view`
+that can fail to compile with MSVC. Convert the view to JSON or extract the
+string from the JSON value before comparing.
+
 ### Tips
 
 *   Read the test code. Most `.h` and `.cc` files come with a `_test.cc` set of
