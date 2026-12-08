@@ -31,6 +31,7 @@ BRANCHES_TO_MERGE=(
     "origin/default_nettype"
     # Completion merges interface indexing and package re-exports together.
     "origin/lsp_member_completion"
+    "origin/lsp_argument_hints"
     "origin/lsp_completion_kind"
     "origin/clang-json-comparison-check"
     "origin/interface_member_indexing"
