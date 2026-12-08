@@ -175,4 +175,3 @@
   endmodule
   ```
 
-- [ ] Report the missing semicolon after `assign a = 1` at the insertion point in the example above.
