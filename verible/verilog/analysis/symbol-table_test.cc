@@ -939,14 +939,10 @@ TEST_F(BuildSymbolTableTest, ForLoopVariableScope) {
 
   MUST_ASSIGN_LOOKUP_SYMBOL(module_node, root_symbol, "m");
 
-  // Module has one child: the initial block scope.
+  // The unnamed initial block has no declarations, so the loop scope is
+  // directly under the module.
   ASSERT_EQ(module_node.Children().size(), 1);
-  const SymbolTableNode &init_block(module_node.Children().begin()->second);
-  EXPECT_EQ(init_block.Value().metatype, SymbolMetaType::kProceduralBlock);
-
-  // The initial block has one child: the for-loop scope.
-  ASSERT_EQ(init_block.Children().size(), 1);
-  const SymbolTableNode &for_scope(init_block.Children().begin()->second);
+  const SymbolTableNode &for_scope(module_node.Children().begin()->second);
   EXPECT_EQ(for_scope.Value().metatype, SymbolMetaType::kLoopScope);
 
   // 'i' is declared in the for-loop scope.
@@ -997,17 +993,11 @@ TEST_F(BuildSymbolTableTest, ForLoopVariableShadowing) {
   MUST_ASSIGN_LOOKUP_SYMBOL(outer_i, module_node, "i");
   EXPECT_EQ(outer_i_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 
-  // Find the for-loop scope (nested inside the initial block scope).
+  // The unnamed initial block has no declarations of its own.
   const SymbolTableNode *for_scope = nullptr;
   for (const auto &child : module_node.Children()) {
-    if (child.second.Value().metatype == SymbolMetaType::kProceduralBlock) {
-      // This is the initial block. Search inside for the for-loop scope.
-      for (const auto &grandchild : child.second.Children()) {
-        if (grandchild.second.Value().metatype == SymbolMetaType::kLoopScope) {
-          for_scope = &grandchild.second;
-          break;
-        }
-      }
+    if (child.second.Value().metatype == SymbolMetaType::kLoopScope) {
+      for_scope = &child.second;
       break;
     }
   }

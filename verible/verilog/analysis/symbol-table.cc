@@ -20,6 +20,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stack>
@@ -100,6 +101,7 @@ static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
       {"function", SymbolMetaType::kFunction},
       {"task", SymbolMetaType::kTask},
       {"struct", SymbolMetaType::kStruct},
+      {"union", SymbolMetaType::kUnion},
       {"enum", SymbolMetaType::kEnumType},
       {"<enum constant>", SymbolMetaType::kEnumConstant},
       {"interface", SymbolMetaType::kInterface},
@@ -107,7 +109,9 @@ static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
       {"clocking", SymbolMetaType::kClocking},
       {"property", SymbolMetaType::kProperty},
       {"sequence", SymbolMetaType::kSequence},
+      {"assertion", SymbolMetaType::kAssertion},
       {"covergroup", SymbolMetaType::kCovergroup},
+      {"coverage item", SymbolMetaType::kCoverageItem},
       {"genvar", SymbolMetaType::kGenvar},
       {"generate loop", SymbolMetaType::kGenerateLoop},
       {"<unspecified>", SymbolMetaType::kUnspecified},
@@ -126,6 +130,7 @@ std::string_view SymbolMetaTypeAsString(SymbolMetaType type) {
 
 // Root SymbolTableNode has no key, but we identify it as "$root"
 static constexpr std::string_view kRoot("$root");
+static constexpr std::string_view kCoverageItems("%coverage-items");
 
 std::ostream &SymbolTableNodeFullPath(std::ostream &stream,
                                       const SymbolTableNode &node) {
@@ -194,6 +199,19 @@ static absl::Status DiagnoseMemberSymbolResolutionFailure(
 
 static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
     const SymbolTableNode &context, std::string_view symbol);
+
+static std::optional<bool> ReadAutomaticLifetime(
+    const verible::Symbol *symbol) {
+  if (const auto *leaf = verible::MaybeLeaf(symbol)) {
+    switch (leaf->get().token_enum()) {
+      case TK_automatic:
+        return true;
+      case TK_static:
+        return false;
+    }
+  }
+  return std::nullopt;
+}
 
 class SymbolTable::Builder : public TreeContextVisitor {
  public:
@@ -272,12 +290,20 @@ class SymbolTable::Builder : public TreeContextVisitor {
         DeclareNamedScope(node, verible::MaybeLeaf(node[1].get()),
                           SymbolMetaType::kSequence);
         break;
+      case NodeEnum::kAssertionItem:
+      case NodeEnum::kLabeledStatement:
+        DeclareConcurrentAssertion(node);
+        break;
       case NodeEnum::kCovergroupDeclaration: {
         const auto &header = verible::SymbolCastToNode(*node[0]);
         DeclareNamedScope(node, verible::MaybeLeaf(header[1].get()),
                           SymbolMetaType::kCovergroup);
         break;
       }
+      case NodeEnum::kCoverPoint:
+      case NodeEnum::kCoverCross:
+        DeclareCoverageItem(node);
+        break;
       case NodeEnum::kFunctionPrototype:  // fall-through
       case NodeEnum::kFunctionDeclaration:
         DeclareFunction(node);
@@ -328,6 +354,21 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kReferenceCallBase:
         DescendReferenceExpression(node);
         break;
+      case NodeEnum::kDimensionScalar:
+        if (reference_branch_point_ != nullptr &&
+            Context().DirectParentIsOneOf(
+                {NodeEnum::kReference, NodeEnum::kReferenceCallBase})) {
+          ++reference_branch_point_->Value().selected_dimensions;
+        }
+        Descend(node);
+        break;
+      case NodeEnum::kParenGroup:
+        if (Context().DirectParentIs(NodeEnum::kReferenceCallBase) &&
+            reference_branch_point_ != nullptr) {
+          reference_branch_point_->Value().is_call = true;
+        }
+        Descend(node);
+        break;
       case NodeEnum::kActualParameterList:
         DescendActualParameterList(node);
         break;
@@ -365,7 +406,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
         DescendExtends(node);
         break;
       case NodeEnum::kStructType:
-        DescendStructType(node);
+      case NodeEnum::kUnionType:
+        DescendAggregateType(node);
         break;
       case NodeEnum::kEnumType:
         DescendEnumType(node);
@@ -377,9 +419,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
         // TODO(#1241) Not handled right now.
         // TODO(#1255) Not handled right now.
         break;
-      // separate case for blocks
       case NodeEnum::kSeqBlock:
-        DeclareSequentialBlock(node);
+      case NodeEnum::kParBlock:
+        DeclareProceduralBlock(node);
         break;
       // separate case for for-loops
       case NodeEnum::kForLoopStatement:
@@ -653,23 +695,25 @@ class SymbolTable::Builder : public TreeContextVisitor {
     Descend(node);
   }
 
-  void DescendStructType(const SyntaxTreeNode &struct_type) {
-    CHECK(struct_type.MatchesTag(NodeEnum::kStructType));
-    // Structs do not inherently have names, so they are all anonymous.
-    // Type declarations (typedefs) create named alias elsewhere.
+  void DescendAggregateType(const SyntaxTreeNode &aggregate) {
+    const bool is_union = aggregate.MatchesTag(NodeEnum::kUnionType);
+    const auto metatype =
+        is_union ? SymbolMetaType::kUnion : SymbolMetaType::kStruct;
+    // A typedef supplies a name for an otherwise anonymous aggregate.
     const std::string_view anon_name =
-        current_scope_->Value().CreateAnonymousScope("struct");
-    SymbolTableNode *new_struct = DeclareScopedElementAndDescend(
-        struct_type, anon_name, SymbolMetaType::kStruct);
+        current_scope_->Value().CreateAnonymousScope(is_union ? "union"
+                                                              : "struct");
+    SymbolTableNode *scope =
+        DeclareScopedElementAndDescend(aggregate, anon_name, metatype);
 
     // Create a self-reference to this struct type so that it can be linked
     // for declarations that use this type.
     const ReferenceComponent anon_type_ref{
         .identifier = anon_name,
         .ref_type = ReferenceType::kImmediate,
-        .required_metatype = SymbolMetaType::kStruct,
+        .required_metatype = metatype,
         // pre-resolve this symbol immediately
-        .resolved_symbol = new_struct,
+        .resolved_symbol = scope,
     };
 
     const CaptureDependentReference capture(this);
@@ -962,6 +1006,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
         .identifier = text,
         .ref_type = InferReferenceType(),
         .required_metatype = InferMetaType(),
+        .is_call = Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId, NodeEnum::kMethodCallExtension}),
     };
 
     // For instances' named ports, and types' named parameters,
@@ -1016,6 +1062,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
     VLOG(2) << __FUNCTION__ << " [leaf]: " << VerboseToken(leaf.get());
     switch (tag) {
       case verilog_tokentype::TK_new:  // constructor name
+      case verilog_tokentype::TK_this:
+      case verilog_tokentype::TK_super:
       case verilog_tokentype::SymbolIdentifier:
         HandleIdentifier(leaf);
         break;
@@ -1215,6 +1263,40 @@ class SymbolTable::Builder : public TreeContextVisitor {
     return SymbolMetaType::kUnspecified;
   }
 
+  ClassMemberVisibility CurrentClassMemberVisibility() const {
+    if (current_scope_->Value().metatype != SymbolMetaType::kClass) {
+      return ClassMemberVisibility::kPublic;
+    }
+    const auto *declaration =
+        Context().NearestParentMatching([](const SyntaxTreeNode &node) {
+          return node.MatchesTagAnyOf({NodeEnum::kDataDeclaration,
+                                       NodeEnum::kFunctionHeader,
+                                       NodeEnum::kTaskHeader});
+        });
+    if (declaration == nullptr) return ClassMemberVisibility::kPublic;
+    const auto *qualifiers = verible::MaybeNode(declaration->front().get());
+    if (qualifiers == nullptr &&
+        !declaration->MatchesTag(NodeEnum::kDataDeclaration)) {
+      // Extern and pure virtual declarations store qualifiers on the wrapper.
+      if (const auto *forward =
+              Context().NearestParentWithTag(NodeEnum::kForwardDeclaration)) {
+        qualifiers = verible::MaybeNode(forward->front().get());
+      }
+    }
+    if (qualifiers != nullptr &&
+        qualifiers->MatchesTag(NodeEnum::kQualifierList)) {
+      for (const auto &qualifier : qualifiers->children()) {
+        const auto *leaf = verible::MaybeLeaf(qualifier.get());
+        if (leaf == nullptr) continue;
+        if (leaf->get().token_enum() == TK_local)
+          return ClassMemberVisibility::kLocal;
+        if (leaf->get().token_enum() == TK_protected)
+          return ClassMemberVisibility::kProtected;
+      }
+    }
+    return ClassMemberVisibility::kPublic;
+  }
+
   // Creates a named element in the current scope.
   // Suitable for SystemVerilog language elements: functions, tasks, packages,
   // classes, modules, etc...
@@ -1223,7 +1305,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
                                                 SymbolMetaType metatype) {
     const auto [kv, did_emplace] = current_scope_->TryEmplace(
         name, SymbolInfo{metatype, source_, &element});
-    if (!did_emplace) {
+    if (did_emplace) {
+      kv->second.Value().class_visibility = CurrentClassMemberVisibility();
+    } else {
       if (kv->second.Value().is_port_identifier) {
         kv->second.Value().supplement_definitions.push_back(name);
       } else {
@@ -1384,13 +1468,35 @@ class SymbolTable::Builder : public TreeContextVisitor {
     VLOG(2) << __FUNCTION__ << ": " << name << " in " << CurrentScopeFullPath();
     VLOG(3) << "  type info: " << *ABSL_DIE_IF_NULL(declaration_type_info_);
     VLOG(3) << "  full text: " << AutoTruncate{StringSpanOfSymbol(element), 40};
+    DeclarationTypeInfo type = *ABSL_DIE_IF_NULL(declaration_type_info_);
+    if (metatype == SymbolMetaType::kDataNetVariableInstance) {
+      if (const auto *node = verible::MaybeNode(&element)) {
+        if (node->MatchesTag(NodeEnum::kRegisterVariable)) {
+          type.unpacked_dimensions =
+              GetUnpackedDimensionFromRegisterVariable(*node);
+        } else if (node->MatchesTag(NodeEnum::kVariableDeclarationAssignment)) {
+          type.unpacked_dimensions =
+              GetUnpackedDimensionFromVariableDeclarationAssign(*node);
+        }
+      } else {
+        if (const auto *port = Context().NearestParentWithTag(
+                NodeEnum::kDataTypeImplicitBasicIdDimensions)) {
+          type.unpacked_dimensions = verible::GetSubtreeAsNode(
+              *port, NodeEnum::kDataTypeImplicitBasicIdDimensions, 2,
+              NodeEnum::kUnpackedDimensions);
+        }
+      }
+    } else if (metatype == SymbolMetaType::kTypeAlias &&
+               Context().DirectParentIs(NodeEnum::kTypeDeclaration)) {
+      type.unpacked_dimensions =
+          verible::GetSubtreeAsNode(Context().top(), NodeEnum::kTypeDeclaration,
+                                    3, NodeEnum::kDeclarationDimensions);
+    }
     const auto [kv, passed] = current_scope_->TryEmplace(
-        name, SymbolInfo{
-                  metatype, source_, &element,
-                  // associate this instance with its declared type
-                  *ABSL_DIE_IF_NULL(declaration_type_info_),  // copy
-              });
-    if (!passed) {
+        name, SymbolInfo{metatype, source_, &element, std::move(type)});
+    if (passed) {
+      kv->second.Value().class_visibility = CurrentClassMemberVisibility();
+    } else {
       if (kv->second.Value().is_port_identifier) {
         CheckMultilinePortDeclarationCorrectness(&kv->second, name);
       } else {
@@ -1534,12 +1640,54 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
   }
 
-  void DeclareSequentialBlock(const SyntaxTreeNode &node) {
-    // Procedural begin...end blocks introduce a new lexical scope.
-    // Extract optional label from the kBegin child for scope naming.
+  // An unnamed block creates a scope only when it has a direct declaration
+  // (IEEE 1800 Section 9.3.3). Preprocessor branches do not add a scope.
+  static bool HasBlockItemDeclaration(const verible::Symbol *symbol) {
+    const auto *node = verible::MaybeNode(symbol);
+    if (node == nullptr) return false;
+    switch (static_cast<NodeEnum>(node->Tag().tag)) {
+      case NodeEnum::kDataDeclaration:
+      case NodeEnum::kNetTypeDeclaration:
+      case NodeEnum::kPackageImportDeclaration:
+      case NodeEnum::kParamDeclaration:
+      case NodeEnum::kTypeDeclaration:
+      case NodeEnum::kLetDeclaration:
+      case NodeEnum::kPreprocessorInclude:  // May introduce declarations.
+        return true;
+      case NodeEnum::kBlockItemStatementList:
+      case NodeEnum::kPreprocessorBalancedStatements:
+      case NodeEnum::kPreprocessorIfdefClause:
+      case NodeEnum::kPreprocessorIfndefClause:
+      case NodeEnum::kPreprocessorElsifClause:
+      case NodeEnum::kPreprocessorElseClause:
+        return std::any_of(node->children().begin(), node->children().end(),
+                           [](const auto &child) {
+                             return HasBlockItemDeclaration(child.get());
+                           });
+      default:
+        return false;
+    }
+  }
+
+  void DeclareProceduralBlock(const SyntaxTreeNode &node) {
+    const bool is_fork = node.MatchesTag(NodeEnum::kParBlock);
     const verible::TokenInfo *label = nullptr;
-    if (!node.empty() && node.front() != nullptr) {
+    if (is_fork) {
+      const auto *fork_label = verible::GetSubtreeAsNode(
+          node, NodeEnum::kParBlock, 1, NodeEnum::kLabel);
+      if (fork_label != nullptr) {
+        if (const auto *name =
+                verible::GetSubtreeAsLeaf(*fork_label, NodeEnum::kLabel, 1)) {
+          label = &name->get();
+        }
+      }
+    } else if (!node.empty() && node.front() != nullptr) {
       label = GetBeginLabelTokenInfo(*node.front());
+    }
+    const auto body_index = is_fork ? 2 : 1;
+    if (label == nullptr && !HasBlockItemDeclaration(node[body_index].get())) {
+      Descend(node);
+      return;
     }
     const std::string_view scope_name =
         label ? label->text()
@@ -1549,8 +1697,31 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   void DeclareForLoop(const SyntaxTreeNode &node) {
-    // for-loop statements introduce a scope that encompasses both the
-    // initialization variables and the loop body.
+    // Only a for loop with declarations introduces a scope (IEEE 1800
+    // Section 12.7.1). Otherwise a named block in its body can be reached
+    // directly from the enclosing scope.
+    const auto *header = verible::GetSubtreeAsNode(
+        node, NodeEnum::kForLoopStatement, 0, NodeEnum::kLoopHeader);
+    const auto *group =
+        header ? verible::GetSubtreeAsNode(*header, NodeEnum::kLoopHeader, 1,
+                                           NodeEnum::kParenGroup)
+               : nullptr;
+    const auto *spec =
+        group ? verible::GetSubtreeAsNode(*group, NodeEnum::kParenGroup, 1,
+                                          NodeEnum::kForSpec)
+              : nullptr;
+    const auto *initializers =
+        spec ? verible::GetSubtreeAsNode(*spec, NodeEnum::kForSpec, 0,
+                                         NodeEnum::kForInitializationList)
+             : nullptr;
+    if (initializers == nullptr ||
+        std::none_of(initializers->children().begin(),
+                     initializers->children().end(), [](const auto &item) {
+                       return item && GetDataTypeFromForInitialization(*item);
+                     })) {
+      Descend(node);
+      return;
+    }
     const std::string_view scope_name =
         current_scope_->Value().CreateAnonymousScope("for");
     DeclareScopedElementAndDescend(node, scope_name,
@@ -1648,6 +1819,61 @@ class SymbolTable::Builder : public TreeContextVisitor {
     EmplaceElementInCurrentScope(*name, name->get().text(),
                                  SymbolMetaType::kDataNetVariableInstance);
     Descend(node, current_scope_->Parent());
+  }
+
+  void DeclareConcurrentAssertion(const SyntaxTreeNode &node) {
+    // A module assertion item and a labeled procedural assertion wrap the
+    // concurrent statement differently. Both have their label in child 0.
+    const auto *statement = verible::MaybeNode(node.back().get());
+    if (node.front() != nullptr && statement != nullptr) {
+      switch (static_cast<NodeEnum>(statement->Tag().tag)) {
+        case NodeEnum::kAssertPropertyStatement:
+        case NodeEnum::kAssumePropertyStatement:
+        case NodeEnum::kCoverPropertyStatement:
+        case NodeEnum::kCoverSequenceStatement:
+        case NodeEnum::kRestrictPropertyStatement:
+          DeclareNamedScope(node, verible::GetLeftmostLeaf(*node.front()),
+                            SymbolMetaType::kAssertion);
+          return;
+        default:
+          break;
+      }
+    }
+    Descend(node);
+  }
+
+  void DeclareCoverageItem(const SyntaxTreeNode &node) {
+    const auto *prefix = verible::MaybeNode(node.front().get());
+    const auto *label = prefix && prefix->size() == 2 && (*prefix)[1]
+                            ? verible::GetRightmostLeaf(*(*prefix)[1])
+                            : nullptr;
+    if (label == nullptr && node.MatchesTag(NodeEnum::kCoverPoint)) {
+      // An unlabeled coverpoint takes its name from a simple sampled variable.
+      const verible::Symbol *expression = node[3].get();
+      while (const auto *part = verible::MaybeNode(expression)) {
+        if (part->MatchesTag(NodeEnum::kUnqualifiedId)) {
+          label = verible::GetSubtreeAsLeaf(*part, NodeEnum::kUnqualifiedId, 0);
+          break;
+        }
+        if (part->size() != 1) break;
+        expression = part->front().get();
+      }
+    }
+    if (label != nullptr &&
+        current_scope_->Value().metatype == SymbolMetaType::kCovergroup) {
+      // An implicit coverpoint name can be the same as a sampled variable or
+      // formal. Keep coverage selectors apart from lexical value lookup.
+      const auto items =
+          current_scope_
+              ->TryEmplace(kCoverageItems,
+                           SymbolInfo{SymbolMetaType::kCovergroup})
+              .first;
+      const ValueSaver<SymbolTableNode *> scope(&current_scope_,
+                                                &items->second);
+      EmplaceElementInCurrentScope(node, label->get().text(),
+                                   SymbolMetaType::kCoverageItem);
+    }
+    Descend(node);
   }
 
   void DeclareTask(const SyntaxTreeNode &task_node) {
@@ -1803,6 +2029,16 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void DeclareData(const SyntaxTreeNode &data_decl_node) {
     VLOG(2) << __FUNCTION__;
     DeclarationTypeInfo decl_type_info;
+    if (data_decl_node.MatchesTag(NodeEnum::kDataDeclaration)) {
+      if (const auto *qualifiers =
+              GetQualifiersOfDataDeclaration(data_decl_node)) {
+        for (const auto &qualifier : qualifiers->children()) {
+          decl_type_info.has_automatic_lifetime =
+              ReadAutomaticLifetime(qualifier.get());
+          if (decl_type_info.has_automatic_lifetime.has_value()) break;
+        }
+      }
+    }
     // Set declaration_type_info_ to capture any user-defined type used to
     // declare data/variables/instances.
     const ValueSaver<DeclarationTypeInfo *> save_type(&declaration_type_info_,
@@ -2274,6 +2510,8 @@ std::ostream &operator<<(std::ostream &stream,
 }
 
 static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
+static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
+                                             const SymbolTableNode &context);
 
 static bool IsAmbiguous(const SymbolTableNode &symbol) {
   for (const auto *scope = &symbol; scope; scope = scope->Parent()) {
@@ -2306,11 +2544,45 @@ static const SymbolTableNode *FindEnclosingMember(const SymbolTableNode &scope,
   return member == enclosing_scope->end() ? nullptr : &member->second;
 }
 
+static const SymbolTableNode *LookupBaseClass(const SymbolTableNode &scope) {
+  const auto *type = scope.Value().parent_type.user_defined_type;
+  if (type == nullptr || scope.Parent() == nullptr) return nullptr;
+  // On-demand resolution can reenter inherited lookup through a malformed
+  // qualified base, such as a class extending a missing member of itself.
+  struct BaseLookup {
+    const SymbolTableNode *scope;
+    const BaseLookup *parent;
+  };
+  static thread_local const BaseLookup *active_lookup = nullptr;
+  for (const auto *active = active_lookup; active; active = active->parent) {
+    if (active->scope == &scope) return nullptr;
+  }
+  const BaseLookup lookup{&scope, active_lookup};
+  const ValueSaver<const BaseLookup *> restore(&active_lookup, &lookup);
+  const auto *base = LookupTypePath(*type, *scope.Parent());
+  return base ? CanonicalizeTypeForMemberLookup(*base) : nullptr;
+}
+
+static const SymbolTableNode *EnclosingClass(const SymbolTableNode &context) {
+  for (const auto *scope = &context; scope; scope = scope->Parent()) {
+    if (scope->Value().metatype == SymbolMetaType::kClass) return scope;
+  }
+  return nullptr;
+}
+
+static const SymbolTableNode *GetCoverageItems(const SymbolTableNode &group) {
+  if (group.Value().metatype != SymbolMetaType::kCovergroup) return nullptr;
+  const auto items = group.Find(kCoverageItems);
+  return items == group.end() ? nullptr : &items->second;
+}
+
 // Search the scope, its forwarded members, and any base class scopes.
 static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
     const SymbolTableNode &context, std::string_view symbol) {
-  const SymbolTableNode *current_context = &context;
-  do {
+  std::set<const SymbolTableNode *> visited;
+  for (const auto *current_context = &context;
+       current_context && visited.insert(current_context).second;
+       current_context = LookupBaseClass(*current_context)) {
     const auto &forwarded = current_context->Value().forwarded_members;
     if (const auto entry = forwarded.find(symbol); entry != forwarded.end()) {
       const auto *member = FindEnclosingMember(*current_context, symbol);
@@ -2324,19 +2596,11 @@ static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
     if (found != current_context->end()) {
       return &found->second;
     }
-    // Point to next inherited scope.
-    const auto *base_type =
-        current_context->Value().parent_type.user_defined_type;
-    if (base_type == nullptr) break;
-
-    const SymbolTableNode *resolved_base = base_type->Value().resolved_symbol;
-    // TODO: attempt to resolve on-demand because resolve ordering is not
-    // guaranteed.
-    if (resolved_base == nullptr) return nullptr;
-
-    // base type could be a typedef, so canonicalize
-    current_context = CanonicalizeTypeForMemberLookup(*resolved_base);
-  } while (current_context != nullptr);
+    if (const auto *items = GetCoverageItems(*current_context)) {
+      const auto item = items->Find(symbol);
+      if (item != items->end()) return &item->second;
+    }
+  }
   return nullptr;  // resolution failed
 }
 
@@ -2544,6 +2808,12 @@ static void ResolveUnqualifiedName(ReferenceComponent *component,
                                    std::vector<absl::Status> *diagnostics) {
   VLOG(2) << __FUNCTION__ << ": " << component;
   const std::string_view key(component->identifier);
+  if (key == "this" || key == "super") {
+    const auto *scope = EnclosingClass(context);
+    if (scope != nullptr && key == "super") scope = LookupBaseClass(*scope);
+    if (scope != nullptr) component->resolved_symbol = scope;
+    return;
+  }
   // Find the first symbol whose name matches, without regard to its metatype.
   const auto resolved = LookupSymbolUpwards(context, key);
   if (!resolved.ok()) {
@@ -2590,12 +2860,96 @@ static absl::StatusOr<const SymbolTableNode *> LookupDirectMember(
   if (scope.Value().metatype == SymbolMetaType::kPackage) {
     return PackageLookup(name).FindMember(scope);
   }
+  if (scope.Value().metatype == SymbolMetaType::kCovergroup) {
+    if (const auto *items = GetCoverageItems(scope)) {
+      const auto item = items->Find(name);
+      if (item != items->end()) return &item->second;
+    }
+    return nullptr;
+  }
   return LookupSymbolThroughInheritedScopes(scope, name);
 }
 
-static void ResolveDirectMember(ReferenceComponent *component,
-                                const SymbolTableNode &context,
-                                std::vector<absl::Status> *diagnostics) {
+static bool IsProceduralScope(SymbolMetaType metatype) {
+  return metatype == SymbolMetaType::kProceduralBlock ||
+         metatype == SymbolMetaType::kTask ||
+         metatype == SymbolMetaType::kFunction;
+}
+
+// IEEE 1800 Section 6.21. An explicit variable qualifier overrides the
+// subroutine or design unit default. Named blocks inherit their default.
+static bool HasAutomaticLifetime(const SymbolTableNode &variable) {
+  if (const auto lifetime =
+          variable.Value().declared_type.has_automatic_lifetime;
+      lifetime.has_value()) {
+    return *lifetime;
+  }
+  for (const auto *scope = variable.Parent(); scope; scope = scope->Parent()) {
+    const auto *origin = scope->Value().syntax_origin;
+    if (origin == nullptr) continue;
+    const verible::Symbol *lifetime = nullptr;
+    switch (scope->Value().metatype) {
+      case SymbolMetaType::kTask:
+        if (origin->Tag().tag == static_cast<int>(NodeEnum::kTaskDeclaration)) {
+          lifetime = GetTaskLifetime(*origin);
+        }
+        break;
+      case SymbolMetaType::kFunction:
+        if (origin->Tag().tag ==
+            static_cast<int>(NodeEnum::kFunctionDeclaration)) {
+          lifetime = GetFunctionLifetime(*origin);
+        }
+        break;
+      case SymbolMetaType::kModule:
+      case SymbolMetaType::kInterface:
+        if (const auto *header = GetModuleHeader(*origin)) {
+          return ReadAutomaticLifetime((*header)[1].get()).value_or(false);
+        }
+        return false;
+      case SymbolMetaType::kPackage:
+        return ReadAutomaticLifetime(
+                   verible::GetSubtreeAsSymbol(
+                       *origin, NodeEnum::kPackageDeclaration, 1))
+            .value_or(false);
+      case SymbolMetaType::kClass:
+        return true;
+      default:
+        break;
+    }
+    if (const auto automatic = ReadAutomaticLifetime(lifetime);
+        automatic.has_value()) {
+      return *automatic;
+    }
+  }
+  return false;
+}
+
+static bool IsHierarchicallyVisible(const SymbolTableNode &scope,
+                                    const SymbolTableNode &member) {
+  return !IsProceduralScope(scope.Value().metatype) ||
+         member.Value().metatype != SymbolMetaType::kDataNetVariableInstance ||
+         !HasAutomaticLifetime(member);
+}
+
+static bool IsClassMemberVisible(const SymbolTableNode &member,
+                                 const SymbolTableNode &context) {
+  const auto visibility = member.Value().class_visibility;
+  if (visibility == ClassMemberVisibility::kPublic) return true;
+  const auto *scope = EnclosingClass(context);
+  if (scope == member.Parent()) return true;
+  if (visibility == ClassMemberVisibility::kLocal) return false;
+  std::set<const SymbolTableNode *> visited;
+  for (; scope && visited.insert(scope).second;
+       scope = LookupBaseClass(*scope)) {
+    if (scope == member.Parent()) return true;
+  }
+  return false;
+}
+
+static void ResolveDirectMember(
+    ReferenceComponent *component, const SymbolTableNode &context,
+    std::vector<absl::Status> *diagnostics,
+    const SymbolTableNode *access_context = nullptr) {
   VLOG(2) << __FUNCTION__ << ": " << component;
 
   // Canonicalize context if it an alias.
@@ -2618,6 +2972,19 @@ static void ResolveDirectMember(ReferenceComponent *component,
   if (*found == nullptr) {
     diagnostics->emplace_back(
         DiagnoseMemberSymbolResolutionFailure(key, *canonical_context));
+    return;
+  }
+  if (access_context && !IsHierarchicallyVisible(*canonical_context, **found)) {
+    diagnostics->push_back(absl::InvalidArgumentError(
+        absl::StrCat("Cannot reference automatic variable \"", key,
+                     "\" through hierarchical scope ",
+                     ContextFullPath(*canonical_context), ".")));
+    return;
+  }
+  if (access_context && !IsClassMemberVisible(**found, *access_context)) {
+    diagnostics->push_back(absl::InvalidArgumentError(
+        absl::StrCat("Cannot access class member ", ContextFullPath(**found),
+                     " from ", ContextFullPath(*access_context), ".")));
     return;
   }
 
@@ -2689,8 +3056,25 @@ static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node) {
   return LookupTypePath(*ref, *node.Parent());
 }
 
-static const SymbolTableNode *GetMemberScope(const SymbolTableNode &receiver,
+static bool UsesFunctionResult(const ReferenceComponent &ref,
+                               const SymbolTableNode &context) {
+  if (ref.is_call) return true;
+  if (ref.ref_type != ReferenceType::kUnqualified) return false;
+  for (const auto *scope = &context; scope; scope = scope->Parent()) {
+    if (scope == ref.resolved_symbol) return true;
+  }
+  return false;
+}
+
+static bool IsEmbeddedCovergroup(const SymbolTableNode &group) {
+  return group.Parent() &&
+         group.Parent()->Value().metatype == SymbolMetaType::kClass;
+}
+
+static const SymbolTableNode *GetMemberScope(const ReferenceComponent &ref,
+                                             const SymbolTableNode &context,
                                              bool require_unique = false) {
+  const SymbolTableNode &receiver = *ref.resolved_symbol;
   const SymbolTableNode *target = &receiver;
   if (!receiver.Value().aliased_signal.empty()) {
     target = FindEnclosingMember(*receiver.Parent(),
@@ -2705,14 +3089,189 @@ static const SymbolTableNode *GetMemberScope(const SymbolTableNode &receiver,
     case SymbolMetaType::kClocking:
     case SymbolMetaType::kGenerate:
     case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
       return target;
+    case SymbolMetaType::kCovergroup:
+      return IsEmbeddedCovergroup(*target) ? target : nullptr;
+    case SymbolMetaType::kClass:
+      return ref.identifier == "this" || ref.identifier == "super" ? target
+                                                                   : nullptr;
+    case SymbolMetaType::kFunction:
+      return UsesFunctionResult(ref, context) ? LookupDeclaredType(*target)
+                                              : target;
+    case SymbolMetaType::kTask:
+      return ref.is_call ? nullptr : target;
     default:
       return LookupDeclaredType(*target);
   }
 }
 
-std::vector<std::string_view> GetMemberNames(
-    const ReferenceComponentNode &ref) {
+enum class UnpackedArrayKind {
+  kFixed,
+  kDynamic,
+  kQueue,
+  kAssociative,
+  kWildcard
+};
+
+// The parser also accepts a type name as a scalar dimension expression.
+// Distinguish typedefs from constant-valued expressions such as [WIDTH].
+static bool IsAssociativeIndexType(const verible::Symbol &expression,
+                                   const SymbolTableNode &context) {
+  const auto *name = verible::MaybeNode(&expression);
+  while (name && name->size() == 1 &&
+         !name->MatchesTag(NodeEnum::kUnqualifiedId)) {
+    name = verible::MaybeNode(name->front().get());
+  }
+  if (name == nullptr) return false;
+
+  const bool qualified = name->MatchesTag(NodeEnum::kQualifiedId);
+  const auto *first =
+      qualified ? verible::MaybeNode(name->front().get()) : name;
+  if (first == nullptr || !first->MatchesTag(NodeEnum::kUnqualifiedId)) {
+    return false;
+  }
+  const auto *id =
+      verible::GetSubtreeAsLeaf(*first, NodeEnum::kUnqualifiedId, 0);
+  if (id == nullptr) return false;
+  auto symbol = LookupSymbolUpwards(context, id->get().text());
+  if (qualified) {
+    for (size_t i = 2; i < name->size() && symbol.ok() && *symbol; i += 2) {
+      const auto *part = (*name)[i].get();
+      id = part ? verible::GetSubtreeAsLeaf(*part, NodeEnum::kUnqualifiedId, 0)
+                : nullptr;
+      if (id == nullptr) return false;
+      symbol = LookupDirectMember(**symbol, id->get().text());
+    }
+  }
+  return symbol.ok() && *symbol &&
+         ((*symbol)->Value().metatype == SymbolMetaType::kTypeAlias ||
+          (*symbol)->Value().metatype == SymbolMetaType::kClass);
+}
+
+static UnpackedArrayKind GetArrayKind(const SyntaxTreeNode &dimension,
+                                      const SymbolTableNode &declaration) {
+  switch (static_cast<NodeEnum>(dimension.Tag().tag)) {
+    case NodeEnum::kDimensionAssociativeType:
+      return UnpackedArrayKind::kAssociative;
+    case NodeEnum::kDimensionAssociativeIntegral:
+      return UnpackedArrayKind::kWildcard;
+    case NodeEnum::kDimensionScalar:
+    case NodeEnum::kDimensionRange: {
+      const auto *index = dimension[1].get();
+      const auto *first = index ? verible::GetLeftmostLeaf(*index) : nullptr;
+      if (first == nullptr) return UnpackedArrayKind::kDynamic;
+      if (first->get().token_enum() == '$') return UnpackedArrayKind::kQueue;
+      if (dimension.MatchesTag(NodeEnum::kDimensionScalar) &&
+          first->get().token_enum() == SymbolIdentifier &&
+          declaration.Parent() &&
+          IsAssociativeIndexType(*index, *declaration.Parent())) {
+        return UnpackedArrayKind::kAssociative;
+      }
+      return UnpackedArrayKind::kFixed;
+    }
+    default:
+      return UnpackedArrayKind::kFixed;
+  }
+}
+
+static std::vector<std::string_view> GetArrayMethods(UnpackedArrayKind kind) {
+  std::vector<std::string_view> names = {
+      "find", "find_first", "find_last", "max", "min", "unique",
+      "sum",  "product",    "and",       "or",  "xor"};
+  const auto add = [&](std::initializer_list<std::string_view> methods) {
+    names.insert(names.end(), methods.begin(), methods.end());
+  };
+  if (kind != UnpackedArrayKind::kWildcard) {
+    add({"find_index", "find_first_index", "find_last_index", "unique_index"});
+  }
+  if (kind == UnpackedArrayKind::kAssociative ||
+      kind == UnpackedArrayKind::kWildcard) {
+    add({"delete", "exists", "num", "size"});
+    if (kind == UnpackedArrayKind::kAssociative)
+      add({"first", "last", "next", "prev"});
+  } else {
+    add({"reverse", "rsort", "shuffle", "sort"});
+    if (kind != UnpackedArrayKind::kFixed) add({"delete", "size"});
+    if (kind == UnpackedArrayKind::kQueue) {
+      add({"insert", "pop_back", "pop_front", "push_back", "push_front"});
+    }
+  }
+  return names;
+}
+
+struct BuiltinMembers {
+  std::vector<std::string_view> names;
+  bool is_array = false;
+};
+
+static BuiltinMembers GetBuiltinMembers(const ReferenceComponent &ref,
+                                        const SymbolTableNode &context) {
+  const auto *receiver = ref.resolved_symbol;
+  if (receiver == nullptr) return {};
+  if (!receiver->Value().aliased_signal.empty()) {
+    receiver = FindEnclosingMember(*receiver->Parent(),
+                                   receiver->Value().aliased_signal);
+    if (receiver == nullptr) return {};
+  }
+  if (receiver->Value().metatype == SymbolMetaType::kFunction &&
+      !UsesFunctionResult(ref, context))
+    return {};
+  if (receiver->Value().metatype == SymbolMetaType::kCovergroup &&
+      !IsEmbeddedCovergroup(*receiver))
+    return {};
+
+  size_t subscripts = ref.selected_dimensions;
+  std::set<const SymbolTableNode *> visited;
+  for (const auto *type = receiver; type && visited.insert(type).second;) {
+    if (IsAmbiguous(*type)) return {};
+    const auto &info = type->Value().declared_type;
+    const auto *dimensions = info.unpacked_dimensions;
+    if (dimensions && dimensions->MatchesTag(NodeEnum::kUnpackedDimensions)) {
+      dimensions = verible::GetSubtreeAsNode(*dimensions,
+                                             NodeEnum::kUnpackedDimensions, 0);
+    }
+    if (dimensions &&
+        dimensions->MatchesTag(NodeEnum::kDeclarationDimensions)) {
+      if (subscripts < dimensions->size()) {
+        if (const auto *dimension =
+                verible::MaybeNode((*dimensions)[subscripts].get())) {
+          return {GetArrayMethods(GetArrayKind(*dimension, *type)), true};
+        }
+        return {};
+      }
+      subscripts -= dimensions->size();
+    }
+
+    if (const auto *target = LookupDeclaredType(*type)) {
+      type = target;
+      continue;
+    }
+    if (subscripts != 0) return {};
+    switch (type->Value().metatype) {
+      case SymbolMetaType::kCovergroup:
+        return {{"get_coverage", "get_inst_coverage", "sample", "set_inst_name",
+                 "start", "stop"}};
+      case SymbolMetaType::kEnumType:
+        return {{"first", "last", "name", "next", "num", "prev"}};
+      default:
+        break;
+    }
+    const auto *first = info.syntax_origin
+                            ? verible::GetLeftmostLeaf(*info.syntax_origin)
+                            : nullptr;
+    if (first && first->get().token_enum() == TK_string) {
+      return {{"atobin", "atohex", "atoi", "atooct", "atoreal", "bintoa",
+               "compare", "getc", "hextoa", "icompare", "itoa", "len", "octtoa",
+               "putc", "realtoa", "substr", "tolower", "toupper"}};
+    }
+    break;
+  }
+  return {};
+}
+
+std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
+                                             const SymbolTableNode &context) {
   // A reference can be bound to the first declaration even when its name
   // conflicts. Check the entire receiver chain before suggesting members.
   const SymbolTableNode *type = nullptr;
@@ -2724,45 +3283,76 @@ std::vector<std::string_view> GetMemberNames(
         child->Value().ref_type != ReferenceType::kMemberOfTypeOfParent) {
       continue;
     }
-    const auto *scope = GetMemberScope(*symbol, /*require_unique=*/true);
-    if (!scope) return {};
+    const auto *scope = GetMemberScope(part->Value(), context,
+                                       /*require_unique=*/true);
+    if (!scope) {
+      if (part == &ref) continue;  // A primitive receiver can have built-ins.
+      return {};
+    }
     scope = CanonicalizeTypeForMemberLookup(*scope, /*require_unique=*/true);
-    if (!scope) return {};
+    if (!scope && part != &ref) return {};
     if (part == &ref) type = scope;
   }
+  const auto builtins = GetBuiltinMembers(ref.Value(), context);
+  std::set<std::string_view> names(builtins.names.begin(),
+                                   builtins.names.end());
+  if (type == nullptr || builtins.is_array) return {names.begin(), names.end()};
   switch (type->Value().metatype) {
     case SymbolMetaType::kModule:
     case SymbolMetaType::kInterface:
     case SymbolMetaType::kModport:
     case SymbolMetaType::kStruct:
+    case SymbolMetaType::kUnion:
+    case SymbolMetaType::kClass:
+    case SymbolMetaType::kCovergroup:
     case SymbolMetaType::kClocking:
     case SymbolMetaType::kGenerate:
     case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
       break;
     default:
-      return {};
+      return {names.begin(), names.end()};
   }
 
-  std::set<std::string_view> names;
-  for (const auto &[name, member] : type->Children()) {
-    switch (member.Value().metatype) {
-      case SymbolMetaType::kDataNetVariableInstance:
-      case SymbolMetaType::kParameter:
-      case SymbolMetaType::kFunction:
-      case SymbolMetaType::kTask:
-      case SymbolMetaType::kClocking:
-      case SymbolMetaType::kModport:
-      case SymbolMetaType::kGenerate:
-      case SymbolMetaType::kGenerateLoop:
-      case SymbolMetaType::kProperty:
-      case SymbolMetaType::kSequence:
-      case SymbolMetaType::kCovergroup:
-        if (!name.starts_with('%') &&
-            !member.Value().has_conflicting_declaration)
-          names.insert(name);
-        break;
-      default:
-        break;
+  if (type->Value().metatype == SymbolMetaType::kCovergroup) {
+    if (const auto *items = GetCoverageItems(*type))
+      type = items;
+    else
+      return {names.begin(), names.end()};
+  }
+  std::set<std::string_view> seen;
+  std::set<const SymbolTableNode *> visited;
+  for (const auto *scope = type; scope && visited.insert(scope).second;
+       scope = LookupBaseClass(*scope)) {
+    if (IsAmbiguous(*scope)) break;
+    for (const auto &[name, member] : scope->Children()) {
+      if (!seen.insert(name).second) continue;
+      switch (member.Value().metatype) {
+        case SymbolMetaType::kDataNetVariableInstance:
+        case SymbolMetaType::kParameter:
+        case SymbolMetaType::kFunction:
+        case SymbolMetaType::kTask:
+        case SymbolMetaType::kClocking:
+        case SymbolMetaType::kModport:
+        case SymbolMetaType::kGenerate:
+        case SymbolMetaType::kGenerateLoop:
+        case SymbolMetaType::kProceduralBlock:
+        case SymbolMetaType::kProperty:
+        case SymbolMetaType::kSequence:
+        case SymbolMetaType::kAssertion:
+        case SymbolMetaType::kCovergroup:
+        case SymbolMetaType::kCoverageItem:
+          if (!name.starts_with('%') && name != "new" &&
+              !member.Value().has_conflicting_declaration &&
+              IsHierarchicallyVisible(*scope, member) &&
+              IsClassMemberVisible(member, context))
+            names.insert(name);
+          break;
+        default:
+          break;
+      }
     }
   }
   for (const auto &[name, reference] : type->Value().forwarded_members) {
@@ -2858,8 +3448,14 @@ static void ResolveReferenceComponentNode(
       const SymbolTableNode *parent_scope = parent_component.resolved_symbol;
       if (parent_scope == nullptr) return;  // leave this subtree unresolved
 
-      if (const auto *type = GetMemberScope(*parent_scope)) {
-        ResolveDirectMember(&component, *type, diagnostics);
+      if (component.is_call) {
+        const auto builtins = GetBuiltinMembers(parent_component, context);
+        if (std::find(builtins.names.begin(), builtins.names.end(),
+                      component.identifier) != builtins.names.end())
+          return;
+      }
+      if (const auto *type = GetMemberScope(parent_component, context)) {
+        ResolveDirectMember(&component, *type, diagnostics, &context);
         return;
       }
 

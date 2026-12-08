@@ -20,6 +20,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -63,6 +64,7 @@ enum class SymbolMetaType {
   kFunction,  // includes constructors
   kTask,
   kStruct,
+  kUnion,
   kEnumType,
   kEnumConstant,
   kInterface,
@@ -70,7 +72,9 @@ enum class SymbolMetaType {
   kClocking,
   kProperty,
   kSequence,
+  kAssertion,
   kCovergroup,
+  kCoverageItem,
   kGenvar,
   kGenerateLoop,
 
@@ -159,6 +163,12 @@ struct ReferenceComponent {
   // This should only be set by ResolveSymbol().
   // TODO: privatize this member.
   const SymbolTableNode *resolved_symbol = nullptr;
+
+  // A following dot selects a member of the call result.
+  bool is_call = false;
+
+  // Number of single-element subscripts applied to this component.
+  size_t selected_dimensions = 0;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
@@ -261,6 +271,9 @@ struct DeclarationTypeInfo {
   // which can be recovered by StringSpanOfSymbol(const verible::Symbol&).
   const verible::Symbol *syntax_origin = nullptr;
 
+  // Unpacked dimensions written on this declaration, before following aliases.
+  const verible::SyntaxTreeNode *unpacked_dimensions = nullptr;
+
   // holds optional string_view describing direction of the port
   std::string_view direction;
 
@@ -290,12 +303,17 @@ struct DeclarationTypeInfo {
   //    to default implicit type.
   bool implicit = false;
 
+  // An explicit variable lifetime qualifier, if present.
+  std::optional<bool> has_automatic_lifetime = std::nullopt;
+
  public:
   // Structural consistency check.
   void VerifySymbolTableRoot(const SymbolTableNode *root) const;
 };
 
 std::ostream &operator<<(std::ostream &, const DeclarationTypeInfo &);
+
+enum class ClassMemberVisibility { kPublic, kProtected, kLocal };
 
 // This data type holds information about what each SystemVerilog symbol is.
 // An alternative implementation could be done using an abstract base class,
@@ -328,6 +346,8 @@ struct SymbolInfo {
 
   // Multiple declarations of the same name in this scope.
   bool has_conflicting_declaration = false;
+
+  ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
 
   // A modport alias of a single signal in the enclosing interface.
   std::string_view aliased_signal;
@@ -463,9 +483,9 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
-// Complete member names of a resolved module instance, interface, modport,
-// struct, generate scope, or clocking block.
-std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
+// Complete member names of a resolved scope or object type.
+std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
+                                             const SymbolTableNode &context);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,

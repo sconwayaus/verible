@@ -287,17 +287,22 @@ static const ReferenceComponentNode *FindMemberReference(
   return nullptr;
 }
 
-static const ReferenceComponentNode *FindMemberReference(
+struct MemberReference {
+  const ReferenceComponentNode &component;
+  const SymbolTableNode &context;
+};
+
+static std::optional<MemberReference> FindMemberReference(
     const SymbolTableNode &root, std::string_view token) {
   for (const auto &ref : root.Value().local_references_to_bind) {
     if (const auto *match = FindMemberReference(*ref.components, token)) {
-      return match;
+      return MemberReference{*match, root};
     }
   }
   for (const auto &[name, child] : root.Children()) {
-    if (const auto *match = FindMemberReference(child, token)) return match;
+    if (const auto match = FindMemberReference(child, token)) return match;
   }
-  return nullptr;
+  return std::nullopt;
 }
 
 static bool StartsWithAssign(const verible::TokenRange &statement_prefix) {
@@ -307,6 +312,34 @@ static bool StartsWithAssign(const verible::TokenRange &statement_prefix) {
     if (kind == ';' || kind == TK_begin || IsEndKeyword(kind)) break;
   }
   return false;
+}
+
+static bool IsMemberNameToken(const verible::TokenInfo &token) {
+  switch (token.token_enum()) {
+    case SymbolIdentifier:
+    case TK_find:
+    case TK_find_index:
+    case TK_find_first:
+    case TK_find_first_index:
+    case TK_find_last:
+    case TK_find_last_index:
+    case TK_unique:
+    case TK_unique_index:
+    case TK_min:
+    case TK_max:
+    case TK_sort:
+    case TK_rsort:
+    case TK_reverse:
+    case TK_shuffle:
+    case TK_sum:
+    case TK_product:
+    case TK_and:
+    case TK_or:
+    case TK_xor:
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Close module and generate scopes left open when the user is typing at EOF.
@@ -370,10 +403,10 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   if (cursor.column > verible::utf8_len(line)) return {};
 
   auto token = text.FindTokenAt(cursor);
-  if (token.token_enum() != SymbolIdentifier) {
+  if (!IsMemberNameToken(token)) {
     token = text.FindTokenAt({cursor.line, cursor.column - 1});
   }
-  const bool has_member = token.token_enum() == SymbolIdentifier;
+  const bool has_member = IsMemberNameToken(token);
   const auto range = has_member ? text.GetRangeForToken(token)
                                 : verible::LineColumnRange{cursor, cursor};
   auto before = range.start;
@@ -394,9 +427,10 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   const auto start = offset(range.start);
   const auto length = offset(range.end) - start;
   const auto prefix = contents.substr(start, offset(cursor) - start);
-  const auto make_items = [&](const ReferenceComponentNode &member) {
+  const auto make_items = [&](const MemberReference &member) {
     std::vector<verible::lsp::CompletionItem> items;
-    for (const auto name : GetMemberNames(*member.Parent())) {
+    for (const auto name :
+         GetMemberNames(*member.component.Parent(), member.context)) {
       if (!name.starts_with(prefix)) continue;
       items.push_back({
           .label = std::string(name),
@@ -410,8 +444,8 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
 
   if (has_member) {
     Prepare();
-    if (const auto *ref = FindMemberReference(symbol_table_->Root(),
-                                              contents.substr(start, length))) {
+    if (const auto ref = FindMemberReference(symbol_table_->Root(),
+                                             contents.substr(start, length))) {
       return make_items(*ref);
     }
   } else {
@@ -453,8 +487,7 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     completion_table.Resolve(&diagnostics);
     const auto member =
         recovered->Data().Contents().substr(start, kPlaceholder.size());
-    if (const auto *ref =
-            FindMemberReference(completion_table.Root(), member)) {
+    if (const auto ref = FindMemberReference(completion_table.Root(), member)) {
       return make_items(*ref);
     }
     return std::nullopt;
