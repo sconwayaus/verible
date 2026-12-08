@@ -7,26 +7,23 @@
 - Indexed interface declarations and their members for go-to-definition and find-references. Member lookup through a modport respects the members exposed by that modport. Preserved interface type lookup during branch integration.
 - Added symbol lookup through explicit and wildcard package imports, including imports in nested scopes. Added package re-export resolution back to the original declaration and diagnostics for conflicting declarations.
 - Added symbol-table and language server regression coverage for member completion, definition and reference navigation, and package lookup. Updated JSON comparisons for MSVC compatibility and made reference expectation arrays explicit.
+- Added cross-file completion through module and interface instances, labeled generate blocks, and clocking blocks. Indexed generate paths use the block's declared members for any index. Completion preserves modport visibility and works in unfinished continuous assignments. Go-to-definition and find-references use the same source declarations.
 
 ## Changes pending
 
-### Hierarchical member completion
+The remaining stages extend source-based completion using project declarations. Completion does not require elaboration. Callable completions insert the name. Where a member has a source declaration, its path should also support go-to-definition and find-references.
 
-Expand member completion across the elaborated design hierarchy so dotted paths can traverse the following scopes and complete the symbols they expose.
+### Stage 2 — Procedural scopes
 
-#### Intermediate scopes
+- Traverse named `begin : name` and `fork : name` blocks.
+- Traverse task and function scopes to complete variables with static lifetime, including when the lifetime is inherited from the enclosing scope.
 
-- The top-level elaboration root, `$root`.
-- Module, interface, program, checker, gate primitive, and user-defined primitive (UDP) instances.
-- Named `begin : name` and `fork : name` blocks, plus labeled generate blocks with `[index]` selection for generate loops.
-- Task and function scopes for access to their static variables.
-- Struct and union objects, class handles, clocking blocks, and covergroup instances.
+### Stage 3 — Named events and assertion symbols
 
-#### Terminal symbols
+- Complete named events and concurrent assertion labels, and cover sequence and property completions in regression tests.
 
-- Nets and variables with static lifetime, including `wire`, `logic`, `reg`, and `int` declarations.
-- Task and function calls.
-- Named event declarations.
-- Sequence and property declarations, plus concurrent assertion labels.
-- Interface modport definitions, such as `my_if.slave`.
-- Object fields and properties, built-in methods such as `.size()`, and covergroup items such as coverpoints and crosses.
+### Stage 4 — Object and built-in members
+
+- Complete union fields and class members, accounting for visibility and inheritance.
+- Complete covergroup instance members, including coverpoints and crosses.
+- Complete built-in methods such as `.size()` for the receiver types that support them.

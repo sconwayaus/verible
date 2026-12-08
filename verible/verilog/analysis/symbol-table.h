@@ -463,7 +463,8 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
-// Complete the member names of a resolved interface, modport or struct.
+// Complete member names of a resolved module instance, interface, modport,
+// struct, generate scope, or clocking block.
 std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
