@@ -175,6 +175,7 @@ cc_library(
         ":lsp-parse-buffer",
         "//verible/common/lsp:lsp-file-utils",
         "//verible/common/lsp:lsp-protocol",
+        "//verible/common/lsp:lsp-protocol-enums",
         "//verible/common/strings:line-column-map",
         "//verible/common/strings:utf8",
         "//verible/common/text:concrete-syntax-leaf",

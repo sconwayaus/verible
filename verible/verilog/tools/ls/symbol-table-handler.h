@@ -62,6 +62,10 @@ class SymbolTableHandler {
       const verible::lsp::TextDocumentPositionParams &params,
       const BufferTrackerContainer &parsed_buffers);
 
+  std::vector<verible::lsp::InlayHint> GetInlayHints(
+      const verible::lsp::InlayHintParams &params,
+      const BufferTrackerContainer &parsed_buffers);
+
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.
   // Provides a list of locations with symbol's definitions.

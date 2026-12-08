@@ -36,6 +36,7 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/lsp/lsp-file-utils.h"
+#include "verible/common/lsp/lsp-protocol-enums.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/utf8.h"
@@ -361,16 +362,22 @@ std::optional<SubroutineSignature> GetSubroutineSignature(
 
 struct CallArgument {
   size_t slot = 0;
+  const verible::TokenInfo *separator = nullptr;
   const verible::Symbol *expression = nullptr;
 };
 
+const verible::SyntaxTreeLeaf *GetNamedArgument(const CallArgument &argument) {
+  const auto *expression = verible::MaybeNode(argument.expression);
+  if (!expression || !expression->MatchesTag(NodeEnum::kParamByName))
+    return nullptr;
+  return verible::GetSubtreeAsLeaf(*expression, NodeEnum::kParamByName, 1);
+}
+
 std::optional<size_t> MatchFormalParameter(const SubroutineSignature &signature,
                                            const CallArgument &argument) {
-  const auto *expression = verible::MaybeNode(argument.expression);
-  if (expression && expression->MatchesTag(NodeEnum::kParamByName)) {
-    const auto &name = verible::SymbolCastToLeaf(*(*expression)[1]).get();
+  if (const auto *name = GetNamedArgument(argument)) {
     for (size_t i = 0; i < signature.parameters.size(); ++i) {
-      if (signature.parameters[i].name == name.text()) return i;
+      if (signature.parameters[i].name == name->get().text()) return i;
     }
     return std::nullopt;
   }
@@ -378,26 +385,39 @@ std::optional<size_t> MatchFormalParameter(const SubroutineSignature &signature,
   return argument.slot;
 }
 
-CallArgument FindCallArgument(const verible::SyntaxTreeNode &parentheses,
-                              const verible::TextStructureView &text,
-                              verible::LineColumn cursor) {
-  CallArgument argument;
+std::optional<std::vector<CallArgument>> GetCallArguments(
+    const verible::SyntaxTreeNode &parentheses) {
+  std::vector<CallArgument> arguments(1);
   const auto *list =
       verible::GetSubtreeAsNode(parentheses, NodeEnum::kParenGroup, 1);
-  if (!list) return argument;
+  if (!list) return arguments;
   for (const auto &child : list->children()) {
     if (!child) continue;
     if (IsArgumentSeparator(*child)) {
-      if (cursor <
-          text.GetRangeForToken(verible::SymbolCastToLeaf(*child).get()).end) {
-        break;
-      }
-      argument = {.slot = argument.slot + 1};
+      arguments.push_back(
+          {.slot = arguments.size(),
+           .separator = &verible::SymbolCastToLeaf(*child).get()});
     } else {
-      argument.expression = child.get();
+      const auto *first = verible::GetLeftmostLeaf(*child);
+      if (first && IsPreprocessorKeyword(static_cast<verilog_tokentype>(
+                       first->get().token_enum()))) {
+        return std::nullopt;
+      }
+      arguments.back().expression = child.get();
     }
   }
-  return argument;
+  return arguments;
+}
+
+const CallArgument &FindCallArgument(const std::vector<CallArgument> &arguments,
+                                     const verible::TextStructureView &text,
+                                     verible::LineColumn cursor) {
+  for (size_t i = 1; i < arguments.size(); ++i) {
+    if (cursor < text.GetRangeForToken(*arguments[i].separator).end) {
+      return arguments[i - 1];
+    }
+  }
+  return arguments.back();
 }
 
 std::optional<SubroutineCall> FindSubroutineCall(
@@ -432,8 +452,10 @@ std::optional<verible::lsp::SignatureHelp> MakeSignatureHelp(
   }
   verible::lsp::SignatureHelp help{.signatures = {std::move(information)}};
   if (!signature->parameters.empty()) {
+    const auto arguments = GetCallArguments(call.parentheses);
+    if (!arguments) return std::nullopt;
     const auto active = MatchFormalParameter(
-        *signature, FindCallArgument(call.parentheses, text, cursor));
+        *signature, FindCallArgument(*arguments, text, cursor));
     if (!active) return std::nullopt;
     help.activeParameter = static_cast<int>(*active);
     help.has_activeParameter = true;
@@ -442,6 +464,62 @@ std::optional<verible::lsp::SignatureHelp> MakeSignatureHelp(
 }
 
 }  // namespace
+
+std::vector<verible::lsp::InlayHint> SymbolTableHandler::GetInlayHints(
+    const verible::lsp::InlayHintParams &params,
+    const BufferTrackerContainer &parsed_buffers) {
+  const auto *tracker =
+      parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
+  if (!curr_project_ || !tracker || !tracker->current()) return {};
+  const auto buffer = tracker->current();
+  const auto &text = buffer->parser().Data();
+  const auto *root = verible::MaybeNode(text.SyntaxTree().get());
+  if (!root) return {};
+
+  const verible::LineColumnRange requested{
+      {params.range.start.line, params.range.start.character},
+      {params.range.end.line, params.range.end.character}};
+  std::vector<verible::lsp::InlayHint> hints;
+  ForEachSubroutineCall(*root, [&](SubroutineCall call) {
+    const auto span =
+        text.GetRangeForText(verible::StringSpanOfSymbol(call.parentheses));
+    if (span.end < requested.start || span.start >= requested.end) return;
+    const auto arguments = GetCallArguments(call.parentheses);
+    if (!arguments) return;
+
+    std::optional<SubroutineSignature> signature;
+    for (const auto &argument : *arguments) {
+      if (!argument.expression || GetNamedArgument(argument)) continue;
+      const auto actual = verible::StringSpanOfSymbol(*argument.expression);
+      const auto anchor = text.GetRangeForText(actual).start;
+      if (!requested.PositionInRange(anchor)) continue;
+      if (!signature) {
+        signature = GetSubroutineSignature(
+            FindDefinitionNode(call.callee.get().text()));
+        if (!signature) return;
+      }
+      const auto formal = MatchFormalParameter(*signature, argument);
+      if (!formal) continue;
+      const auto name = signature->parameters[*formal].name;
+      if (actual == name) continue;
+      hints.push_back(
+          {.position = {.line = anchor.line, .character = anchor.column},
+           .label = std::string(name) + ":",
+           .kind = verible::lsp::InlayHintKind::kParameter,
+           .has_kind = true,
+           .paddingRight = true,
+           .has_paddingRight = true});
+    }
+  });
+  std::stable_sort(hints.begin(), hints.end(),
+                   [](const auto &left, const auto &right) {
+                     return verible::LineColumn{left.position.line,
+                                                left.position.character} <
+                            verible::LineColumn{right.position.line,
+                                                right.position.character};
+                   });
+  return hints;
+}
 
 static const ReferenceComponentNode *FindMemberReference(
     const ReferenceComponentNode &ref, std::string_view token) {

@@ -110,7 +110,7 @@
 
   Feature branch `lsp_member_completion` uses the interface indexing and package re-export branches. The LSP regressions cover member edits and Go to Definition through modports, typedefs, and indexed access with unsaved source across multiple files.
 
-- [ ] Add signature help and positional argument inlay hints for SystemVerilog function and task calls. See the [implementation plan](CHANGES.md).
+- [x] Add signature help and positional argument inlay hints for SystemVerilog function and task calls. See the [implementation plan](CHANGES.md).
 
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 

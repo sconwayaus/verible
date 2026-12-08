@@ -3266,6 +3266,102 @@ endpackage
   EXPECT_TRUE(request_help({0, 1000}).is_null());
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, InlayHintsForBusTransactions) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function int encode(input int base, input int width);
+    return base + width;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view source = R"(interface bus_if;
+  task send(input int address = 0, input int payload = 0);
+  endtask
+endinterface
+module bus_test;
+  bus_if bus();
+  int address, payload;
+  initial begin
+    bus.send(address, payload);
+    bus.send(address, 7);
+    bus.send(42, .payload(91));
+    bus.send(, 33);
+    bus.send(12, 34, 95);
+    bus.send(/* )"
+                                      "\xc2\xb5"
+                                      R"( */ 81,
+             bus_pkg::encode(16, 4));
+    bus.send(23,
+`ifdef BUS_DEBUG
+             100
+`else
+             110
+`endif
+             );
+    missing_task(2);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["inlayHintProvider"], true);
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto position = [&](std::string_view text) {
+    const auto offset = source.find(text);
+    EXPECT_NE(offset, std::string_view::npos) << text;
+    const auto loc =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    return verible::lsp::Position{.line = loc.line, .character = loc.column};
+  };
+  const auto hint = [](verible::lsp::Position anchor, std::string_view label) {
+    return json{{"position", anchor},
+                {"label", label},
+                {"kind", verible::lsp::InlayHintKind::kParameter},
+                {"paddingRight", true}};
+  };
+  const auto hints = [&](const verible::lsp::Position &start,
+                         const verible::lsp::Position &end,
+                         const std::string &document) {
+    const verible::lsp::InlayHintParams params{
+        .textDocument = {.uri = document},
+        .range = {.start = start, .end = end}};
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", 2},
+                          {"method", "textDocument/inlayHint"},
+                          {"params", params}};
+    EXPECT_TRUE(SendRequest(request.dump()).ok());
+    return json::parse(GetResponse()).at("result");
+  };
+
+  const auto encode = position("bus_pkg::encode");
+  const auto base = position("16, 4");
+  const auto width = position("4));");
+  EXPECT_EQ(hints({0, 0}, position("endmodule"), uri),
+            json::array({hint(position("7);"), "payload:"),
+                         hint(position("42, .payload"), "address:"),
+                         hint(position("33);"), "payload:"),
+                         hint(position("12, 34"), "address:"),
+                         hint(position("34, 95"), "payload:"),
+                         hint({13, 21}, "address:"), hint(encode, "payload:"),
+                         hint(base, "base:"), hint(width, "width:")}));
+  EXPECT_EQ(hints(encode, width, uri),
+            json::array({hint(encode, "payload:"), hint(base, "base:")}));
+  EXPECT_EQ(hints(encode, width, PathToLSPUri("unknown.sv")), json::array());
+
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"width", "byte_count"}}))));
+  CheckNoSyntaxErrors(GetResponse());
+  EXPECT_EQ(hints(width, position("bus.send(23"), uri),
+            json::array({hint(width, "byte_count:")}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;
