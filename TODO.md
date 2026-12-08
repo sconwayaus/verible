@@ -142,6 +142,10 @@
 
   The language-server regressions check serialized kinds for parsed and recovered input, including inherited members, forwarded and aliased signals, value and type parameters, event typedefs, built-in methods, and named gate primitives. A multi-file hierarchy also covers legacy and ANSI ports, an instance whose design unit is unavailable, and a variable with an unresolved type.
 
+- [x] Insert brackets when completing named generate loops.
+
+  Keep the module completion kind and use a snippet with the cursor between the brackets when the client advertises snippet support. Insert plain brackets for other clients and preserve an index already present in the buffer.
+
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
