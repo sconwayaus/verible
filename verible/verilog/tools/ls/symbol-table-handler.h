@@ -56,7 +56,7 @@ class SymbolTableHandler {
   // Completes a dot member at the current buffer position.
   std::vector<verible::lsp::CompletionItem> CompleteMembers(
       const verible::lsp::TextDocumentPositionParams &params,
-      const BufferTrackerContainer &parsed_buffers);
+      const BufferTrackerContainer &parsed_buffers, bool snippet_support);
 
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.
