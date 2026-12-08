@@ -2825,12 +2825,24 @@ TEST_F(VerilogLanguageServerSymbolTableTest, ObjectAndBuiltinMemberCompletion) {
   endclass
 endpackage
 )";
-  constexpr std::string_view top_source = R"(module top;
+  constexpr std::string_view top_source = R"(module top #(
+  parameter types::data_t UNPACKED_ROW[2] = '{default:'0},
+  parameter logic [1:0][7:0] PACKED_BITS = '0
+);
   types::a_child obj;
   types::a_child objects[2];
   types::broken broken_handle;
   types::data_t payload;
   types::data_t payloads[2];
+  types::data_t unpacked_cells[2][2];
+  typedef types::data_t [1:0] packed_row_t;
+  packed_row_t [1:0] packed_cells;
+  packed_row_t [1:0] mixed_cells[2][2];
+  logic [1:0][7:0] packed_bits;
+  logic [1:0][7:0] mixed_bits[2][2];
+  parameter types::data_t UNPACKED[2][2] = '{default:'{default:'0}};
+  parameter types::data_t [1:0][1:0] PACKED = '0;
+  parameter packed_row_t [1:0] MIXED[2][2] = '{default:'{default:'0}};
   typedef int row_t[];
   row_t rows[2];
   int pending[$:4];
@@ -2966,6 +2978,36 @@ endmodule
   complete_top("payload.", json::array({"decoded", "raw"}));
   complete_top("payload.decoded.", json::array({"word"}));
   complete_top("payloads[0].decoded.", json::array({"word"}));
+  complete_top("unpacked_cells[0].so", json::array({"sort"}));
+  complete_top("unpacked_cells[0].de", json::array());
+  complete_top("unpacked_cells[0].decoded.", json::array());
+  complete_top("unpacked_cells[0][1].decoded.", json::array({"word"}));
+  complete_top("packed_cells.", json::array());
+  complete_top("packed_cells[0].", json::array());
+  complete_top("packed_cells[0][1].", json::array({"decoded", "raw"}));
+  complete_top("packed_cells[0][1][0].", json::array());
+  complete_top("packed_bits.", json::array());
+  complete_top("packed_bits[0].", json::array());
+  complete_top("packed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0].su", json::array({"sum"}));
+  complete_top("mixed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0][1][0].", json::array());
+  complete_top("mixed_cells[0].so", json::array({"sort"}));
+  complete_top("mixed_cells[0][1].", json::array());
+  complete_top("mixed_cells[0][1][0].", json::array());
+  complete_top("mixed_cells[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("UNPACKED_ROW.su", json::array({"sum"}));
+  complete_top("UNPACKED_ROW.so", json::array());
+  complete_top("UNPACKED_ROW[0].decoded.", json::array({"word"}));
+  complete_top("UNPACKED.de", json::array());
+  complete_top("UNPACKED[0].su", json::array({"sum"}));
+  complete_top("UNPACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED[0].", json::array());
+  complete_top("PACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("MIXED[0].su", json::array({"sum"}));
+  complete_top("MIXED[0][1][0].", json::array());
+  complete_top("MIXED[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED_BITS[0].", json::array());
   complete_top("obj.", json::array({"base_access", "base_view", "child_access",
                                     "measurements", "own_field", "public_field",
                                     "title"}));
