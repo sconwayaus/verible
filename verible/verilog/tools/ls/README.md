@@ -26,6 +26,8 @@ progress
   - [x] Complete package enum values after `package_name::` and suggest visible imported enum values by name.
   - [x] Complete static variables through named procedural blocks and task and function scopes.
   - [x] Complete union fields, visible class members, coverage items, and type-specific built-in methods.
+  - [x] Show signature help while typing calls to user-defined functions and tasks with a parameter list in the declaration header.
+  - [x] Show parameter name inlay hints for positional arguments. Enable inlay hints in your editor to display them.
   - [x] Find definition of a symbol even if in another file (check [Configuring the Language Server for a project](#configuring-the-language-server-for-a-project)).
   - [x] Find references of a symbol even if in another file (check [Configuring the Language Server for a project](#configuring-the-language-server-for-a-project)).
   - [ ] Find declaration of a symbol even if in another file.

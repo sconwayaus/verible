@@ -222,6 +222,22 @@ static const SyntaxTreeLeaf *GetSingleIdentifier(const verible::Symbol *expr) {
   return nullptr;
 }
 
+// A dimension wrapper can hold a declaration dimension list or contain the
+// dimensions directly when the parser reinterprets a type reference.
+static const SyntaxTreeNode *GetDimensionList(
+    const SyntaxTreeNode *dimensions) {
+  if (dimensions == nullptr || dimensions->empty()) return dimensions;
+  if (!dimensions->front()) return nullptr;
+  const auto *list = verible::MaybeNode(dimensions->front().get());
+  if (list && list->MatchesTag(NodeEnum::kDeclarationDimensions)) return list;
+  return dimensions;
+}
+
+static size_t CountDimensions(const SyntaxTreeNode *dimensions) {
+  const auto *list = GetDimensionList(dimensions);
+  return list ? list->size() : 0;
+}
+
 class SymbolTable::Builder : public TreeContextVisitor {
  public:
   Builder(const VerilogSourceFile &source, SymbolTable *symbol_table,
@@ -628,6 +644,11 @@ class SymbolTable::Builder : public TreeContextVisitor {
         // void), then do not assign a syntax origin.
         // StringSpanOfSymbol(*declaration_type_info_->syntax_origin) <<
         // std::endl;
+      }
+
+      if (data_type_node.MatchesTag(NodeEnum::kDataType)) {
+        declaration_type_info_->packed_dimensions =
+            CountDimensions(GetPackedDimensionFromDataType(data_type_node));
       }
 
       const DependentReferences &type_ref(capture.Ref());
@@ -1523,6 +1544,21 @@ class SymbolTable::Builder : public TreeContextVisitor {
           type.unpacked_dimensions = verible::GetSubtreeAsNode(
               *port, NodeEnum::kDataTypeImplicitBasicIdDimensions, 2,
               NodeEnum::kUnpackedDimensions);
+        }
+      }
+    } else if (metatype == SymbolMetaType::kParameter) {
+      if (const auto *param =
+              Context().NearestParentWithTag(NodeEnum::kParamDeclaration)) {
+        if (const auto *type_node = verible::MaybeNode((*param)[1].get());
+            type_node && type_node->MatchesTag(NodeEnum::kParamType)) {
+          type.packed_dimensions = CountDimensions(
+              verible::GetSubtreeAsNode(*type_node, NodeEnum::kParamType, 1,
+                                        NodeEnum::kPackedDimensions));
+          if (!Context().DirectParentIs(NodeEnum::kParameterAssign)) {
+            type.unpacked_dimensions =
+                verible::GetSubtreeAsNode(*type_node, NodeEnum::kParamType, 3,
+                                          NodeEnum::kUnpackedDimensions);
+          }
         }
       }
     } else if (metatype == SymbolMetaType::kTypeAlias &&
@@ -3237,6 +3273,30 @@ static bool IsEmbeddedCovergroup(const SymbolTableNode &group) {
          group.Parent()->Value().metatype == SymbolMetaType::kClass;
 }
 
+// Hierarchical scopes and primitive types are handled separately. A data
+// aggregate exposes fields only when subscripts select exactly one element.
+static bool SelectsAggregateMemberScope(const SymbolTableNode &receiver,
+                                        size_t subscripts) {
+  size_t dimensions = 0;
+  std::set<const SymbolTableNode *> visited;
+  for (const auto *type = &receiver; type && visited.insert(type).second;
+       type = LookupDeclaredType(*type)) {
+    const auto &info = type->Value().declared_type;
+    dimensions +=
+        info.packed_dimensions + CountDimensions(info.unpacked_dimensions);
+    switch (type->Value().metatype) {
+      case SymbolMetaType::kStruct:
+      case SymbolMetaType::kUnion:
+      case SymbolMetaType::kClass:
+      case SymbolMetaType::kEnumType:
+        return subscripts == dimensions;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
 static const SymbolTableNode *GetMemberScope(const ReferenceComponent &ref,
                                              const SymbolTableNode &context,
                                              bool require_unique = false) {
@@ -3263,12 +3323,16 @@ static const SymbolTableNode *GetMemberScope(const ReferenceComponent &ref,
       return ref.identifier == "this" || ref.identifier == "super" ? target
                                                                    : nullptr;
     case SymbolMetaType::kFunction:
-      return UsesFunctionResult(ref, context) ? LookupDeclaredType(*target)
-                                              : target;
+      if (!UsesFunctionResult(ref, context)) return target;
+      return SelectsAggregateMemberScope(*target, ref.selected_dimensions)
+                 ? LookupDeclaredType(*target)
+                 : nullptr;
     case SymbolMetaType::kTask:
       return ref.is_call ? nullptr : target;
     default:
-      return LookupDeclaredType(*target);
+      return SelectsAggregateMemberScope(*target, ref.selected_dimensions)
+                 ? LookupDeclaredType(*target)
+                 : nullptr;
   }
 }
 
@@ -3341,7 +3405,8 @@ static UnpackedArrayKind GetArrayKind(const SyntaxTreeNode &dimension,
   }
 }
 
-static std::vector<std::string_view> GetArrayMethods(UnpackedArrayKind kind) {
+static std::vector<std::string_view> GetArrayMethods(UnpackedArrayKind kind,
+                                                     bool writable) {
   std::vector<std::string_view> names = {
       "find", "find_first", "find_last", "max", "min", "unique",
       "sum",  "product",    "and",       "or",  "xor"};
@@ -3353,13 +3418,17 @@ static std::vector<std::string_view> GetArrayMethods(UnpackedArrayKind kind) {
   }
   if (kind == UnpackedArrayKind::kAssociative ||
       kind == UnpackedArrayKind::kWildcard) {
-    add({"delete", "exists", "num", "size"});
+    add({"exists", "num", "size"});
+    if (writable) add({"delete"});
     if (kind == UnpackedArrayKind::kAssociative)
       add({"first", "last", "next", "prev"});
   } else {
-    add({"reverse", "rsort", "shuffle", "sort"});
-    if (kind != UnpackedArrayKind::kFixed) add({"delete", "size"});
-    if (kind == UnpackedArrayKind::kQueue) {
+    if (writable) add({"reverse", "rsort", "shuffle", "sort"});
+    if (kind != UnpackedArrayKind::kFixed) {
+      add({"size"});
+      if (writable) add({"delete"});
+    }
+    if (writable && kind == UnpackedArrayKind::kQueue) {
       add({"insert", "pop_back", "pop_front", "push_back", "push_front"});
     }
   }
@@ -3388,32 +3457,31 @@ static BuiltinMembers GetBuiltinMembers(const ReferenceComponent &ref,
     return {};
 
   size_t subscripts = ref.selected_dimensions;
+  size_t packed_dimensions = 0;
   std::set<const SymbolTableNode *> visited;
   for (const auto *type = receiver; type && visited.insert(type).second;) {
     if (IsAmbiguous(*type)) return {};
     const auto &info = type->Value().declared_type;
-    const auto *dimensions = info.unpacked_dimensions;
-    if (dimensions && dimensions->MatchesTag(NodeEnum::kUnpackedDimensions)) {
-      dimensions = verible::GetSubtreeAsNode(*dimensions,
-                                             NodeEnum::kUnpackedDimensions, 0);
-    }
-    if (dimensions &&
-        dimensions->MatchesTag(NodeEnum::kDeclarationDimensions)) {
+    if (const auto *dimensions = GetDimensionList(info.unpacked_dimensions)) {
       if (subscripts < dimensions->size()) {
         if (const auto *dimension =
                 verible::MaybeNode((*dimensions)[subscripts].get())) {
-          return {GetArrayMethods(GetArrayKind(*dimension, *type)), true};
+          return {GetArrayMethods(
+                      GetArrayKind(*dimension, *type),
+                      receiver->Value().metatype != SymbolMetaType::kParameter),
+                  true};
         }
         return {};
       }
       subscripts -= dimensions->size();
     }
 
+    packed_dimensions += info.packed_dimensions;
     if (const auto *target = LookupDeclaredType(*type)) {
       type = target;
       continue;
     }
-    if (subscripts != 0) return {};
+    if (subscripts != packed_dimensions) return {};
     switch (type->Value().metatype) {
       case SymbolMetaType::kCovergroup:
         return {{"get_coverage", "get_inst_coverage", "sample", "set_inst_name",
