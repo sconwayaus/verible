@@ -146,6 +146,10 @@
 
   Keep the module completion kind and use a snippet with the cursor between the brackets when the client advertises snippet support. Insert plain brackets for other clients and preserve an index already present in the buffer.
 
+- [x] Catch mixed JSON and string-view comparisons that can fail on MSVC.
+
+  Branch `clang-json-comparison-check` adds a Clang AST check to the clang-tidy CI job for direct comparisons and GoogleTest assertions.
+
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.

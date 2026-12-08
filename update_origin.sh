@@ -35,6 +35,7 @@ BRANCHES_TO_UPDATE=(
     "fix-package_reexports fix-package_imports"
     "lsp_member_completion interface_member_indexing fix-package_reexports"
     "lsp_completion_kind lsp_member_completion"
+    "clang-json-comparison-check"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
