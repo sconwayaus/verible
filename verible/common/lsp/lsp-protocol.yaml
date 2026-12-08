@@ -120,6 +120,7 @@ TextEdit:
 # -- textDocument/completion
 CompletionItem:
   label: string
+  kind: integer  # CompletionItemKind enum
   sortText: string
   textEdit: TextEdit
 

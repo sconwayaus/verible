@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -35,16 +36,19 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/lsp/lsp-file-utils.h"
+#include "verible/common/lsp/lsp-protocol-enums.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/utf8.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
+#include "verible/common/text/tree-utils.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/iterator-adaptors.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/range.h"
+#include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
 #include "verible/verilog/analysis/verilog-filelist.h"
@@ -385,6 +389,81 @@ static void CloseCompletionScopes(const verible::TokenRange &prefix,
   }
 }
 
+using verible::lsp::CompletionItemKind;
+
+static bool IsEventDeclaration(const SymbolTableNode &declaration) {
+  std::set<const SymbolTableNode *> aliases;
+  for (const auto *node = &declaration; node && aliases.insert(node).second;
+       node = LookupDeclaredType(*node)) {
+    const auto *syntax = node->Value().declared_type.syntax_origin;
+    const auto *leaf = syntax ? verible::GetLeftmostLeaf(*syntax) : nullptr;
+    if (leaf && leaf->get().token_enum() == TK_event) return true;
+  }
+  return false;
+}
+
+static CompletionItemKind DataCompletionKind(const MemberCandidate &member,
+                                             SymbolMetaType owner) {
+  const auto &declaration = *member.declaration;
+  const auto &info = declaration.Value();
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  if (syntax && syntax->MatchesTag(NodeEnum::kGateInstance)) {
+    const auto *type = LookupDeclaredType(declaration);
+    if (type && type->Value().metatype == SymbolMetaType::kInterface) {
+      return CompletionItemKind::kInterface;
+    }
+    return CompletionItemKind::kModule;
+  }
+  if (member.is_forwarded || owner == SymbolMetaType::kModport ||
+      owner == SymbolMetaType::kClocking) {
+    return CompletionItemKind::kField;
+  }
+  if (info.declared_type.is_const) return CompletionItemKind::kConstant;
+  if (IsEventDeclaration(declaration)) return CompletionItemKind::kEvent;
+  if (info.is_port_identifier || info.is_ansi_port ||
+      owner == SymbolMetaType::kClass || owner == SymbolMetaType::kStruct ||
+      owner == SymbolMetaType::kUnion) {
+    return CompletionItemKind::kField;
+  }
+  return CompletionItemKind::kVariable;
+}
+
+static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
+  if (!member.declaration) return CompletionItemKind::kMethod;
+  const auto &declaration = *member.declaration;
+  const auto &info = declaration.Value();
+  const auto owner = declaration.Parent()->Value().metatype;
+  switch (info.metatype) {
+    case SymbolMetaType::kDataNetVariableInstance:
+      return DataCompletionKind(member, owner);
+    case SymbolMetaType::kParameter:
+      return info.is_type_parameter ? CompletionItemKind::kTypeParameter
+                                    : CompletionItemKind::kConstant;
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
+      return owner == SymbolMetaType::kClass ? CompletionItemKind::kMethod
+                                             : CompletionItemKind::kFunction;
+    case SymbolMetaType::kClocking:
+    case SymbolMetaType::kGenerate:
+    case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
+      return CompletionItemKind::kModule;
+    case SymbolMetaType::kModport:
+      return CompletionItemKind::kInterface;
+    case SymbolMetaType::kProperty:
+    case SymbolMetaType::kCoverageItem:
+      return CompletionItemKind::kProperty;
+    case SymbolMetaType::kSequence:
+    case SymbolMetaType::kAssertion:
+      return CompletionItemKind::kReference;
+    case SymbolMetaType::kCovergroup:
+      return owner == SymbolMetaType::kClass ? CompletionItemKind::kField
+                                             : CompletionItemKind::kClass;
+    default:
+      return CompletionItemKind::kText;
+  }
+}
+
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     const verible::lsp::TextDocumentPositionParams &params,
     const BufferTrackerContainer &parsed_buffers) {
@@ -444,11 +523,13 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   const auto prefix = contents.substr(start, offset(cursor) - start);
   const auto make_items = [&](const MemberReference &member) {
     std::vector<verible::lsp::CompletionItem> items;
-    for (const auto name :
-         GetMemberNames(*member.component.Parent(), member.context)) {
+    for (const auto &candidate :
+         GetMemberCandidates(*member.component.Parent(), member.context)) {
+      const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;
       items.push_back({
           .label = std::string(name),
+          .kind = static_cast<int>(GetCompletionKind(candidate)),
           .sortText = "0" + std::string(name),
           .textEdit = {.range = RangeFromLineColumn(range),
                        .newText = std::string(name)},

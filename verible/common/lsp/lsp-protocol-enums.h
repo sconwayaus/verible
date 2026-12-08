@@ -70,6 +70,35 @@ enum InlayHintKind {
   kType = 1,
   kParameter = 2,
 };
+
+// CompletionItemKind uses its own wire values.
+enum class CompletionItemKind {
+  kText = 1,
+  kMethod = 2,
+  kFunction = 3,
+  kConstructor = 4,
+  kField = 5,
+  kVariable = 6,
+  kClass = 7,
+  kInterface = 8,
+  kModule = 9,
+  kProperty = 10,
+  kUnit = 11,
+  kValue = 12,
+  kEnum = 13,
+  kKeyword = 14,
+  kSnippet = 15,
+  kColor = 16,
+  kFile = 17,
+  kReference = 18,
+  kFolder = 19,
+  kEnumMember = 20,
+  kConstant = 21,
+  kStruct = 22,
+  kEvent = 23,
+  kOperator = 24,
+  kTypeParameter = 25,
+};
 }  // namespace lsp
 }  // namespace verible
 #endif  // COMMON_LSP_LSP_PROTOCOL_ENUMS_H

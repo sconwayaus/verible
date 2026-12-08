@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -49,6 +50,7 @@ namespace {
 // TODO (glatosinski) for JSON messages use types defined in lsp-protocol.h
 
 using nlohmann::json;
+using verible::lsp::CompletionItemKind;
 using verible::lsp::PathToLSPUri;
 
 // TODO (glatosinski) use better sample modules
@@ -2159,6 +2161,8 @@ endinterface
     parameter RAM_INIT_FILE = ""
 )(input logic clk);
   parameter DEFAULT_FILE = ROM_INIT_FILE, BACKUP_FILE = DEFAULT_FILE;
+  localparam type Word = logic;
+  const int magic = 42;
   wire ready;
   bus_if link(clk);
   if (1) begin : selected
@@ -2395,6 +2399,36 @@ endmodule
     const auto edit_end = position(source, start + end_in_expression);
     for (size_t i = 0; i < labels.size(); ++i) {
       const json expected_label(labels[i]);
+      static const std::map<std::string_view, CompletionItemKind> kinds = {
+          {"ADDR_BITS", CompletionItemKind::kConstant},
+          {"BACKUP_FILE", CompletionItemKind::kConstant},
+          {"DEFAULT_FILE", CompletionItemKind::kConstant},
+          {"RAM_INIT_FILE", CompletionItemKind::kConstant},
+          {"ROM_INIT_FILE", CompletionItemKind::kConstant},
+          {"Word", CompletionItemKind::kTypeParameter},
+          {"magic", CompletionItemKind::kConstant},
+          {"cb", CompletionItemKind::kModule},
+          {"clk", CompletionItemKind::kField},
+          {"lane", CompletionItemKind::kModule},
+          {"link", CompletionItemKind::kInterface},
+          {"client", CompletionItemKind::kInterface},
+          {"message", CompletionItemKind::kField},
+          {"monitor_assert", CompletionItemKind::kReference},
+          {"monitor_prop", CompletionItemKind::kProperty},
+          {"monitor_ready", CompletionItemKind::kEvent},
+          {"monitor_seq", CompletionItemKind::kReference},
+          {"monitor_cb", CompletionItemKind::kModule},
+          {"selected", CompletionItemKind::kModule},
+          {"start", CompletionItemKind::kFunction},
+          {"status", CompletionItemKind::kFunction},
+          {"active", CompletionItemKind::kVariable},
+          {"length", CompletionItemKind::kField},
+      };
+      ASSERT_TRUE(result[i]["kind"].is_number_integer()) << result[i];
+      if (const auto kind = kinds.find(labels[i]); kind != kinds.end()) {
+        EXPECT_EQ(result[i]["kind"], static_cast<int>(kind->second))
+            << labels[i];
+      }
       EXPECT_EQ(result[i]["label"], expected_label);
       EXPECT_EQ(result[i]["textEdit"]["newText"], expected_label);
       EXPECT_EQ(
@@ -2443,10 +2477,12 @@ endmodule
                                                        "DEFAULT_FILE",
                                                        "RAM_INIT_FILE",
                                                        "ROM_INIT_FILE",
+                                                       "Word",
                                                        "cb",
                                                        "clk",
                                                        "lane",
                                                        "link",
+                                                       "magic",
                                                        "monitor_assert",
                                                        "monitor_assume",
                                                        "monitor_cover_prop",
@@ -2584,13 +2620,15 @@ endinterface
         ASSERT_OK(SendRequest(request.dump()));
         json expected = json::array();
         for (const auto label : labels) {
-          expected.push_back({{"label", label},
-                              {"sortText", absl::StrCat("0", label)},
-                              {"textEdit",
-                               {{"range",
-                                 {{"start", position(line, start)},
-                                  {"end", position(line, end)}}},
-                                {"newText", label}}}});
+          expected.push_back(
+              {{"label", label},
+               {"kind", static_cast<int>(CompletionItemKind::kField)},
+               {"sortText", absl::StrCat("0", label)},
+               {"textEdit",
+                {{"range",
+                  {{"start", position(line, start)},
+                   {"end", position(line, end)}}},
+                 {"newText", label}}}});
         }
         EXPECT_EQ(json::parse(GetResponse())["result"], expected);
       };
@@ -2953,6 +2991,26 @@ endmodule
         ASSERT_TRUE(result.is_array()) << result;
         json labels = json::array();
         for (const auto &item : result) {
+          static const std::map<std::string_view, CompletionItemKind> kinds = {
+              {"axis", CompletionItemKind::kProperty},
+              {"combo", CompletionItemKind::kProperty},
+              {"right", CompletionItemKind::kProperty},
+              {"value", CompletionItemKind::kProperty},
+              {"decoded", CompletionItemKind::kField},
+              {"raw", CompletionItemKind::kField},
+              {"word", CompletionItemKind::kField},
+              {"field", CompletionItemKind::kField},
+              {"measurements", CompletionItemKind::kField},
+              {"own_field", CompletionItemKind::kField},
+              {"public_field", CompletionItemKind::kField},
+              {"local_field", CompletionItemKind::kField},
+              {"protected_field", CompletionItemKind::kField},
+          };
+          const auto kind = kinds.find(item["label"].get<std::string_view>());
+          const auto expected_kind =
+              kind == kinds.end() ? CompletionItemKind::kMethod : kind->second;
+          ASSERT_TRUE(item["kind"].is_number_integer()) << item;
+          EXPECT_EQ(item["kind"], static_cast<int>(expected_kind)) << item;
           labels.push_back(item["label"]);
           EXPECT_EQ(item["textEdit"]["newText"], item["label"]);
         }
