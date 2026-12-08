@@ -116,6 +116,32 @@
 
   Feature branch `lsp_member_completion` uses the interface indexing and package re-export branches. The LSP regressions cover member edits and Go to Definition through modports, typedefs, and indexed access with unsaved source across multiple files.
 
+- [x] Emit an LSP `CompletionItem.kind` for every SystemVerilog member completion.
+
+  Feature branch `lsp_completion_kind` is based on `lsp_member_completion`. Its provider completes members after a receiver and a dot.
+
+  | Completion candidate | LSP `CompletionItemKind` |
+  | --- | --- |
+  | Module or primitive instance | `Module` (9) |
+  | Interface instance or modport | `Interface` (8) |
+  | Named generate block, generate loop, named procedural block, or clocking block | `Module` (9) |
+  | Module or interface port, modport or clocking signal, struct or union field, class data member, or embedded covergroup | `Field` (5) |
+  | Other nets, signals and variables, including visible static locals and ordinary class or covergroup handles | `Variable` (6) |
+  | Named event declaration | `Event` (23) |
+  | Value parameter, localparam, or explicitly const data declaration | `Constant` (21) |
+  | Type parameter, including a local type parameter | `TypeParameter` (25) |
+  | Function or task outside a class, including one exposed by a modport | `Function` (3) |
+  | Class function or task, including inherited and static methods | `Method` (2) |
+  | Built-in string, enum, array, queue, or covergroup operation | `Method` (2) |
+  | Named standalone covergroup declaration | `Class` (7) |
+  | Assertion property declaration, coverpoint, or cover cross | `Property` (10) |
+  | Sequence declaration or named assertion | `Reference` (18) |
+  | Candidate with insufficient declaration information, such as an instance of an unavailable design unit | `Text` (1). A known data declaration with an unresolved type still gets its declaration kind. |
+
+  Carry the candidate name and declaration through member enumeration, with an explicit marker for built-ins. Use the declaration's owner and syntax where the symbol metatype groups several kinds together. Identify instances from their declaration syntax and use the resolved type to distinguish interface instantiations. Distinguish value and type parameters from the declaration because both use `kParameter`. Classify forwarded callables and clocking blocks from their resolved declarations. Signals exposed by modports or clocking blocks get the same kind whether forwarded or aliased.
+
+  The language-server regressions check serialized kinds for parsed and recovered input, including inherited members, forwarded and aliased signals, value and type parameters, event typedefs, built-in methods, and named gate primitives. A multi-file hierarchy also covers legacy and ANSI ports, an instance whose design unit is unavailable, and a variable with an unresolved type.
+
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
