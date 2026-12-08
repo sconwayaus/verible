@@ -2153,7 +2153,12 @@ endpackage
   modport client(input valid, header, .message(header), clocking monitor_cb);
 endinterface
 )";
-  constexpr std::string_view child_source = R"(module child(input logic clk);
+  constexpr std::string_view child_source = R"(module child #(
+    parameter int ADDR_BITS = 10,
+    parameter ROM_INIT_FILE = "demo.hex",
+    parameter RAM_INIT_FILE = ""
+)(input logic clk);
+  parameter DEFAULT_FILE = ROM_INIT_FILE, BACKUP_FILE = DEFAULT_FILE;
   wire ready;
   bus_if link(clk);
   if (1) begin : selected
@@ -2433,7 +2438,12 @@ endmodule
   check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
   check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
   check_completion("included.;", 9, 9, 9, 2, {"from_header"});
-  const std::vector<std::string_view> child_members = {"cb",
+  const std::vector<std::string_view> child_members = {"ADDR_BITS",
+                                                       "BACKUP_FILE",
+                                                       "DEFAULT_FILE",
+                                                       "RAM_INIT_FILE",
+                                                       "ROM_INIT_FILE",
+                                                       "cb",
                                                        "clk",
                                                        "lane",
                                                        "link",
@@ -2450,6 +2460,18 @@ endmodule
                                                        "start",
                                                        "status"};
   check_completion("u_child.", 8, 8, 8, 2, child_members);
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"});
+  check_completion("u_child.RAM_", 12, 8, 12, 1, {"RAM_INIT_FILE"});
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.va", 15, 13, 15, 1, {"valid"},
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial $display(", ");\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display($unsigned(", "))");
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"},
+                   "initial $display(", ");\nendmodule\n");
   check_completion("u_child.monitor_", 16, 8, 16, 1,
                    {"monitor_assert", "monitor_assume", "monitor_cover_prop",
                     "monitor_cover_seq", "monitor_prop", "monitor_ready",

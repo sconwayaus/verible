@@ -838,7 +838,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const std::string_view text = leaf.get().text();
     VLOG(2) << __FUNCTION__ << ": " << text;
     VLOG(2) << "current context: " << CurrentScopeFullPath();
-    if (Context().DirectParentIs(NodeEnum::kParamType)) {
+    if (Context().DirectParentIsOneOf(
+            {NodeEnum::kParamType, NodeEnum::kParameterAssign}) ||
+        Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId, NodeEnum::kParamType})) {
       // This identifier declares a value parameter.
       EmplaceTypedElementInCurrentScope(leaf, text, SymbolMetaType::kParameter);
       return;

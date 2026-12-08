@@ -473,11 +473,13 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   std::string source(contents);
   source.replace(start, length, kPlaceholder);
   const auto member_end = start + kPlaceholder.size();
+  const auto original_member_end = start + length;
   const auto line_start = offset({cursor.line, 0});
+  const auto following_tokens =
+      text.TokenRangeSpanningOffsets(original_member_end, contents.size());
   auto next_kind = yyToken_EOF;
   bool next_on_later_line = false;
-  for (const auto &next :
-       text.TokenRangeSpanningOffsets(start + length, contents.size())) {
+  for (const auto &next : following_tokens) {
     auto kind = static_cast<verilog_tokentype>(next.token_enum());
     if (IsWhitespace(kind) || IsComment(kind)) continue;
     // After a dot, the lexer treats keywords as identifiers. Re-lex this
@@ -515,6 +517,37 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   if (auto items = resolve_member(start)) return std::move(*items);
 
   const auto statement_prefix = text.TokenRangeSpanningOffsets(0, start);
+  // A call used as a statement may already have closing parentheses while
+  // the user is still typing its semicolon. Terminate it after the call,
+  // keeping the placeholder inside the argument list.
+  if (next_kind == ')') {
+    const verible::TokenInfo *last_close = nullptr;
+    const verible::TokenInfo *after_close = nullptr;
+    for (const auto &next : following_tokens) {
+      const auto kind = static_cast<verilog_tokentype>(next.token_enum());
+      if (IsWhitespace(kind) || IsComment(kind)) continue;
+      if (kind != ')') {
+        after_close = &next;
+        break;
+      }
+      last_close = &next;
+    }
+    const bool call_at_eof = !after_close || after_close->isEOF();
+    if (last_close && (call_at_eof ||
+                       IsEndKeyword(static_cast<verilog_tokentype>(
+                           after_close->token_enum())) ||
+                       (after_close->token_enum() != ';' &&
+                        text.GetRangeForToken(*after_close).start.line >
+                            text.GetRangeForToken(*last_close).end.line))) {
+      source.insert(
+          member_end + (last_close->right(contents) - original_member_end),
+          ";");
+      if (call_at_eof) CloseCompletionScopes(statement_prefix, &source);
+      if (auto items = resolve_member(start)) return std::move(*items);
+    }
+    return {};
+  }
+
   const bool at_eof = next_kind == yyToken_EOF;
   if (at_eof) CloseCompletionScopes(statement_prefix, &source);
   constexpr std::string_view kTerminator = "; ";
