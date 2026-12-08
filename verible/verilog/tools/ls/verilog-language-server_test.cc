@@ -2432,7 +2432,7 @@ endmodule
           snippet && labels[i] == "bank$lanes" ? "bank\\$lanes" : labels[i],
           snippet ? "[$1]$0" : (append_index ? "[]" : ""));
       if (indexed_scope) {
-        EXPECT_EQ(result[i]["filterText"], labels[i]);
+        EXPECT_EQ(result[i]["filterText"], json(labels[i]));
       } else {
         EXPECT_FALSE(result[i].contains("filterText"));
       }
@@ -3246,11 +3246,11 @@ endmodule
       ASSERT_TRUE(response.contains("result")) << response;
       const auto &result = response["result"];
       ASSERT_EQ(result.size(), 1) << result;
-      EXPECT_EQ(result.front()["label"], name);
+      EXPECT_EQ(result.front()["label"], json(name));
       ASSERT_TRUE(result.front()["kind"].is_number_integer());
       EXPECT_EQ(result.front()["kind"], wire_kind);
       EXPECT_EQ(result.front()["sortText"], absl::StrCat("0", name));
-      EXPECT_EQ(result.front()["textEdit"]["newText"], name);
+      EXPECT_EQ(result.front()["textEdit"]["newText"], json(name));
       EXPECT_EQ(
           result.front()["textEdit"]["range"],
           (json{
