@@ -48,6 +48,7 @@ cc_library(
         ":legacy-generate-region-rule",
         ":legacy-genvar-declaration-rule",
         ":line-length-rule",
+        ":literal-digit-separator-rule",
         ":macro-name-style-rule",
         ":macro-string-concatenation-rule",
         ":mismatched-labels-rule",
@@ -279,6 +280,38 @@ cc_test(
         "//verible/verilog/parser:verilog-token-enum",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "literal-digit-separator-rule",
+    srcs = ["literal-digit-separator-rule.cc"],
+    hdrs = ["literal-digit-separator-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:token-stream-lint-rule",
+        "//verible/common/text:token-info",
+        "//verible/common/util:logging",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "literal-digit-separator-rule_test",
+    srcs = ["literal-digit-separator-rule_test.cc"],
+    deps = [
+        ":literal-digit-separator-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:token-stream-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
