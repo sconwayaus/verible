@@ -3046,6 +3046,124 @@ endmodule
                    json::array({"protected_field", "protected_method"}));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpForBusTransactions) {
+  constexpr std::string_view package_source = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count = 4);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view interface_source = R"(interface bus_if;
+  task automatic send(input int address = 0, input int payload = 0);
+  endtask
+  task automatic flush();
+  endtask
+endinterface
+)";
+  constexpr std::string_view source = R"(class bus_driver;
+  function int mask(input int start_bit, input int bit_count);
+    return ((1 << bit_count) - 1) << start_bit;
+  endfunction
+endclass
+module bus_test;
+  import bus_pkg::*;
+  bus_if bus();
+  bus_driver driver;
+  int byte_mask;
+  function bus_driver active_driver();
+    return driver;
+  endfunction
+  function int lane(input int channel, input int lane_count);
+    return channel % lane_count;
+  endfunction
+  initial begin
+    bus.send(encode(lane(3, 2), 6), 99);
+    bus.send(.payload(8), .address(64));
+    bus.send(, 32);
+    bus.send({8'h00, 8'h10}, /* high, low */ 41);
+    bus.send(bus_pkg::encode(16, 8), 55);
+    bus.send(64, 1, 2);
+    bus.send(.unknown(10));
+    bus.flush();
+    byte_mask = active_driver().mask(2, 4);
+    unresolved(4);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\nbus_if.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "bus_pkg.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "bus_if.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["signatureHelpProvider"]
+                ["triggerCharacters"],
+            json::array({"(", ","}));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_signature = [&](std::string_view prefix) {
+    const auto offset = source.find(prefix);
+    if (offset == std::string_view::npos) {
+      ADD_FAILURE() << prefix;
+      return json();
+    }
+    const auto position = verible::LineColumnMap(source).GetLineColAtOffset(
+        source, offset + prefix.size());
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto check_signature = [&](std::string_view prefix,
+                                   std::string_view label, int parameter) {
+    const auto help = request_signature(prefix);
+    ASSERT_FALSE(help.is_null()) << prefix;
+    EXPECT_EQ(help.at("signatures").at(0).at("label"), json(label));
+    EXPECT_EQ(help.at("activeParameter"), parameter);
+  };
+  constexpr std::string_view send =
+      "task automatic send(input int address = 0, input int payload = 0)";
+  constexpr std::string_view encode =
+      "function automatic int encode(input int address, input int byte_count = "
+      "4)";
+  check_signature("bus.send(", send, 0);
+  check_signature("lane(3, ",
+                  "function int lane(input int channel, input int lane_count)",
+                  1);
+  check_signature("encode(lane(3, 2), ", encode, 1);
+  check_signature("encode(lane(3, 2), 6), ", send, 1);
+  check_signature("send(.payload(", send, 1);
+  check_signature(".payload(8), .address(", send, 0);
+  check_signature("send(, ", send, 1);
+  check_signature("{8'h00, ", send, 0);
+  check_signature("/* high,", send, 1);
+  check_signature("bus_pkg::encode(16, ", encode, 1);
+  check_signature("active_driver().mask(2, ",
+                  "function int mask(input int start_bit, input int bit_count)",
+                  1);
+
+  const auto help = request_signature("send(.payload(");
+  ASSERT_FALSE(help.is_null());
+  const auto &parameters = help.at("signatures").at(0).at("parameters");
+  ASSERT_EQ(parameters.size(), 2);
+  EXPECT_EQ(parameters.at(0).at("label"), "input int address = 0");
+  EXPECT_EQ(parameters.at(1).at("label"), "input int payload = 0");
+  const auto flush = request_signature("bus.flush(");
+  ASSERT_FALSE(flush.is_null());
+  EXPECT_EQ(flush.at("signatures").at(0).at("label"), "task automatic flush()");
+  EXPECT_FALSE(flush.contains("activeParameter"));
+  EXPECT_TRUE(request_signature("send(64, 1, ").is_null());
+  EXPECT_TRUE(request_signature("send(.unknown(").is_null());
+  EXPECT_TRUE(request_signature("unresolved(").is_null());
+  EXPECT_TRUE(request_signature("bus_if bus(").is_null());
+  EXPECT_TRUE(request_signature("bus.flush();").is_null());
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;
