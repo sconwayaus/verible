@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -299,6 +300,58 @@ static const ReferenceComponentNode *FindMemberReference(
   return nullptr;
 }
 
+static bool StartsWithAssign(const verible::TokenRange &statement_prefix) {
+  for (const auto &token : verible::const_reversed_view(statement_prefix)) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (kind == TK_assign) return true;
+    if (kind == ';' || kind == TK_begin || IsEndKeyword(kind)) break;
+  }
+  return false;
+}
+
+// Close module and generate scopes left open when the user is typing at EOF.
+static void CloseAssignmentScopes(const verible::TokenRange &prefix,
+                                  std::string *source) {
+  std::vector<std::string_view> closers;
+  for (const auto &token : prefix) {
+    switch (token.token_enum()) {
+      case TK_module:
+      case TK_macromodule:
+        closers.push_back("endmodule");
+        break;
+      case TK_interface:
+        // Also used in port and virtual interface types.
+        if (closers.empty()) closers.push_back("endinterface");
+        break;
+      case TK_program:
+        closers.push_back("endprogram");
+        break;
+      case TK_generate:
+        closers.push_back("endgenerate");
+        break;
+      case TK_begin:
+        closers.push_back("end");
+        break;
+      case TK_case:
+      case TK_casex:
+      case TK_casez:
+      case TK_randcase:
+        closers.push_back("endcase");
+        break;
+      default:
+        if (!closers.empty() && token.text() == closers.back() &&
+            token.token_enum() != SymbolIdentifier) {
+          closers.pop_back();
+        }
+        break;
+    }
+  }
+  for (const auto closer : verible::reversed_view(closers)) {
+    source->append("\n");
+    source->append(closer);
+  }
+}
+
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     const verible::lsp::TextDocumentPositionParams &params,
     const BufferTrackerContainer &parsed_buffers) {
@@ -365,12 +418,13 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     LoadProjectFileList(curr_project_->TranslationUnitRoot());
   }
 
-  // The parser drops the expression containing a dangling dot. Fill in the
-  // member in a temporary copy so the CST supplies the receiver, including
-  // any dimensions and the enclosing lexical scope.
+  // Fill in the member in a temporary copy so the CST supplies the receiver,
+  // including any dimensions and the enclosing lexical scope.
   constexpr std::string_view kPlaceholder = "verible_completion_member";
   std::string source(contents);
   source.replace(start, length, kPlaceholder);
+  const auto member_end = start + kPlaceholder.size();
+  auto next_kind = yyToken_EOF;
   for (const auto &next :
        text.TokenRangeSpanningOffsets(start + length, contents.size())) {
     auto kind = static_cast<verilog_tokentype>(next.token_enum());
@@ -381,22 +435,47 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
       VerilogLexer lexer(next.text());
       kind = static_cast<verilog_tokentype>(lexer.DoNextToken().token_enum());
     }
-    if (IsEndKeyword(kind)) source.insert(start + kPlaceholder.size(), "; ");
+    next_kind = kind;
     break;
   }
   const auto path = LSPUriToPath(params.textDocument.uri);
   const auto relative = curr_project_->GetRelativePathToSource(path);
-  const auto recovered =
-      VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
-  ParsedVerilogSourceFile replacement(relative, path, *recovered);
-  SymbolTable completion_table(curr_project_.get());
-  std::vector<absl::Status> diagnostics;
-  completion_table.Build(&diagnostics, &replacement);
-  completion_table.Resolve(&diagnostics);
-  const auto member =
-      recovered->Data().Contents().substr(start, kPlaceholder.size());
-  const auto *ref = FindMemberReference(completion_table.Root(), member);
-  return ref ? make_items(*ref) : std::vector<verible::lsp::CompletionItem>{};
+  const auto resolve_member = [&](std::string_view candidate)
+      -> std::optional<std::vector<verible::lsp::CompletionItem>> {
+    const auto recovered =
+        VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(candidate, path);
+    if (!recovered->Data().SyntaxTree()) return std::nullopt;
+
+    ParsedVerilogSourceFile replacement(relative, path, *recovered);
+    SymbolTable completion_table(curr_project_.get());
+    std::vector<absl::Status> diagnostics;
+    completion_table.Build(&diagnostics, &replacement);
+    completion_table.Resolve(&diagnostics);
+    const auto member =
+        recovered->Data().Contents().substr(start, kPlaceholder.size());
+    if (const auto *ref =
+            FindMemberReference(completion_table.Root(), member)) {
+      return make_items(*ref);
+    }
+    return std::nullopt;
+  };
+
+  if (IsEndKeyword(next_kind)) source.insert(member_end, "; ");
+  if (auto items = resolve_member(source)) return std::move(*items);
+
+  // An assignment with only an lvalue is discarded by parser recovery.
+  // Supply an RHS and terminator so the resolver can see the lvalue.
+  const auto statement_prefix = text.TokenRangeSpanningOffsets(0, start);
+  if (next_kind == '=' || !StartsWithAssign(statement_prefix)) return {};
+  if (IsEndKeyword(next_kind) || next_kind == ';' || next_kind == ',') {
+    source.insert(member_end, " = 0");
+  } else {
+    source.insert(member_end, " = 0; ");
+  }
+  if (next_kind == yyToken_EOF)
+    CloseAssignmentScopes(statement_prefix, &source);
+  return resolve_member(source).value_or(
+      std::vector<verible::lsp::CompletionItem>{});
 }
 
 void SymbolTableHandler::Prepare() {
