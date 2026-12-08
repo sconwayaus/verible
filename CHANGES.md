@@ -8,15 +8,11 @@
 - Added symbol lookup through explicit and wildcard package imports, including imports in nested scopes. Added package re-export resolution back to the original declaration and diagnostics for conflicting declarations.
 - Added symbol-table and language server regression coverage for member completion, definition and reference navigation, and package lookup. Updated JSON comparisons for MSVC compatibility and made reference expectation arrays explicit.
 - Added cross-file completion through module and interface instances, labeled generate blocks, and clocking blocks. Indexed generate paths use the block's declared members for any index. Completion preserves modport visibility and works in unfinished continuous assignments. Go-to-definition and find-references use the same source declarations.
+- Added hierarchical completion and navigation through named `begin` and `fork` blocks and through task and function scopes. These paths expose static variables, including variables with inherited static lifetime and explicitly static variables inside automatic scopes.
 
 ## Changes pending
 
 The remaining stages extend source-based completion using project declarations. Completion does not require elaboration. Callable completions insert the name. Where a member has a source declaration, its path should also support go-to-definition and find-references.
-
-### Stage 2 — Procedural scopes
-
-- Traverse named `begin : name` and `fork : name` blocks.
-- Traverse task and function scopes to complete variables with static lifetime, including when the lifetime is inherited from the enclosing scope.
 
 ### Stage 3 — Named events and assertion symbols
 

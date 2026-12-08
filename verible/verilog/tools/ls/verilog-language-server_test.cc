@@ -2439,6 +2439,147 @@ endmodule)")));
   check_completion(3, 16, 21, 1, {"req_addr"});
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {
+  constexpr std::string_view device_source = R"(module automatic device;
+  typedef struct packed { logic ready; } status_t;
+  task worker(input int item);
+    int transient_state;
+    static int retained_state;
+    begin : nested
+      int transient_nested;
+      static int retained_nested;
+      $display(transient_state + transient_nested + item);
+    end
+  endtask
+  function static status_t snapshot();
+    status_t saved;
+    automatic int temporary;
+    return saved;
+  endfunction
+  function automatic int query();
+    static int count;
+    int temporary;
+    return count + temporary;
+  endfunction
+  initial begin
+    begin : setup
+      static int state;
+      fork : threads
+        int transient_count;
+        static int retained_count;
+        begin : producer
+          static int value;
+          $display(retained_count + transient_count);
+        end
+      join
+    end
+  end
+  initial fork
+    static int hidden;
+    $display(hidden);
+  join
+endmodule
+module static_device;
+  int index;
+  initial for (index = 0; index < 1; index++) begin : loop_body
+    int state;
+  end
+  task worker(input int item);
+    int retained_state;
+    automatic int temporary;
+  endtask
+endmodule
+)";
+  constexpr std::string_view top_source = R"(module top;
+  device u();
+  static_device v();
+  wire out;
+  assign out = u.setup.threads.producer.value + u.worker.retained_state;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_device.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile device_file(
+      root_dir, device_source, "z_device.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string device_uri = PathToLSPUri(device_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  const auto check_navigation = [&](std::string_view declaration,
+                                    std::string_view path,
+                                    std::string_view name) {
+    SCOPED_TRACE(path);
+    const auto decl_offset = device_source.find(declaration);
+    const auto path_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(path_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + declaration.find(name);
+    const auto use_start = path_offset + path.size() - name.size();
+    const auto decl = position(device_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(device_source, decl_start + name.size()), device_uri);
+    ASSERT_OK(
+        SendRequest(ReferencesRequest(device_uri, 3, decl.line, decl.column)));
+    CheckReferenceResults(
+        json::parse(GetResponse())["result"],
+        json::array({ReferenceEntry(
+            use, position(top_source, use_start + name.size()), top_uri)}));
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(device_uri, device_source)));
+  GetResponse();
+  check_navigation("static int value;", "u.setup.threads.producer.value",
+                   "value");
+  check_navigation("static int retained_state;", "u.worker.retained_state",
+                   "retained_state");
+
+  const auto check_completion = [&](std::string_view expression,
+                                    const json &expected) {
+    SCOPED_TRACE(expression);
+    const auto expression_start = top_source.find("u.setup");
+    const std::string source = absl::StrCat(
+        top_source.substr(0, expression_start), expression, "\nendmodule\n");
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", top_uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    const auto cursor = position(source, expression_start + expression.size());
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 4, cursor.line, cursor.column)));
+    const json result = json::parse(GetResponse())["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    json labels = json::array();
+    for (const auto &item : result) labels.push_back(item["label"]);
+    EXPECT_EQ(labels, expected);
+  };
+  check_completion("u.", json::array({"query", "setup", "snapshot", "worker"}));
+  check_completion("u.setup.", json::array({"state", "threads"}));
+  check_completion("u.setup.threads.",
+                   json::array({"producer", "retained_count"}));
+  check_completion("u.setup.threads.producer.va", json::array({"value"}));
+  check_completion("u.worker.", json::array({"nested", "retained_state"}));
+  check_completion("u.worker.tr", json::array());
+  check_completion("u.worker.nested.", json::array({"retained_nested"}));
+  check_completion("v.loop_body.", json::array({"state"}));
+  check_completion("v.worker.", json::array({"item", "retained_state"}));
+  check_completion("u.query.", json::array({"count"}));
+  check_completion("u.snapshot.", json::array({"saved"}));
+  check_completion("u.snapshot.saved.", json::array({"ready"}));
+  check_completion("u.snapshot().", json::array({"ready"}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;

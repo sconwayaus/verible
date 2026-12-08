@@ -20,6 +20,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -160,6 +161,9 @@ struct ReferenceComponent {
   // TODO: privatize this member.
   const SymbolTableNode *resolved_symbol = nullptr;
 
+  // A following dot selects a member of the call result.
+  bool is_call = false;
+
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
 
@@ -289,6 +293,9 @@ struct DeclarationTypeInfo {
   // FIXME(ldk): Check if this could be replaced by user_defined_type pointing
   //    to default implicit type.
   bool implicit = false;
+
+  // An explicit variable lifetime qualifier, if present.
+  std::optional<bool> has_automatic_lifetime = std::nullopt;
 
  public:
   // Structural consistency check.
@@ -463,8 +470,7 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
-// Complete member names of a resolved module instance, interface, modport,
-// struct, generate scope, or clocking block.
+// Complete member names of a resolved scope or object type.
 std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for

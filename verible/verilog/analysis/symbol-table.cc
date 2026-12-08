@@ -20,6 +20,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stack>
@@ -195,6 +196,19 @@ static absl::Status DiagnoseMemberSymbolResolutionFailure(
 static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
     const SymbolTableNode &context, std::string_view symbol);
 
+static std::optional<bool> ReadAutomaticLifetime(
+    const verible::Symbol *symbol) {
+  if (const auto *leaf = verible::MaybeLeaf(symbol)) {
+    switch (leaf->get().token_enum()) {
+      case TK_automatic:
+        return true;
+      case TK_static:
+        return false;
+    }
+  }
+  return std::nullopt;
+}
+
 class SymbolTable::Builder : public TreeContextVisitor {
  public:
   Builder(const VerilogSourceFile &source, SymbolTable *symbol_table,
@@ -328,6 +342,13 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kReferenceCallBase:
         DescendReferenceExpression(node);
         break;
+      case NodeEnum::kParenGroup:
+        if (Context().DirectParentIs(NodeEnum::kReferenceCallBase) &&
+            reference_branch_point_ != nullptr) {
+          reference_branch_point_->Value().is_call = true;
+        }
+        Descend(node);
+        break;
       case NodeEnum::kActualParameterList:
         DescendActualParameterList(node);
         break;
@@ -377,9 +398,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
         // TODO(#1241) Not handled right now.
         // TODO(#1255) Not handled right now.
         break;
-      // separate case for blocks
       case NodeEnum::kSeqBlock:
-        DeclareSequentialBlock(node);
+      case NodeEnum::kParBlock:
+        DeclareProceduralBlock(node);
         break;
       // separate case for for-loops
       case NodeEnum::kForLoopStatement:
@@ -962,6 +983,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
         .identifier = text,
         .ref_type = InferReferenceType(),
         .required_metatype = InferMetaType(),
+        .is_call = Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId, NodeEnum::kMethodCallExtension}),
     };
 
     // For instances' named ports, and types' named parameters,
@@ -1534,12 +1557,54 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
   }
 
-  void DeclareSequentialBlock(const SyntaxTreeNode &node) {
-    // Procedural begin...end blocks introduce a new lexical scope.
-    // Extract optional label from the kBegin child for scope naming.
+  // An unnamed block creates a scope only when it has a direct declaration
+  // (IEEE 1800 Section 9.3.3). Preprocessor branches do not add a scope.
+  static bool HasBlockItemDeclaration(const verible::Symbol *symbol) {
+    const auto *node = verible::MaybeNode(symbol);
+    if (node == nullptr) return false;
+    switch (static_cast<NodeEnum>(node->Tag().tag)) {
+      case NodeEnum::kDataDeclaration:
+      case NodeEnum::kNetTypeDeclaration:
+      case NodeEnum::kPackageImportDeclaration:
+      case NodeEnum::kParamDeclaration:
+      case NodeEnum::kTypeDeclaration:
+      case NodeEnum::kLetDeclaration:
+      case NodeEnum::kPreprocessorInclude:  // May introduce declarations.
+        return true;
+      case NodeEnum::kBlockItemStatementList:
+      case NodeEnum::kPreprocessorBalancedStatements:
+      case NodeEnum::kPreprocessorIfdefClause:
+      case NodeEnum::kPreprocessorIfndefClause:
+      case NodeEnum::kPreprocessorElsifClause:
+      case NodeEnum::kPreprocessorElseClause:
+        return std::any_of(node->children().begin(), node->children().end(),
+                           [](const auto &child) {
+                             return HasBlockItemDeclaration(child.get());
+                           });
+      default:
+        return false;
+    }
+  }
+
+  void DeclareProceduralBlock(const SyntaxTreeNode &node) {
+    const bool is_fork = node.MatchesTag(NodeEnum::kParBlock);
     const verible::TokenInfo *label = nullptr;
-    if (!node.empty() && node.front() != nullptr) {
+    if (is_fork) {
+      const auto *fork_label = verible::GetSubtreeAsNode(
+          node, NodeEnum::kParBlock, 1, NodeEnum::kLabel);
+      if (fork_label != nullptr) {
+        if (const auto *name =
+                verible::GetSubtreeAsLeaf(*fork_label, NodeEnum::kLabel, 1)) {
+          label = &name->get();
+        }
+      }
+    } else if (!node.empty() && node.front() != nullptr) {
       label = GetBeginLabelTokenInfo(*node.front());
+    }
+    const auto body_index = is_fork ? 2 : 1;
+    if (label == nullptr && !HasBlockItemDeclaration(node[body_index].get())) {
+      Descend(node);
+      return;
     }
     const std::string_view scope_name =
         label ? label->text()
@@ -1549,8 +1614,31 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   void DeclareForLoop(const SyntaxTreeNode &node) {
-    // for-loop statements introduce a scope that encompasses both the
-    // initialization variables and the loop body.
+    // Only a for loop with declarations introduces a scope (IEEE 1800
+    // Section 12.7.1). Otherwise a named block in its body can be reached
+    // directly from the enclosing scope.
+    const auto *header = verible::GetSubtreeAsNode(
+        node, NodeEnum::kForLoopStatement, 0, NodeEnum::kLoopHeader);
+    const auto *group =
+        header ? verible::GetSubtreeAsNode(*header, NodeEnum::kLoopHeader, 1,
+                                           NodeEnum::kParenGroup)
+               : nullptr;
+    const auto *spec =
+        group ? verible::GetSubtreeAsNode(*group, NodeEnum::kParenGroup, 1,
+                                          NodeEnum::kForSpec)
+              : nullptr;
+    const auto *initializers =
+        spec ? verible::GetSubtreeAsNode(*spec, NodeEnum::kForSpec, 0,
+                                         NodeEnum::kForInitializationList)
+             : nullptr;
+    if (initializers == nullptr ||
+        std::none_of(initializers->children().begin(),
+                     initializers->children().end(), [](const auto &item) {
+                       return item && GetDataTypeFromForInitialization(*item);
+                     })) {
+      Descend(node);
+      return;
+    }
     const std::string_view scope_name =
         current_scope_->Value().CreateAnonymousScope("for");
     DeclareScopedElementAndDescend(node, scope_name,
@@ -1803,6 +1891,16 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void DeclareData(const SyntaxTreeNode &data_decl_node) {
     VLOG(2) << __FUNCTION__;
     DeclarationTypeInfo decl_type_info;
+    if (data_decl_node.MatchesTag(NodeEnum::kDataDeclaration)) {
+      if (const auto *qualifiers =
+              GetQualifiersOfDataDeclaration(data_decl_node)) {
+        for (const auto &qualifier : qualifiers->children()) {
+          decl_type_info.has_automatic_lifetime =
+              ReadAutomaticLifetime(qualifier.get());
+          if (decl_type_info.has_automatic_lifetime.has_value()) break;
+        }
+      }
+    }
     // Set declaration_type_info_ to capture any user-defined type used to
     // declare data/variables/instances.
     const ValueSaver<DeclarationTypeInfo *> save_type(&declaration_type_info_,
@@ -2593,9 +2691,71 @@ static absl::StatusOr<const SymbolTableNode *> LookupDirectMember(
   return LookupSymbolThroughInheritedScopes(scope, name);
 }
 
+static bool IsProceduralScope(SymbolMetaType metatype) {
+  return metatype == SymbolMetaType::kProceduralBlock ||
+         metatype == SymbolMetaType::kTask ||
+         metatype == SymbolMetaType::kFunction;
+}
+
+// IEEE 1800 Section 6.21. An explicit variable qualifier overrides the
+// subroutine or design unit default. Named blocks inherit their default.
+static bool HasAutomaticLifetime(const SymbolTableNode &variable) {
+  if (const auto lifetime =
+          variable.Value().declared_type.has_automatic_lifetime;
+      lifetime.has_value()) {
+    return *lifetime;
+  }
+  for (const auto *scope = variable.Parent(); scope; scope = scope->Parent()) {
+    const auto *origin = scope->Value().syntax_origin;
+    if (origin == nullptr) continue;
+    const verible::Symbol *lifetime = nullptr;
+    switch (scope->Value().metatype) {
+      case SymbolMetaType::kTask:
+        if (origin->Tag().tag == static_cast<int>(NodeEnum::kTaskDeclaration)) {
+          lifetime = GetTaskLifetime(*origin);
+        }
+        break;
+      case SymbolMetaType::kFunction:
+        if (origin->Tag().tag ==
+            static_cast<int>(NodeEnum::kFunctionDeclaration)) {
+          lifetime = GetFunctionLifetime(*origin);
+        }
+        break;
+      case SymbolMetaType::kModule:
+      case SymbolMetaType::kInterface:
+        if (const auto *header = GetModuleHeader(*origin)) {
+          return ReadAutomaticLifetime((*header)[1].get()).value_or(false);
+        }
+        return false;
+      case SymbolMetaType::kPackage:
+        return ReadAutomaticLifetime(
+                   verible::GetSubtreeAsSymbol(
+                       *origin, NodeEnum::kPackageDeclaration, 1))
+            .value_or(false);
+      case SymbolMetaType::kClass:
+        return true;
+      default:
+        break;
+    }
+    if (const auto automatic = ReadAutomaticLifetime(lifetime);
+        automatic.has_value()) {
+      return *automatic;
+    }
+  }
+  return false;
+}
+
+static bool IsHierarchicallyVisible(const SymbolTableNode &scope,
+                                    const SymbolTableNode &member) {
+  return !IsProceduralScope(scope.Value().metatype) ||
+         member.Value().metatype != SymbolMetaType::kDataNetVariableInstance ||
+         !HasAutomaticLifetime(member);
+}
+
 static void ResolveDirectMember(ReferenceComponent *component,
                                 const SymbolTableNode &context,
-                                std::vector<absl::Status> *diagnostics) {
+                                std::vector<absl::Status> *diagnostics,
+                                bool hierarchical = false) {
   VLOG(2) << __FUNCTION__ << ": " << component;
 
   // Canonicalize context if it an alias.
@@ -2618,6 +2778,13 @@ static void ResolveDirectMember(ReferenceComponent *component,
   if (*found == nullptr) {
     diagnostics->emplace_back(
         DiagnoseMemberSymbolResolutionFailure(key, *canonical_context));
+    return;
+  }
+  if (hierarchical && !IsHierarchicallyVisible(*canonical_context, **found)) {
+    diagnostics->push_back(absl::InvalidArgumentError(
+        absl::StrCat("Cannot reference automatic variable \"", key,
+                     "\" through hierarchical scope ",
+                     ContextFullPath(*canonical_context), ".")));
     return;
   }
 
@@ -2689,8 +2856,9 @@ static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node) {
   return LookupTypePath(*ref, *node.Parent());
 }
 
-static const SymbolTableNode *GetMemberScope(const SymbolTableNode &receiver,
+static const SymbolTableNode *GetMemberScope(const ReferenceComponent &ref,
                                              bool require_unique = false) {
+  const SymbolTableNode &receiver = *ref.resolved_symbol;
   const SymbolTableNode *target = &receiver;
   if (!receiver.Value().aliased_signal.empty()) {
     target = FindEnclosingMember(*receiver.Parent(),
@@ -2705,7 +2873,12 @@ static const SymbolTableNode *GetMemberScope(const SymbolTableNode &receiver,
     case SymbolMetaType::kClocking:
     case SymbolMetaType::kGenerate:
     case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
       return target;
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
+      if (!ref.is_call) return target;
+      return LookupDeclaredType(*target);
     default:
       return LookupDeclaredType(*target);
   }
@@ -2724,7 +2897,7 @@ std::vector<std::string_view> GetMemberNames(
         child->Value().ref_type != ReferenceType::kMemberOfTypeOfParent) {
       continue;
     }
-    const auto *scope = GetMemberScope(*symbol, /*require_unique=*/true);
+    const auto *scope = GetMemberScope(part->Value(), /*require_unique=*/true);
     if (!scope) return {};
     scope = CanonicalizeTypeForMemberLookup(*scope, /*require_unique=*/true);
     if (!scope) return {};
@@ -2738,6 +2911,9 @@ std::vector<std::string_view> GetMemberNames(
     case SymbolMetaType::kClocking:
     case SymbolMetaType::kGenerate:
     case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
       break;
     default:
       return {};
@@ -2754,11 +2930,13 @@ std::vector<std::string_view> GetMemberNames(
       case SymbolMetaType::kModport:
       case SymbolMetaType::kGenerate:
       case SymbolMetaType::kGenerateLoop:
+      case SymbolMetaType::kProceduralBlock:
       case SymbolMetaType::kProperty:
       case SymbolMetaType::kSequence:
       case SymbolMetaType::kCovergroup:
         if (!name.starts_with('%') &&
-            !member.Value().has_conflicting_declaration)
+            !member.Value().has_conflicting_declaration &&
+            IsHierarchicallyVisible(*type, member))
           names.insert(name);
         break;
       default:
@@ -2858,8 +3036,9 @@ static void ResolveReferenceComponentNode(
       const SymbolTableNode *parent_scope = parent_component.resolved_symbol;
       if (parent_scope == nullptr) return;  // leave this subtree unresolved
 
-      if (const auto *type = GetMemberScope(*parent_scope)) {
-        ResolveDirectMember(&component, *type, diagnostics);
+      if (const auto *type = GetMemberScope(parent_component)) {
+        ResolveDirectMember(&component, *type, diagnostics,
+                            /*hierarchical=*/true);
         return;
       }
 
