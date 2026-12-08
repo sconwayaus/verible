@@ -2418,6 +2418,7 @@ endmodule
           {"monitor_ready", CompletionItemKind::kEvent},
           {"monitor_seq", CompletionItemKind::kReference},
           {"monitor_cb", CompletionItemKind::kModule},
+          {"sample_header", CompletionItemKind::kField},
           {"selected", CompletionItemKind::kModule},
           {"start", CompletionItemKind::kFunction},
           {"status", CompletionItemKind::kFunction},
@@ -2525,6 +2526,8 @@ endmodule
     const auto cursor = receiver.size();
     check_completion(receiver, cursor, cursor, cursor, 2, {"length", "ready"});
   }
+  check_completion("bus.monitor_cb.", 15, 15, 15, 2,
+                   {"sample_header", "valid"});
   constexpr std::string_view clocking_receiver =
       "bus.monitor_cb.sample_header.";
   const auto clocking_cursor = clocking_receiver.size();
@@ -2830,6 +2833,9 @@ TEST_F(VerilogLanguageServerSymbolTableTest, ObjectAndBuiltinMemberCompletion) {
     int public_field;
     protected int protected_field;
     local int local_field;
+    static function int version();
+      return 1;
+    endfunction
     protected function int protected_method();
       return 0;
     endfunction
@@ -3026,7 +3032,7 @@ endmodule
   complete_top("payloads[0].decoded.", json::array({"word"}));
   complete_top("obj.", json::array({"base_access", "base_view", "child_access",
                                     "measurements", "own_field", "public_field",
-                                    "title"}));
+                                    "title", "version"}));
   complete_top("objects[0].title().le", json::array({"len"}));
   complete_top("objects[0].measurements.sa", json::array({"sample"}));
   complete_top("objects[0].measurements.va", json::array({"value"}));
@@ -3060,6 +3066,130 @@ endmodule
                    json::array({"protected_field", "protected_method"}));
   check_completion(types_uri, types_source, "super.protected_field", "super.pr",
                    json::array({"protected_field", "protected_method"}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, CompletionKindsInDesignHierarchy) {
+  constexpr std::string_view design_source = R"(package diagnostics;
+  typedef struct packed { logic enabled; } settings_t;
+  settings_t settings;
+endpackage
+
+interface control_if;
+  logic data;
+  task send(input logic bit_value);
+    data = bit_value;
+  endtask
+  modport host(output data, import send);
+endinterface
+
+module legacy_output(status);
+  output wire status;
+endmodule
+
+module endpoint(control_if.host bus);
+endmodule
+
+module controller(input logic clk, reset_n);
+  typedef event event_t;
+  typedef event_t notification_t;
+  notification_t completed;
+  legacy_output output_stage(clk);
+  control_if control();
+  endpoint bridge(control);
+  virtual control_if virtual_control;
+  wire enabled, gated_reset;
+  and gate_enable(enabled, clk, reset_n);
+  buf (gated_reset, reset_n);
+  missing_vendor_ip vendor_core();
+  missing_type pending_value;
+  covergroup activity @(posedge clk);
+    coverpoint reset_n;
+  endgroup
+  activity coverage = new;
+  covergroup boot_activity @(posedge clk);
+    coverpoint (reset_n && clk);
+  endgroup
+  boot_activity boot_coverage = new;
+  initial begin : startup
+    static int retries;
+    retries = 0;
+  end
+endmodule
+)";
+  constexpr std::string_view top_prefix = R"(module top;
+  logic clk, reset_n;
+  controller dut(clk, reset_n);
+  initial if ()";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_controller.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile design_file(
+      root_dir, design_source, "z_controller.sv");
+  constexpr std::string_view top_suffix = ") begin end\nendmodule\n";
+  const auto top_source = absl::StrCat(top_prefix, "dut.completed", top_suffix);
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const auto uri = PathToLSPUri(top_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check = [&](std::string_view receiver, std::string_view name,
+                         int wire_kind) {
+    SCOPED_TRACE(absl::StrCat(receiver, name));
+    // Check both an existing reference and a partial edit in an unsaved buffer.
+    for (const bool partial : {false, true}) {
+      SCOPED_TRACE(partial);
+      const auto prefix =
+          name.substr(0, partial ? name.size() - 1 : name.size());
+      const auto expression = absl::StrCat(top_prefix, receiver, prefix);
+      const auto source = absl::StrCat(expression, top_suffix);
+      const json change = {
+          {"jsonrpc", "2.0"},
+          {"method", "textDocument/didChange"},
+          {"params",
+           {{"textDocument", {{"uri", uri}}},
+            {"contentChanges", json::array({{{"text", source}}})}}}};
+      ASSERT_OK(SendRequest(change.dump()));
+      GetResponse();
+      const auto cursor = verible::LineColumnMap(source).GetLineColAtOffset(
+          source, expression.size());
+      ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+          "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+      const json response = json::parse(GetResponse());
+      ASSERT_TRUE(response.contains("result")) << response;
+      const auto &result = response["result"];
+      ASSERT_EQ(result.size(), 1) << result;
+      EXPECT_EQ(result.front()["label"], name);
+      ASSERT_TRUE(result.front()["kind"].is_number_integer());
+      EXPECT_EQ(result.front()["kind"], wire_kind);
+      EXPECT_EQ(result.front()["sortText"], absl::StrCat("0", name));
+      EXPECT_EQ(result.front()["textEdit"]["newText"], name);
+      EXPECT_EQ(
+          result.front()["textEdit"]["range"],
+          (json{
+              {"start",
+               {{"line", cursor.line},
+                {"character", cursor.column - prefix.size()}}},
+              {"end", {{"line", cursor.line}, {"character", cursor.column}}}}));
+    }
+  };
+  check("dut.", "reset_n", 5);
+  check("dut.", "completed", 23);
+  check("dut.", "output_stage", 9);
+  check("dut.output_stage.", "status", 5);
+  check("dut.", "control", 8);
+  check("dut.bridge.", "bus", 5);
+  check("dut.", "virtual_control", 6);
+  check("dut.control.", "host", 8);
+  check("dut.control.host.", "send", 3);
+  check("dut.", "gate_enable", 9);
+  check("dut.", "vendor_core", 1);
+  check("dut.", "pending_value", 6);
+  check("dut.", "activity", 7);
+  check("dut.", "coverage", 6);
+  check("dut.boot_coverage.", "sample", 2);
+  check("diagnostics::settings.", "enabled", 5);
+  check("dut.", "startup", 9);
+  check("dut.startup.", "retries", 6);
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {

@@ -407,9 +407,13 @@ static CompletionItemKind DataCompletionKind(const MemberCandidate &member,
   const auto &declaration = *member.declaration;
   const auto &info = declaration.Value();
   const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  if (syntax && syntax->MatchesTag(NodeEnum::kPrimitiveGateInstance)) {
+    return CompletionItemKind::kModule;
+  }
   if (syntax && syntax->MatchesTag(NodeEnum::kGateInstance)) {
     const auto *type = LookupDeclaredType(declaration);
-    if (type && type->Value().metatype == SymbolMetaType::kInterface) {
+    if (type == nullptr) return CompletionItemKind::kText;
+    if (type->Value().metatype == SymbolMetaType::kInterface) {
       return CompletionItemKind::kInterface;
     }
     return CompletionItemKind::kModule;

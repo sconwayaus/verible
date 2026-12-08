@@ -402,6 +402,14 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kGateInstance:
         DeclareInstance(node);
         break;
+      case NodeEnum::kPrimitiveGateInstance:
+        if (const auto *name = verible::MaybeLeaf(node.front().get())) {
+          EmplaceElementInCurrentScope(
+              node, name->get().text(),
+              SymbolMetaType::kDataNetVariableInstance);
+        }
+        Descend(node);
+        break;
       case NodeEnum::kVariableDeclarationAssignment:
         DeclareVariable(node);
         break;
