@@ -414,8 +414,14 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   while (before.column > 0) {
     --before.column;
     token = text.FindTokenAt(before);
-    if (!IsWhitespace(static_cast<verilog_tokentype>(token.token_enum())))
-      break;
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind)) continue;
+    if (kind != TK_COMMENT_BLOCK) break;
+    const auto comment = text.GetRangeForToken(token);
+    if (range.start < comment.end || comment.start.line != cursor.line) {
+      return {};
+    }
+    before = comment.start;
   }
   if (token.token_enum() != '.') return {};
 
@@ -423,6 +429,15 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     return text.GetLineColumnMap().OffsetAtLine(position.line) + line.size() -
            verible::utf8_substr(line, position.column).size();
   };
+  // A named port or argument starts with a dot but has no receiver.
+  const auto receiver_prefix =
+      text.TokenRangeSpanningOffsets(0, offset(before));
+  for (const auto &previous : verible::const_reversed_view(receiver_prefix)) {
+    const auto kind = static_cast<verilog_tokentype>(previous.token_enum());
+    if (IsWhitespace(kind) || IsComment(kind)) continue;
+    if (kind == '(' || kind == ',') return {};
+    break;
+  }
   const auto contents = text.Contents();
   const auto start = offset(range.start);
   const auto length = offset(range.end) - start;

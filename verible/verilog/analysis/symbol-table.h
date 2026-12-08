@@ -167,6 +167,9 @@ struct ReferenceComponent {
   // A following dot selects a member of the call result.
   bool is_call = false;
 
+  // A simple cover cross operand prefers a coverpoint over a variable.
+  bool is_cover_cross_item = false;
+
   // Number of single-element subscripts applied to this component.
   size_t selected_dimensions = 0;
 
@@ -349,7 +352,7 @@ struct SymbolInfo {
 
   ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
 
-  // A modport alias of a single signal in the enclosing interface.
+  // A modport or clocking alias of a single signal in the enclosing scope.
   std::string_view aliased_signal;
 
   // What is the type associated with this symbol?

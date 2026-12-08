@@ -213,6 +213,15 @@ static std::optional<bool> ReadAutomaticLifetime(
   return std::nullopt;
 }
 
+static const SyntaxTreeLeaf *GetSingleIdentifier(const verible::Symbol *expr) {
+  const auto *leaf = expr ? verible::GetLeftmostLeaf(*expr) : nullptr;
+  if (leaf && leaf == verible::GetRightmostLeaf(*expr) &&
+      leaf->get().token_enum() == SymbolIdentifier) {
+    return leaf;
+  }
+  return nullptr;
+}
+
 class SymbolTable::Builder : public TreeContextVisitor {
  public:
   Builder(const VerilogSourceFile &source, SymbolTable *symbol_table,
@@ -528,6 +537,16 @@ class SymbolTable::Builder : public TreeContextVisitor {
     // capture expressions referenced from the current scope
     if (!Context().DirectParentIs(NodeEnum::kReferenceCallBase)) {
       const CaptureDependentReference capture(this);
+      if (Context().DirectParentIs(NodeEnum::kCrossItemList)) {
+        if (const auto *name = GetSingleIdentifier(&reference)) {
+          capture.Ref().PushReferenceComponent({
+              .identifier = name->get().text(),
+              .ref_type = ReferenceType::kUnqualified,
+              .is_cover_cross_item = true,
+          });
+          return;
+        }
+      }
       // subexpressions' references will be collected before this one
       Descend(reference);  // no scope change
     } else {
@@ -1769,6 +1788,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
                                                           &reference->Value());
   }
 
+  void DeclareSignalAlias(const SyntaxTreeLeaf &name,
+                          const verible::Symbol *expression) {
+    auto *alias = EmplaceElementInCurrentScope(
+        name, name.get().text(), SymbolMetaType::kDataNetVariableInstance);
+    if (const auto *signal = GetSingleIdentifier(expression)) {
+      alias->Value().aliased_signal = signal->get().text();
+    }
+  }
+
   void DeclareModportSignal(const SyntaxTreeNode &port) {
     if (port.size() == 1) {
       if (const auto *name = verible::MaybeLeaf(port[0].get())) {
@@ -1778,16 +1806,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
 
     if (const auto *name = verible::MaybeLeaf(port[1].get())) {
-      auto *alias = EmplaceElementInCurrentScope(
-          *name, name->get().text(), SymbolMetaType::kDataNetVariableInstance);
       const auto *group = verible::MaybeNode(port[2].get());
-      const auto *expression = group ? (*group)[1].get() : nullptr;
-      const auto *signal =
-          expression ? verible::GetLeftmostLeaf(*expression) : nullptr;
-      if (signal && signal == verible::GetRightmostLeaf(*expression) &&
-          signal->get().token_enum() == SymbolIdentifier) {
-        alias->Value().aliased_signal = signal->get().text();
-      }
+      DeclareSignalAlias(*name, group ? (*group)[1].get() : nullptr);
     }
     // The expression is written in the interface's scope. In particular,
     // `.signal(signal)` refers to the original signal on the right.
@@ -1816,8 +1836,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
       ForwardMember(*name, SymbolMetaType::kDataNetVariableInstance);
       return;
     }
-    EmplaceElementInCurrentScope(*name, name->get().text(),
-                                 SymbolMetaType::kDataNetVariableInstance);
+    DeclareSignalAlias(*name, verible::GetSubtreeAsSymbol(
+                                  *node[1], NodeEnum::kTrailingAssign, 1));
     Descend(node, current_scope_->Parent());
   }
 
@@ -2576,6 +2596,18 @@ static const SymbolTableNode *GetCoverageItems(const SymbolTableNode &group) {
   return items == group.end() ? nullptr : &items->second;
 }
 
+static const SymbolTableNode *LookupCrossCoverpoint(
+    const SymbolTableNode &scope, const ReferenceComponent &ref) {
+  if (!ref.is_cover_cross_item) return nullptr;
+  const auto *items = GetCoverageItems(scope);
+  if (items == nullptr) return nullptr;
+  const auto item = items->Find(ref.identifier);
+  if (item == items->end()) return nullptr;
+  const auto *origin = verible::MaybeNode(item->second.Value().syntax_origin);
+  return origin && origin->MatchesTag(NodeEnum::kCoverPoint) ? &item->second
+                                                             : nullptr;
+}
+
 // Search the scope, its forwarded members, and any base class scopes.
 static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
     const SymbolTableNode &context, std::string_view symbol) {
@@ -2795,6 +2827,10 @@ static void ResolveReferenceComponentNodeLocal(ReferenceComponentNode *node,
   if (component.ref_type == ReferenceType::kEnclosingScopeMember) return;
   CHECK_EQ(component.ref_type, ReferenceType::kUnqualified);
 
+  if (const auto *point = LookupCrossCoverpoint(context, component)) {
+    component.resolved_symbol = point;
+    return;
+  }
   // Only try to resolve using the same scope in which the reference appeared,
   // local, without upward search.
   const auto found = context.Find(key);
@@ -2807,6 +2843,10 @@ static void ResolveUnqualifiedName(ReferenceComponent *component,
                                    const SymbolTableNode &context,
                                    std::vector<absl::Status> *diagnostics) {
   VLOG(2) << __FUNCTION__ << ": " << component;
+  if (const auto *point = LookupCrossCoverpoint(context, *component)) {
+    component->resolved_symbol = point;
+    return;
+  }
   const std::string_view key(component->identifier);
   if (key == "this" || key == "super") {
     const auto *scope = EnclosingClass(context);
