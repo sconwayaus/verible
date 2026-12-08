@@ -2275,7 +2275,7 @@ endmodule
   const json init = json::parse(GetInitializeResponse());
   EXPECT_EQ(
       init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
-      json::array({"."}));
+      json::array({".", ":"}));
   EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
 
   ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
@@ -2706,6 +2706,88 @@ endmodule)")));
   check_completion(3, 16, 16, 2, members);
   insert(16, "req_a");
   check_completion(3, 16, 21, 1, {"req_addr"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageEnumCompletion) {
+  constexpr std::string_view packages = R"(package state_pkg;
+  typedef enum logic [1:0] {IDLE, BUSY, WAITING} state_t;
+  localparam int OTHER = 0;
+endpackage
+package other_pkg;
+  typedef enum logic {IDLE, READY} other_t;
+endpackage
+package public_pkg;
+  import state_pkg::*;
+  export state_pkg::BUSY;
+  export state_pkg::*;
+  localparam int USE = WAITING;
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "packages.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, packages,
+                                                            "packages.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer_file(root_dir, initial,
+                                                             "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer_file.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+
+  const auto check = [&](std::string_view body,
+                         const std::vector<std::string_view> &labels,
+                         int prefix = 0, int suffix = 0) {
+    SCOPED_TRACE(body);
+    std::string source = absl::StrCat("module consumer;\n", body);
+    const size_t offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    const auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    json expected = json::array();
+    const auto position = [&](int column) {
+      return json{{"line", cursor.line}, {"character", column}};
+    };
+    for (const auto label : labels) {
+      expected.push_back(
+          {{"label", label},
+           {"kind", static_cast<int>(CompletionItemKind::kEnumMember)},
+           {"sortText", absl::StrCat("0", label)},
+           {"textEdit",
+            {{"range",
+              {{"start", position(cursor.column - prefix)},
+               {"end", position(cursor.column + suffix)}}},
+             {"newText", label}}}});
+    }
+    EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+  };
+
+  check("wire x = state_pkg::@;\nendmodule", {"BUSY", "IDLE", "WAITING"});
+  check("wire x = state_pkg::@", {"BUSY", "IDLE", "WAITING"});
+  check("wire x = state_pkg::B@AD;\nendmodule", {"BUSY"}, 1, 2);
+  check("wire x = state_pkg::\nB@;\nendmodule", {"BUSY"}, 1);
+  check("wire x = 0; // state_pkg::@ comment\nendmodule", {});
+  check("wire x = public_pkg::@;\nendmodule", {"BUSY", "WAITING"});
+  check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
+  check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE"});
+  check("import public_pkg::*;\nwire x = @;\nendmodule", {"BUSY", "WAITING"});
+  check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"BUSY", "READY", "WAITING"});
+  check("import state_pkg::IDLE;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"IDLE", "READY"});
+  check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {}, 1);
+  check("wire x = I@;\nendmodule", {}, 1);
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {

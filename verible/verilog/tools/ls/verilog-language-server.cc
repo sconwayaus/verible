@@ -91,7 +91,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"completionProvider", {{"triggerCharacters", {"."}}}},
+      {"completionProvider", {{"triggerCharacters", {".", ":"}}}},
       {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
       {"inlayHintProvider", true},
       {"definitionProvider", true},  // Provide going to definition
