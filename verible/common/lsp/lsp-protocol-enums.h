@@ -99,6 +99,10 @@ enum class CompletionItemKind {
   kOperator = 24,
   kTypeParameter = 25,
 };
+enum class InsertTextFormat {
+  kPlainText = 1,
+  kSnippet = 2,
+};
 }  // namespace lsp
 }  // namespace verible
 #endif  // COMMON_LSP_LSP_PROTOCOL_ENUMS_H

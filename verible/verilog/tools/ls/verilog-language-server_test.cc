@@ -158,15 +158,22 @@ class VerilogLanguageServerSymbolTableTest : public VerilogLanguageServerTest {
         {"id", 1},
         {"method", "initialize"},
         {"params", {{"rootUri", PathToLSPUri(root_dir)}}}};
+    if (SupportsCompletionSnippets()) {
+      initialize_request["params"]["capabilities"]["textDocument"]["completion"]
+                        ["completionItem"]["snippetSupport"] = true;
+    }
     return SendRequest(initialize_request.dump());
   }
 
  protected:
+  virtual bool SupportsCompletionSnippets() const { return false; }
+
   void SetUp() final {
     absl::SetFlag(&FLAGS_rules_config_search, true);
-    root_dir = verible::file::JoinPath(
-        ::testing::TempDir(),
-        ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    std::string test_name =
+        ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    std::replace(test_name.begin(), test_name.end(), '/', '_');
+    root_dir = verible::file::JoinPath(::testing::TempDir(), test_name);
     absl::Status status = verible::file::CreateDir(root_dir);
     ASSERT_OK(status) << status;
     VerilogLanguageServerTest::SetUp();
@@ -2128,7 +2135,19 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
       << "Invalid result size for id:  ";
 }
 
-TEST_F(VerilogLanguageServerSymbolTableTest, MemberCompletionAndDefinition) {
+class VerilogLanguageServerMemberCompletionTest
+    : public VerilogLanguageServerSymbolTableTest,
+      public testing::WithParamInterface<bool> {
+ protected:
+  bool SupportsCompletionSnippets() const override { return GetParam(); }
+};
+
+INSTANTIATE_TEST_SUITE_P(ClientCapabilities,
+                         VerilogLanguageServerMemberCompletionTest,
+                         testing::Bool());
+
+TEST_P(VerilogLanguageServerMemberCompletionTest,
+       MemberCompletionAndDefinition) {
   constexpr std::string_view package_source = R"(package packet_pkg;
   typedef struct packed { logic ready; int length; } header_t;
   typedef header_t header_alias_t;
@@ -2173,6 +2192,9 @@ endinterface
     header_t block_header[2];
     wire active;
     bus_if lane_bus(clk);
+  end
+  for (genvar i = 0; i < 2; ++i) begin : bank$lanes
+    wire active;
   end
   clocking cb @(posedge clk);
     input ready;
@@ -2398,7 +2420,27 @@ endmodule
     const auto edit_start = position(source, start + start_in_expression);
     const auto edit_end = position(source, start + end_in_expression);
     for (size_t i = 0; i < labels.size(); ++i) {
-      const json expected_label(labels[i]);
+      const bool indexed_scope =
+          labels[i] == "lane" || labels[i] == "bank$lanes";
+      const bool append_index =
+          indexed_scope &&
+          !expression.substr(end_in_expression).starts_with('[');
+      const bool snippet = append_index && SupportsCompletionSnippets();
+      const std::string expected_label =
+          absl::StrCat(labels[i], indexed_scope ? "[]" : "");
+      const std::string expected_edit = absl::StrCat(
+          snippet && labels[i] == "bank$lanes" ? "bank\\$lanes" : labels[i],
+          snippet ? "[$1]$0" : (append_index ? "[]" : ""));
+      if (indexed_scope) {
+        EXPECT_EQ(result[i]["filterText"], labels[i]);
+      } else {
+        EXPECT_FALSE(result[i].contains("filterText"));
+      }
+      if (snippet) {
+        EXPECT_EQ(result[i]["insertTextFormat"], 2);
+      } else {
+        EXPECT_FALSE(result[i].contains("insertTextFormat"));
+      }
       static const std::map<std::string_view, CompletionItemKind> kinds = {
           {"ADDR_BITS", CompletionItemKind::kConstant},
           {"BACKUP_FILE", CompletionItemKind::kConstant},
@@ -2410,6 +2452,7 @@ endmodule
           {"cb", CompletionItemKind::kModule},
           {"clk", CompletionItemKind::kField},
           {"lane", CompletionItemKind::kModule},
+          {"bank$lanes", CompletionItemKind::kModule},
           {"link", CompletionItemKind::kInterface},
           {"client", CompletionItemKind::kInterface},
           {"message", CompletionItemKind::kField},
@@ -2431,7 +2474,7 @@ endmodule
             << labels[i];
       }
       EXPECT_EQ(result[i]["label"], expected_label);
-      EXPECT_EQ(result[i]["textEdit"]["newText"], expected_label);
+      EXPECT_EQ(result[i]["textEdit"]["newText"], expected_edit);
       EXPECT_EQ(
           result[i]["textEdit"]["range"],
           (json{{"start",
@@ -2479,6 +2522,7 @@ endmodule
                                                        "RAM_INIT_FILE",
                                                        "ROM_INIT_FILE",
                                                        "Word",
+                                                       "bank$lanes",
                                                        "cb",
                                                        "clk",
                                                        "lane",
@@ -2515,6 +2559,8 @@ endmodule
                     "monitor_restrict", "monitor_seq"});
   check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
   check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
+  check_completion("u_child.ba;", 10, 8, 10, 1, {"bank$lanes"});
+  check_completion("u_child.la[7].active;", 10, 8, 10, 1, {"lane"});
   check_completion("u_child.lane[7].", 16, 16, 16, 2,
                    {"active", "block_header", "lane_bus"}, "assign ");
   check_completion("u_child.lane[7].ac", 18, 16, 18, 1, {"active"});

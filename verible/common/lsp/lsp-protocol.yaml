@@ -33,7 +33,7 @@ InitializeParams:
   rootPath?: string
   rootUri?: string
   # initializationOptions
-  # capabilities
+  capabilities?: object
   # trace
   # workspaceFolders
 
@@ -121,6 +121,8 @@ TextEdit:
 CompletionItem:
   label: string
   kind: integer  # CompletionItemKind enum
+  filterText?: string
+  insertTextFormat?: integer  # InsertTextFormat enum
   sortText: string
   textEdit: TextEdit
 

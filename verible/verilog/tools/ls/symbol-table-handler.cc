@@ -470,7 +470,7 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
 
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     const verible::lsp::TextDocumentPositionParams &params,
-    const BufferTrackerContainer &parsed_buffers) {
+    const BufferTrackerContainer &parsed_buffers, bool snippet_support) {
   const auto *tracker =
       parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
   if (!curr_project_ || !tracker || !tracker->current()) return {};
@@ -523,21 +523,64 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   }
   const auto contents = text.Contents();
   const auto start = offset(range.start);
-  const auto length = offset(range.end) - start;
+  const auto original_member_end = offset(range.end);
+  const auto length = original_member_end - start;
   const auto prefix = contents.substr(start, offset(cursor) - start);
+  const auto line_start = offset({cursor.line, 0});
+  const auto following_tokens =
+      text.TokenRangeSpanningOffsets(original_member_end, contents.size());
+  auto next_kind = yyToken_EOF;
+  bool next_on_later_line = false;
+  for (const auto &next : following_tokens) {
+    auto kind = static_cast<verilog_tokentype>(next.token_enum());
+    if (IsWhitespace(kind) || IsComment(kind)) continue;
+    // After a dot, the lexer treats keywords as identifiers. Re-lex this
+    // token on its own to detect a block terminator after a missing semicolon.
+    if (kind == SymbolIdentifier) {
+      VerilogLexer lexer(next.text());
+      kind = static_cast<verilog_tokentype>(lexer.DoNextToken().token_enum());
+    }
+    next_kind = kind;
+    next_on_later_line =
+        static_cast<size_t>(next.left(contents)) >= line_start + line.size();
+    break;
+  }
   const auto make_items = [&](const MemberReference &member) {
     std::vector<verible::lsp::CompletionItem> items;
     for (const auto &candidate :
          GetMemberCandidates(*member.component.Parent(), member.context)) {
       const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;
-      items.push_back({
+      verible::lsp::CompletionItem item{
           .label = std::string(name),
           .kind = static_cast<int>(GetCompletionKind(candidate)),
           .sortText = "0" + std::string(name),
           .textEdit = {.range = RangeFromLineColumn(range),
                        .newText = std::string(name)},
-      });
+      };
+      if (candidate.declaration && candidate.declaration->Value().metatype ==
+                                       SymbolMetaType::kGenerateLoop) {
+        item.label += "[]";
+        item.filterText = name;
+        item.has_filterText = true;
+        if (next_kind != '[') {
+          if (name.starts_with('\\')) item.textEdit.newText += ' ';
+          if (snippet_support) {
+            std::string snippet;
+            for (const char ch : item.textEdit.newText) {
+              if (ch == '\\' || ch == '$' || ch == '}') snippet += '\\';
+              snippet += ch;
+            }
+            item.textEdit.newText = snippet + "[$1]$0";
+            item.insertTextFormat =
+                static_cast<int>(verible::lsp::InsertTextFormat::kSnippet);
+            item.has_insertTextFormat = true;
+          } else {
+            item.textEdit.newText += "[]";
+          }
+        }
+      }
+      items.push_back(std::move(item));
     }
     return items;
   };
@@ -558,26 +601,6 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   std::string source(contents);
   source.replace(start, length, kPlaceholder);
   const auto member_end = start + kPlaceholder.size();
-  const auto original_member_end = start + length;
-  const auto line_start = offset({cursor.line, 0});
-  const auto following_tokens =
-      text.TokenRangeSpanningOffsets(original_member_end, contents.size());
-  auto next_kind = yyToken_EOF;
-  bool next_on_later_line = false;
-  for (const auto &next : following_tokens) {
-    auto kind = static_cast<verilog_tokentype>(next.token_enum());
-    if (IsWhitespace(kind) || IsComment(kind)) continue;
-    // After a dot, the lexer treats keywords as identifiers. Re-lex this
-    // token on its own to detect a block terminator after a missing semicolon.
-    if (kind == SymbolIdentifier) {
-      VerilogLexer lexer(next.text());
-      kind = static_cast<verilog_tokentype>(lexer.DoNextToken().token_enum());
-    }
-    next_kind = kind;
-    next_on_later_line =
-        static_cast<size_t>(next.left(contents)) >= line_start + line.size();
-    break;
-  }
   const auto path = LSPUriToPath(params.textDocument.uri);
   const auto relative = curr_project_->GetRelativePathToSource(path);
   const auto resolve_member = [&](size_t member_start)
