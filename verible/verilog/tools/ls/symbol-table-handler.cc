@@ -400,21 +400,11 @@ CallArgument FindCallArgument(const verible::SyntaxTreeNode &parentheses,
   return argument;
 }
 
-}  // namespace
-
-std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
-    const verible::lsp::TextDocumentPositionParams &params,
-    const BufferTrackerContainer &parsed_buffers) {
-  const auto *tracker =
-      parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
-  if (!curr_project_ || !tracker || !tracker->current()) return std::nullopt;
-  const auto buffer = tracker->current();
-  const auto &text = buffer->parser().Data();
+std::optional<SubroutineCall> FindSubroutineCall(
+    const verible::TextStructureView &text, verible::LineColumn cursor) {
   const auto *root = verible::MaybeNode(text.SyntaxTree().get());
   if (!root) return std::nullopt;
 
-  const verible::LineColumn cursor{params.position.line,
-                                   params.position.character};
   std::optional<SubroutineCall> innermost;
   verible::LineColumn innermost_start{};
   ForEachSubroutineCall(*root, [&](SubroutineCall call) {
@@ -426,10 +416,13 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
       innermost_start = range.start;
     }
   });
-  if (!innermost) return std::nullopt;
+  return innermost;
+}
 
-  const auto signature = GetSubroutineSignature(
-      FindDefinitionNode(innermost->callee.get().text()));
+std::optional<verible::lsp::SignatureHelp> MakeSignatureHelp(
+    const SymbolTableNode *definition, const SubroutineCall &call,
+    const verible::TextStructureView &text, verible::LineColumn cursor) {
+  const auto signature = GetSubroutineSignature(definition);
   if (!signature) return std::nullopt;
 
   verible::lsp::SignatureInformation information{
@@ -440,13 +433,15 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
   verible::lsp::SignatureHelp help{.signatures = {std::move(information)}};
   if (!signature->parameters.empty()) {
     const auto active = MatchFormalParameter(
-        *signature, FindCallArgument(innermost->parentheses, text, cursor));
+        *signature, FindCallArgument(call.parentheses, text, cursor));
     if (!active) return std::nullopt;
     help.activeParameter = static_cast<int>(*active);
     help.has_activeParameter = true;
   }
   return help;
 }
+
+}  // namespace
 
 static const ReferenceComponentNode *FindMemberReference(
     const ReferenceComponentNode &ref, std::string_view token) {
@@ -557,6 +552,120 @@ static void CloseCompletionScopes(const verible::TokenRange &prefix,
     source->append("\n");
     source->append(closer);
   }
+}
+
+// Repair punctuation in a private copy of the statement around the cursor.
+// The callee and argument text before the cursor retain their original offsets.
+static std::optional<std::string> RepairSubroutineCall(
+    const verible::TextStructureView &text, verible::LineColumn cursor) {
+  if (cursor.line < 0 || cursor.column < 0 ||
+      static_cast<size_t>(cursor.line) >= text.Lines().size()) {
+    return std::nullopt;
+  }
+  const auto line = text.Lines()[cursor.line];
+  if (cursor.column > verible::utf8_len(line)) return std::nullopt;
+  const auto contents = text.Contents();
+  const size_t line_end =
+      text.GetLineColumnMap().OffsetAtLine(cursor.line) + line.size();
+  const size_t offset =
+      line_end - verible::utf8_substr(line, cursor.column).size();
+  size_t insertion = offset;
+  std::string closers;
+  const auto balance = [&closers](int kind) {
+    switch (kind) {
+      case '(':
+        closers.push_back(')');
+        break;
+      case '[':
+        closers.push_back(']');
+        break;
+      case '{':
+        closers.push_back('}');
+        break;
+      case ')':
+      case ']':
+      case '}':
+        if (!closers.empty() && closers.back() == kind) closers.pop_back();
+        break;
+      case ';':
+      case TK_begin:
+      case TK_end:
+        closers.clear();
+        break;
+    }
+  };
+  const auto prefix = text.TokenRangeSpanningOffsets(0, offset);
+  for (const auto &token : prefix) {
+    if (const size_t end = token.right(contents); end > offset) {
+      if (end > line_end ||
+          IsComment(static_cast<verilog_tokentype>(token.token_enum()))) {
+        return std::nullopt;
+      }
+      insertion = end;
+    }
+    balance(token.token_enum());
+  }
+  if (closers.find(')') == std::string::npos) return std::nullopt;
+
+  auto boundary = yyToken_EOF;
+  for (const auto &token :
+       text.TokenRangeSpanningOffsets(insertion, contents.size())) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind) || IsComment(kind)) continue;
+    if (kind == ';' || IsEndKeyword(kind) || kind == yyToken_EOF ||
+        static_cast<size_t>(token.left(contents)) >= line_end) {
+      boundary = kind;
+      break;
+    }
+    balance(kind);
+    insertion = token.right(contents);
+  }
+
+  std::string suffix(closers.rbegin(), closers.rend());
+  if (boundary != ';') suffix.push_back(';');
+  if (suffix.empty()) return std::nullopt;
+  std::string source(contents);
+  source.insert(insertion, suffix);
+  if (boundary == yyToken_EOF) CloseCompletionScopes(prefix, &source);
+  return source;
+}
+
+std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
+    const verible::lsp::TextDocumentPositionParams &params,
+    const BufferTrackerContainer &parsed_buffers) {
+  const auto *tracker =
+      parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
+  if (!curr_project_ || !tracker || !tracker->current()) return std::nullopt;
+  const auto buffer = tracker->current();
+  const auto &text = buffer->parser().Data();
+  const verible::LineColumn cursor{params.position.line,
+                                   params.position.character};
+  if (const auto call = FindSubroutineCall(text, cursor)) {
+    return MakeSignatureHelp(FindDefinitionNode(call->callee.get().text()),
+                             *call, text, cursor);
+  }
+  if (buffer->parsed_successfully()) return std::nullopt;
+  const auto source = RepairSubroutineCall(text, cursor);
+  if (!source) return std::nullopt;
+
+  const auto path = LSPUriToPath(params.textDocument.uri);
+  const auto recovered =
+      VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(*source, path);
+  const auto &recovered_text = recovered->Data();
+  const auto call = FindSubroutineCall(recovered_text, cursor);
+  if (!call) return std::nullopt;
+
+  LoadProjectFileList(curr_project_->TranslationUnitRoot());
+  const auto relative = curr_project_->GetRelativePathToSource(path);
+  ParsedVerilogSourceFile replacement(relative, path, *recovered);
+  SymbolTable temporary_table(curr_project_.get());
+  std::vector<absl::Status> diagnostics;
+  temporary_table.Build(&diagnostics, &replacement);
+  temporary_table.Resolve(&diagnostics);
+  return MakeSignatureHelp(
+      ScanSymbolTreeForDefinition(&temporary_table.Root(),
+                                  call->callee.get().text()),
+      *call, recovered_text, cursor);
 }
 
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(

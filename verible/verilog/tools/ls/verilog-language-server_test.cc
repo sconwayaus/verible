@@ -3164,6 +3164,108 @@ endmodule
   EXPECT_TRUE(request_signature("bus.flush();").is_null());
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpWhileEditingBusCall) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view preamble = R"(module bus_test;
+  logic [7:0] values [2];
+  int payload;
+  task automatic send(input int address = 0, input int word = 0);
+  endtask
+  initial begin
+    )";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"byte_count", "width"}}))));
+  GetResponse();
+
+  std::string source = absl::StrCat(preamble, "send(\n  end\nendmodule\n");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_help = [&](verible::LineColumn position) {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto get_position = [&](size_t offset) {
+    return verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+  };
+  const auto change = [&](const json &content_change) {
+    const json request = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({content_change})}}}};
+    ASSERT_OK(SendRequest(request.dump()));
+    GetResponse();
+  };
+  const auto check = [&](size_t offset, int active,
+                         std::string_view parameter) {
+    const auto help = request_help(get_position(offset));
+    ASSERT_FALSE(help.is_null()) << source;
+    EXPECT_EQ(help.at("activeParameter"), active);
+    EXPECT_EQ(
+        help.at("signatures").at(0).at("parameters").at(active).at("label"),
+        json(parameter));
+  };
+  constexpr size_t open_call =
+      preamble.size() + std::string_view("send(").size();
+  check(open_call, 0, "input int address = 0");
+  const auto caret = get_position(open_call);
+  const json position = {{"line", caret.line}, {"character", caret.column}};
+  change(
+      {{"range", {{"start", position}, {"end", position}}}, {"text", "8, "}});
+  source.insert(open_call, "8, ");
+  check(open_call + 3, 1, "input int word = 0");
+
+  const auto replace_statement = [&](std::string_view statement,
+                                     std::string_view suffix =
+                                         "\n  end\nendmodule\n") {
+    ASSERT_NE(statement.find('|'), std::string_view::npos);
+    source = absl::StrCat(preamble, statement, suffix);
+    source.erase(preamble.size() + statement.find('|'), 1);
+    change({{"text", source}});
+  };
+  const auto check_statement = [&](std::string_view statement, int active,
+                                   std::string_view parameter) {
+    replace_statement(statement);
+    check(preamble.size() + statement.find('|'), active, parameter);
+  };
+  check_statement("send(8, bus_pkg::encode(16, |);", 1, "input int width");
+  check_statement("send(.word(|", 1, "input int word = 0");
+  check_statement("send(8, pay|load", 1, "input int word = 0");
+  check_statement("send(8, {values[0], values[1|", 1, "input int word = 0");
+  check_statement("send(8, payload|)", 1, "input int word = 0");
+  replace_statement("send(8, |", "");
+  check(source.size(), 1, "input int word = 0");
+
+  for (const std::string_view statement :
+       {"send(8, /* pending | payload */", "if (payload|);\n    send(",
+        "if (payload|", "missing_task(|"}) {
+    replace_statement(statement);
+    EXPECT_TRUE(
+        request_help(get_position(preamble.size() + statement.find('|')))
+            .is_null())
+        << source;
+  }
+  EXPECT_TRUE(request_help({-1, 0}).is_null());
+  EXPECT_TRUE(request_help({0, 1000}).is_null());
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;
