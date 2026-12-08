@@ -71,6 +71,7 @@ enum class SymbolMetaType {
   kClocking,
   kProperty,
   kSequence,
+  kAssertion,
   kCovergroup,
   kGenvar,
   kGenerateLoop,

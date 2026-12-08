@@ -9,14 +9,11 @@
 - Added symbol-table and language server regression coverage for member completion, definition and reference navigation, and package lookup. Updated JSON comparisons for MSVC compatibility and made reference expectation arrays explicit.
 - Added cross-file completion through module and interface instances, labeled generate blocks, and clocking blocks. Indexed generate paths use the block's declared members for any index. Completion preserves modport visibility and works in unfinished continuous assignments. Go-to-definition and find-references use the same source declarations.
 - Added hierarchical completion and navigation through named `begin` and `fork` blocks and through task and function scopes. These paths expose static variables, including variables with inherited static lifetime and explicitly static variables inside automatic scopes.
+- Added completion and navigation for named concurrent assertions, with regression coverage for named events, sequences, and properties in instance paths.
 
 ## Changes pending
 
 The remaining stages extend source-based completion using project declarations. Completion does not require elaboration. Callable completions insert the name. Where a member has a source declaration, its path should also support go-to-definition and find-references.
-
-### Stage 3 — Named events and assertion symbols
-
-- Complete named events and concurrent assertion labels, and cover sequence and property completions in regression tests.
 
 ### Stage 4 — Object and built-in members
 

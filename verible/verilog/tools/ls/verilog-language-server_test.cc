@@ -2143,6 +2143,16 @@ endinterface
   clocking cb @(posedge clk);
     input ready;
   endclocking
+  event monitor_ready;
+  sequence monitor_seq;
+    ready;
+  endsequence
+  property monitor_prop;
+    @(posedge clk) monitor_seq;
+  endproperty
+  monitor_assert: assert property (monitor_prop);
+  assert property (monitor_prop);
+  monitor_immediate: assert #0 (ready);
   task start;
   endtask
   function int status();
@@ -2171,6 +2181,10 @@ endmodule
   assign out = buses[i].headers[j].ready + bus.valid + bus.header.ready
                + bus.message.length + packet.header.length + included.from_header
                + u_child.lane[7].active;
+  initial begin
+    -> u_child.monitor_ready;
+    $assertoff(0, u_child.monitor_assert);
+  end
 endmodule
 )";
   const verible::file::testing::ScopedTestFile filelist(
@@ -2239,19 +2253,34 @@ endmodule
                    header_file);
   check_definition("u_child.lane[7].", "active", child_source, "wire ",
                    child_file);
+  check_definition("u_child.", "monitor_ready", child_source, "event ",
+                   child_file);
+  check_definition("u_child.", "monitor_assert", child_source, "", child_file);
 
   const std::string child_uri = PathToLSPUri(child_file.filename());
   ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child_source)));
   GetResponse();
-  const auto active_declaration = child_source.find("wire active") + 5;
-  const auto active_use = top_source.find(".active") + 1;
-  const auto active = position(child_source, active_declaration);
-  ASSERT_OK(
-      SendRequest(ReferencesRequest(child_uri, 4, active.line, active.column)));
-  CheckReferenceResults(json::parse(GetResponse())["result"],
-                        json::array({ReferenceEntry(
-                            position(top_source, active_use),
-                            position(top_source, active_use + 6), top_uri)}));
+  const auto check_references = [&](std::string_view name,
+                                    std::string_view declaration_prefix) {
+    SCOPED_TRACE(name);
+    const auto declaration =
+        child_source.find(absl::StrCat(declaration_prefix, name));
+    const auto use = top_source.find(absl::StrCat(".", name));
+    ASSERT_NE(declaration, std::string_view::npos);
+    ASSERT_NE(use, std::string_view::npos);
+    const auto cursor =
+        position(child_source, declaration + declaration_prefix.size());
+    ASSERT_OK(SendRequest(
+        ReferencesRequest(child_uri, 4, cursor.line, cursor.column)));
+    CheckReferenceResults(
+        json::parse(GetResponse())["result"],
+        json::array({ReferenceEntry(position(top_source, use + 1),
+                                    position(top_source, use + 1 + name.size()),
+                                    top_uri)}));
+  };
+  check_references("active", "wire ");
+  check_references("monitor_ready", "event ");
+  check_references("monitor_assert", "");
 
   const auto change = [&](const std::string &uri, std::string_view source) {
     const json notification = {
@@ -2325,7 +2354,11 @@ endmodule
   check_completion("included.;", 9, 9, 9, 2, {"from_header"});
   check_completion(
       "u_child.", 8, 8, 8, 2,
-      {"cb", "clk", "lane", "link", "ready", "selected", "start", "status"});
+      {"cb", "clk", "lane", "link", "monitor_assert", "monitor_prop",
+       "monitor_ready", "monitor_seq", "ready", "selected", "start", "status"});
+  check_completion(
+      "u_child.monitor_", 16, 8, 16, 1,
+      {"monitor_assert", "monitor_prop", "monitor_ready", "monitor_seq"});
   check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
   check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
   check_completion("u_child.lane[7].", 16, 16, 16, 2, {"active"}, "assign ");

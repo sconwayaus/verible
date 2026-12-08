@@ -108,6 +108,7 @@ static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
       {"clocking", SymbolMetaType::kClocking},
       {"property", SymbolMetaType::kProperty},
       {"sequence", SymbolMetaType::kSequence},
+      {"assertion", SymbolMetaType::kAssertion},
       {"covergroup", SymbolMetaType::kCovergroup},
       {"genvar", SymbolMetaType::kGenvar},
       {"generate loop", SymbolMetaType::kGenerateLoop},
@@ -285,6 +286,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kSequenceDeclaration:
         DeclareNamedScope(node, verible::MaybeLeaf(node[1].get()),
                           SymbolMetaType::kSequence);
+        break;
+      case NodeEnum::kAssertionItem:
+      case NodeEnum::kLabeledStatement:
+        DeclareConcurrentAssertion(node);
         break;
       case NodeEnum::kCovergroupDeclaration: {
         const auto &header = verible::SymbolCastToNode(*node[0]);
@@ -1738,6 +1743,27 @@ class SymbolTable::Builder : public TreeContextVisitor {
     Descend(node, current_scope_->Parent());
   }
 
+  void DeclareConcurrentAssertion(const SyntaxTreeNode &node) {
+    // A module assertion item and a labeled procedural assertion wrap the
+    // concurrent statement differently. Both have their label in child 0.
+    const auto *statement = verible::MaybeNode(node.back().get());
+    if (node.front() != nullptr && statement != nullptr) {
+      switch (static_cast<NodeEnum>(statement->Tag().tag)) {
+        case NodeEnum::kAssertPropertyStatement:
+        case NodeEnum::kAssumePropertyStatement:
+        case NodeEnum::kCoverPropertyStatement:
+        case NodeEnum::kCoverSequenceStatement:
+        case NodeEnum::kRestrictPropertyStatement:
+          DeclareNamedScope(node, verible::GetLeftmostLeaf(*node.front()),
+                            SymbolMetaType::kAssertion);
+          return;
+        default:
+          break;
+      }
+    }
+    Descend(node);
+  }
+
   void DeclareTask(const SyntaxTreeNode &task_node) {
     const ValueSaver<SymbolTableNode *> reserve_for_task_decl(
         &current_scope_);  // no scope change yet
@@ -2933,6 +2959,7 @@ std::vector<std::string_view> GetMemberNames(
       case SymbolMetaType::kProceduralBlock:
       case SymbolMetaType::kProperty:
       case SymbolMetaType::kSequence:
+      case SymbolMetaType::kAssertion:
       case SymbolMetaType::kCovergroup:
         if (!name.starts_with('%') &&
             !member.Value().has_conflicting_declaration &&
