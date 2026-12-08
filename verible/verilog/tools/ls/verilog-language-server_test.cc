@@ -3280,6 +3280,322 @@ endmodule
   check("dut.startup.", "retries", 6);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpForBusTransactions) {
+  constexpr std::string_view package_source = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count = 4);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view interface_source = R"(interface bus_if;
+  task automatic send(input int address = 0, input int payload = 0);
+  endtask
+  task automatic flush();
+  endtask
+endinterface
+)";
+  constexpr std::string_view source = R"(class bus_driver;
+  function int mask(input int start_bit, input int bit_count);
+    return ((1 << bit_count) - 1) << start_bit;
+  endfunction
+endclass
+module bus_test;
+  import bus_pkg::*;
+  bus_if bus();
+  bus_driver driver;
+  int byte_mask;
+  function bus_driver active_driver();
+    return driver;
+  endfunction
+  function int lane(input int channel, input int lane_count);
+    return channel % lane_count;
+  endfunction
+  initial begin
+    bus.send(encode(lane(3, 2), 6), 99);
+    bus.send(.payload(8), .address(64));
+    bus.send(, 32);
+    bus.send({8'h00, 8'h10}, /* high, low */ 41);
+    bus.send(bus_pkg::encode(16, 8), 55);
+    bus.send(64, 1, 2);
+    bus.send(.unknown(10));
+    bus.flush();
+    byte_mask = active_driver().mask(2, 4);
+    unresolved(4);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\nbus_if.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "bus_pkg.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "bus_if.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["signatureHelpProvider"]
+                ["triggerCharacters"],
+            json::array({"(", ","}));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_signature = [&](std::string_view prefix) {
+    const auto offset = source.find(prefix);
+    if (offset == std::string_view::npos) {
+      ADD_FAILURE() << prefix;
+      return json();
+    }
+    const auto position = verible::LineColumnMap(source).GetLineColAtOffset(
+        source, offset + prefix.size());
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto check_signature = [&](std::string_view prefix,
+                                   std::string_view label, int parameter) {
+    const auto help = request_signature(prefix);
+    ASSERT_FALSE(help.is_null()) << prefix;
+    EXPECT_EQ(help.at("signatures").at(0).at("label"), json(label));
+    EXPECT_EQ(help.at("activeParameter"), parameter);
+  };
+  constexpr std::string_view send =
+      "task automatic send(input int address = 0, input int payload = 0)";
+  constexpr std::string_view encode =
+      "function automatic int encode(input int address, input int byte_count = "
+      "4)";
+  check_signature("bus.send(", send, 0);
+  check_signature("lane(3, ",
+                  "function int lane(input int channel, input int lane_count)",
+                  1);
+  check_signature("encode(lane(3, 2), ", encode, 1);
+  check_signature("encode(lane(3, 2), 6), ", send, 1);
+  check_signature("send(.payload(", send, 1);
+  check_signature(".payload(8), .address(", send, 0);
+  check_signature("send(, ", send, 1);
+  check_signature("{8'h00, ", send, 0);
+  check_signature("/* high,", send, 1);
+  check_signature("bus_pkg::encode(16, ", encode, 1);
+  check_signature("active_driver().mask(2, ",
+                  "function int mask(input int start_bit, input int bit_count)",
+                  1);
+
+  const auto help = request_signature("send(.payload(");
+  ASSERT_FALSE(help.is_null());
+  const auto &parameters = help.at("signatures").at(0).at("parameters");
+  ASSERT_EQ(parameters.size(), 2);
+  EXPECT_EQ(parameters.at(0).at("label"), "input int address = 0");
+  EXPECT_EQ(parameters.at(1).at("label"), "input int payload = 0");
+  const auto flush = request_signature("bus.flush(");
+  ASSERT_FALSE(flush.is_null());
+  EXPECT_EQ(flush.at("signatures").at(0).at("label"), "task automatic flush()");
+  EXPECT_FALSE(flush.contains("activeParameter"));
+  EXPECT_TRUE(request_signature("send(64, 1, ").is_null());
+  EXPECT_TRUE(request_signature("send(.unknown(").is_null());
+  EXPECT_TRUE(request_signature("unresolved(").is_null());
+  EXPECT_TRUE(request_signature("bus_if bus(").is_null());
+  EXPECT_TRUE(request_signature("bus.flush();").is_null());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpWhileEditingBusCall) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view preamble = R"(module bus_test;
+  logic [7:0] values [2];
+  int payload;
+  task automatic send(input int address = 0, input int word = 0);
+  endtask
+  initial begin
+    )";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"byte_count", "width"}}))));
+  GetResponse();
+
+  std::string source = absl::StrCat(preamble, "send(\n  end\nendmodule\n");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_help = [&](verible::LineColumn position) {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto get_position = [&](size_t offset) {
+    return verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+  };
+  const auto change = [&](const json &content_change) {
+    const json request = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({content_change})}}}};
+    ASSERT_OK(SendRequest(request.dump()));
+    GetResponse();
+  };
+  const auto check = [&](size_t offset, int active,
+                         std::string_view parameter) {
+    const auto help = request_help(get_position(offset));
+    ASSERT_FALSE(help.is_null()) << source;
+    EXPECT_EQ(help.at("activeParameter"), active);
+    EXPECT_EQ(
+        help.at("signatures").at(0).at("parameters").at(active).at("label"),
+        json(parameter));
+  };
+  constexpr size_t open_call =
+      preamble.size() + std::string_view("send(").size();
+  check(open_call, 0, "input int address = 0");
+  const auto caret = get_position(open_call);
+  const json position = {{"line", caret.line}, {"character", caret.column}};
+  change(
+      {{"range", {{"start", position}, {"end", position}}}, {"text", "8, "}});
+  source.insert(open_call, "8, ");
+  check(open_call + 3, 1, "input int word = 0");
+
+  const auto replace_statement = [&](std::string_view statement,
+                                     std::string_view suffix =
+                                         "\n  end\nendmodule\n") {
+    ASSERT_NE(statement.find('|'), std::string_view::npos);
+    source = absl::StrCat(preamble, statement, suffix);
+    source.erase(preamble.size() + statement.find('|'), 1);
+    change({{"text", source}});
+  };
+  const auto check_statement = [&](std::string_view statement, int active,
+                                   std::string_view parameter) {
+    replace_statement(statement);
+    check(preamble.size() + statement.find('|'), active, parameter);
+  };
+  check_statement("send(8, bus_pkg::encode(16, |);", 1, "input int width");
+  check_statement("send(.word(|", 1, "input int word = 0");
+  check_statement("send(8, pay|load", 1, "input int word = 0");
+  check_statement("send(8, {values[0], values[1|", 1, "input int word = 0");
+  check_statement("send(8, payload|)", 1, "input int word = 0");
+  replace_statement("send(8, |", "");
+  check(source.size(), 1, "input int word = 0");
+
+  for (const std::string_view statement :
+       {"send(8, /* pending | payload */", "if (payload|);\n    send(",
+        "if (payload|", "missing_task(|"}) {
+    replace_statement(statement);
+    EXPECT_TRUE(
+        request_help(get_position(preamble.size() + statement.find('|')))
+            .is_null())
+        << source;
+  }
+  EXPECT_TRUE(request_help({-1, 0}).is_null());
+  EXPECT_TRUE(request_help({0, 1000}).is_null());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, InlayHintsForBusTransactions) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function int encode(input int base, input int width);
+    return base + width;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view source = R"(interface bus_if;
+  task send(input int address = 0, input int payload = 0);
+  endtask
+endinterface
+module bus_test;
+  bus_if bus();
+  int address, payload;
+  initial begin
+    bus.send(address, payload);
+    bus.send(address, 7);
+    bus.send(42, .payload(91));
+    bus.send(, 33);
+    bus.send(12, 34, 95);
+    bus.send(/* )"
+                                      "\xc2\xb5"
+                                      R"( */ 81,
+             bus_pkg::encode(16, 4));
+    bus.send(23,
+`ifdef BUS_DEBUG
+             100
+`else
+             110
+`endif
+             );
+    missing_task(2);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["inlayHintProvider"], true);
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto position = [&](std::string_view text) {
+    const auto offset = source.find(text);
+    EXPECT_NE(offset, std::string_view::npos) << text;
+    const auto loc =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    return verible::lsp::Position{.line = loc.line, .character = loc.column};
+  };
+  const auto hint = [](verible::lsp::Position anchor, std::string_view label) {
+    return json{{"position", anchor},
+                {"label", label},
+                {"kind", verible::lsp::InlayHintKind::kParameter},
+                {"paddingRight", true}};
+  };
+  const auto hints = [&](const verible::lsp::Position &start,
+                         const verible::lsp::Position &end,
+                         const std::string &document) {
+    const verible::lsp::InlayHintParams params{
+        .textDocument = {.uri = document},
+        .range = {.start = start, .end = end}};
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", 2},
+                          {"method", "textDocument/inlayHint"},
+                          {"params", params}};
+    EXPECT_TRUE(SendRequest(request.dump()).ok());
+    return json::parse(GetResponse()).at("result");
+  };
+
+  const auto encode = position("bus_pkg::encode");
+  const auto base = position("16, 4");
+  const auto width = position("4));");
+  EXPECT_EQ(hints({0, 0}, position("endmodule"), uri),
+            json::array({hint(position("7);"), "payload:"),
+                         hint(position("42, .payload"), "address:"),
+                         hint(position("33);"), "payload:"),
+                         hint(position("12, 34"), "address:"),
+                         hint(position("34, 95"), "payload:"),
+                         hint({13, 21}, "address:"), hint(encode, "payload:"),
+                         hint(base, "base:"), hint(width, "width:")}));
+  EXPECT_EQ(hints(encode, width, uri),
+            json::array({hint(encode, "payload:"), hint(base, "base:")}));
+  EXPECT_EQ(hints(encode, width, PathToLSPUri("unknown.sv")), json::array());
+
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"width", "byte_count"}}))));
+  CheckNoSyntaxErrors(GetResponse());
+  EXPECT_EQ(hints(width, position("bus.send(23"), uri),
+            json::array({hint(width, "byte_count:")}));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
   constexpr std::string_view source = R"(package first_pkg;
   typedef struct packed { int first; } value_t;
