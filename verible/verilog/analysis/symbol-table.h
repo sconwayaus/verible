@@ -509,6 +509,11 @@ std::vector<MemberCandidate> GetPackageEnumCandidates(
     const SymbolTableNode &context, const SymbolTableNode *package,
     std::string_view prefix);
 
+// Returns the declaring package's name if a resolved reference can be
+// explicitly package-qualified from its lexical scope, or an empty view.
+std::string_view GetPackageQualifier(const ReferenceComponent &reference,
+                                     const SymbolTableNode &context);
+
 // Return the declaration behind a scope-visible enum constant alias.
 const SymbolTableNode *GetEnumConstantDeclaration(const SymbolTableNode &alias);
 

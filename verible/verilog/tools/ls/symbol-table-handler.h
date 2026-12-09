@@ -33,6 +33,10 @@
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 
+namespace verible {
+class TextStructureView;
+}
+
 namespace verilog {
 
 // Looks for FileList file for SymbolTableHandler
@@ -65,6 +69,10 @@ class SymbolTableHandler {
   std::vector<verible::lsp::InlayHint> GetInlayHints(
       const verible::lsp::InlayHintParams &params,
       const BufferTrackerContainer &parsed_buffers);
+
+  // Inserts the declaring package name before imported references in range.
+  std::vector<verible::lsp::TextEdit> GetPackageQualificationEdits(
+      const verible::TextStructureView &text, const verible::lsp::Range &range);
 
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.
