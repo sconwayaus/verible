@@ -35,6 +35,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_completion_kind"
     "origin/lsp_package_enum_completion"
     "origin/lsp_qualify_package_references"
+    "origin/lsp_completion_metadata"
     "origin/clang-json-comparison-check"
     "origin/interface_member_indexing"
     "origin/preserve_syntax_diagnostics"
