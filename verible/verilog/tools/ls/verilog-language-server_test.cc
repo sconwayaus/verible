@@ -2452,15 +2452,16 @@ endmodule
     ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
         "textDocument/completion", uri, 2, cursor.line, cursor.column)));
     const auto items = json::parse(GetResponse())["result"];
-    const auto match =
-        std::find_if(items.begin(), items.end(),
-                     [&](const auto &item) { return item["label"] == label; });
+    const json expected_label = label;
+    const auto match = std::find_if(
+        items.begin(), items.end(),
+        [&](const auto &item) { return item["label"] == expected_label; });
     ASSERT_NE(match, items.end()) << items;
     const auto &item = *match;
     EXPECT_EQ(item["kind"], static_cast<int>(kind));
-    EXPECT_EQ(
-        item["sortText"],
-        absl::StrCat(expression.starts_with("import ") ? "" : "0", label));
+    EXPECT_EQ(item["sortText"],
+              json(absl::StrCat(expression.starts_with("import ") ? "" : "0",
+                                label)));
     EXPECT_EQ(
         item["textEdit"],
         (json{{"newText", label},
@@ -2470,14 +2471,14 @@ endmodule
     EXPECT_FALSE(item.contains("additionalTextEdits"));
     if (SupportsRichCompletion()) {
       EXPECT_EQ(item["labelDetails"].value("detail", ""), label_detail);
-      EXPECT_EQ(item["labelDetails"]["description"], description);
+      EXPECT_EQ(item["labelDetails"]["description"], json(description));
       EXPECT_EQ(item["documentation"]["kind"], "markdown");
     } else {
       EXPECT_FALSE(item.contains("labelDetails"));
       EXPECT_TRUE(item["documentation"].is_string());
     }
     if (!declaration.empty()) {
-      EXPECT_EQ(item["detail"], declaration);
+      EXPECT_EQ(item["detail"], json(declaration));
     }
     const auto documentation =
         SupportsRichCompletion()
