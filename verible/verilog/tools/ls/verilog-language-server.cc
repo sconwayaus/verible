@@ -14,6 +14,7 @@
 
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -105,6 +106,10 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
            {"workspaceDiagnostics", false},
        }},
   };
+  if (completion_capabilities_.label_details) {
+    result.capabilities["completionProvider"]["completionItem"] = {
+        {"labelDetailsSupport", true}};
+  }
 
   return result;
 }
@@ -164,7 +169,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       "textDocument/completion",
       [this](const verible::lsp::CompletionParams &p) {
         return symbol_table_handler_.Complete(p, parsed_buffers_,
-                                              completion_snippets_supported_);
+                                              completion_capabilities_);
       });
   dispatcher_.AddRequestHandler(
       "textDocument/signatureHelp",
@@ -246,8 +251,23 @@ verible::lsp::InitializeResult VerilogLanguageServer::InitializeRequestHandler(
     const verible::lsp::InitializeParams &p) {
   const nlohmann::json::json_pointer snippet_support(
       "/textDocument/completion/completionItem/snippetSupport");
-  completion_snippets_supported_ = p.capabilities.contains(snippet_support) &&
-                                   p.capabilities.at(snippet_support) == true;
+  const nlohmann::json::json_pointer label_details_support(
+      "/textDocument/completion/completionItem/labelDetailsSupport");
+  const nlohmann::json::json_pointer documentation_format(
+      "/textDocument/completion/completionItem/documentationFormat");
+  completion_capabilities_.snippets =
+      p.capabilities.contains(snippet_support) &&
+      p.capabilities.at(snippet_support) == true;
+  completion_capabilities_.label_details =
+      p.capabilities.contains(label_details_support) &&
+      p.capabilities.at(label_details_support) == true;
+  completion_capabilities_.markdown = false;
+  if (p.capabilities.contains(documentation_format)) {
+    const auto &formats = p.capabilities.at(documentation_format);
+    completion_capabilities_.markdown =
+        formats.is_array() &&
+        std::find(formats.begin(), formats.end(), "markdown") != formats.end();
+  }
 
   // set VerilogProject for the symbol table, if possible
   if (const char *override_path = getenv("VERIBLE_LS_PROJECTROOT_OVERRIDE")) {

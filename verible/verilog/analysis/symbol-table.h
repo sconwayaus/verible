@@ -30,6 +30,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "verible/common/strings/compare.h"
+#include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/util/map-tree.h"
 #include "verible/common/util/vector-tree.h"
@@ -341,6 +342,15 @@ struct SymbolInfo {
   // Reminder: Parts of the syntax tree may originate from included files.
   const verible::Symbol *syntax_origin = nullptr;
 
+  // Enclosing declaration when syntax_origin identifies only a declarator.
+  const verible::SyntaxTreeNode *declaration_syntax = nullptr;
+
+  // Explicit parameter or enum value, as written in the source.
+  const verible::Symbol *initializer = nullptr;
+
+  // Name supplied by the typedef that introduces an anonymous aggregate type.
+  std::string_view defining_typedef;
+
   // vector to additional definition entries, e.g. for port definitions
   // TODO (glatosinski): I guess we should include more information here rather
   // than just string_view pointing to the symbol, or add string_view pointing
@@ -503,9 +513,9 @@ struct MemberCandidate {
 std::vector<MemberCandidate> GetMemberCandidates(
     const ReferenceComponentNode &ref, const SymbolTableNode &context);
 
-// Find package enum constants visible from a lexical scope, or through the
-// supplied package qualifier.
-std::vector<MemberCandidate> GetPackageEnumCandidates(
+// Find package members through a package qualifier, or visible package enum
+// constants in an unqualified expression.
+std::vector<MemberCandidate> GetPackageCompletionCandidates(
     const SymbolTableNode &context, const SymbolTableNode *package,
     std::string_view prefix);
 
