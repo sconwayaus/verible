@@ -596,6 +596,72 @@ static bool IsCompletionNameToken(const verible::TokenInfo &token) {
   }
 }
 
+static bool IsPackageImportPosition(const verible::TokenRange &prefix,
+                                    std::string_view contents, size_t start) {
+  const auto reversed = verible::const_reversed_view(prefix);
+  auto it = reversed.begin();
+  const auto take_token = [&]() -> const verible::TokenInfo * {
+    while (it != reversed.end()) {
+      const auto &token = *it++;
+      const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+      if (!IsWhitespace(kind) && !IsComment(kind)) return &token;
+    }
+    return nullptr;
+  };
+  const auto is_identifier = [](const verible::TokenInfo *token) {
+    return token && IsIdentifierLike(
+                        static_cast<verilog_tokentype>(token->token_enum()));
+  };
+
+  auto *token = take_token();
+  while (token && token->token_enum() == ',') {
+    // Walk backwards over a preceding package::name or package::* item.
+    const auto *member = take_token();
+    const auto *scope = take_token();
+    if ((!is_identifier(member) && (!member || member->token_enum() != '*')) ||
+        !scope || scope->token_enum() != TK_SCOPE_RES ||
+        !is_identifier(take_token())) {
+      return false;
+    }
+    token = take_token();
+  }
+  return token && token->token_enum() == TK_import &&
+         static_cast<size_t>(token->right(contents)) < start;
+}
+
+static std::set<std::string> CollectImportablePackages(
+    const SymbolTableNode &root, const verible::TextStructureView &text,
+    const verible::TokenRange &statement_prefix, std::string_view name_prefix,
+    VerilogProject *project, std::string_view path) {
+  std::set<std::string> names;
+  const auto collect = [&](const SymbolTableNode &scope) {
+    for (const auto &[name, symbol] : scope) {
+      if (symbol.Value().metatype == SymbolMetaType::kPackage &&
+          name.starts_with(name_prefix)) {
+        names.emplace(name);
+      }
+    }
+  };
+  collect(root);
+  if (text.SyntaxTree()) return names;
+
+  // An unfinished import at EOF can prevent the parser from returning a tree.
+  // Index the complete package declarations earlier in the current buffer.
+  for (const auto &token : verible::const_reversed_view(statement_prefix)) {
+    if (token.token_enum() != TK_endpackage) continue;
+    const auto contents = text.Contents();
+    const auto parsed = VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(
+        contents.substr(0, token.right(contents)), path);
+    const auto relative = project->GetRelativePathToSource(path);
+    ParsedVerilogSourceFile local_source(relative, path, *parsed);
+    SymbolTable local_table(project);
+    BuildSymbolTable(local_source, &local_table, project);
+    collect(local_table.Root());
+    break;
+  }
+  return names;
+}
+
 // Close module and generate scopes left open when the user is typing at EOF.
 static void CloseCompletionScopes(const verible::TokenRange &prefix,
                                   std::string *source) {
@@ -834,8 +900,8 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
       *call, recovered_text, cursor);
 }
 
-std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
-    const verible::lsp::TextDocumentPositionParams &params,
+std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
+    const verible::lsp::CompletionParams &params,
     const BufferTrackerContainer &parsed_buffers, bool snippet_support) {
   const auto *tracker =
       parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
@@ -851,13 +917,18 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   const auto line = text.Lines()[cursor.line];
   if (cursor.column > verible::utf8_len(line)) return {};
 
+  const auto is_name = [](const verible::TokenInfo &token) {
+    return IsCompletionNameToken(token) ||
+           IsIdentifierLike(static_cast<verilog_tokentype>(token.token_enum()));
+  };
   auto token = text.FindTokenAt(cursor);
-  if (!IsCompletionNameToken(token) && cursor.column > 0) {
+  if (!is_name(token) && cursor.column > 0) {
     token = text.FindTokenAt({cursor.line, cursor.column - 1});
   }
+  const bool has_name = is_name(token);
   const bool has_member = IsCompletionNameToken(token);
-  const auto range = has_member ? text.GetRangeForToken(token)
-                                : verible::LineColumnRange{cursor, cursor};
+  const auto range = has_name ? text.GetRangeForToken(token)
+                              : verible::LineColumnRange{cursor, cursor};
   if (range.start.line != cursor.line || range.end.line != cursor.line ||
       cursor < range.start || range.end < cursor) {
     return {};
@@ -882,9 +953,18 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
   }
   const bool after_dot = preceding_kind == '.';
   const bool after_scope = preceding_kind == TK_SCOPE_RES;
-  if (!after_dot && !after_scope && !has_member && preceding_kind != '=' &&
-      preceding_kind != '(' && preceding_kind != ',' &&
-      preceding_kind != TK_return) {
+  const bool package_import =
+      (preceding_kind == TK_import || preceding_kind == ',') &&
+      IsPackageImportPosition(statement_prefix, contents, start);
+  const bool package_trigger = params.has_context &&
+                               params.context.has_triggerCharacter &&
+                               (params.context.triggerCharacter == " " ||
+                                params.context.triggerCharacter == ",");
+  if (!package_import &&
+      (package_trigger || (has_name && !has_member) ||
+       (!after_dot && !after_scope && !has_member && preceding_kind != '=' &&
+        preceding_kind != '(' && preceding_kind != ',' &&
+        preceding_kind != TK_return))) {
     return {};
   }
   const auto reference_type = after_dot ? ReferenceType::kMemberOfTypeOfParent
@@ -923,6 +1003,30 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::CompleteMembers(
     next_on_later_line =
         static_cast<size_t>(next.left(contents)) >= line_start + line.size();
     break;
+  }
+  if (package_import) {
+    if (next_kind == TK_StringLiteral) return {};  // DPI import
+    Prepare();
+    std::vector<verible::lsp::CompletionItem> items;
+    for (const auto &name : CollectImportablePackages(
+             symbol_table_->Root(), text, statement_prefix, prefix,
+             curr_project_.get(), LSPUriToPath(params.textDocument.uri))) {
+      std::string insertion(name);
+      if (name.starts_with('\\') &&
+          (original_member_end == contents.size() ||
+           !IsWhitespace(static_cast<verilog_tokentype>(
+               text.FindTokenAt(range.end).token_enum())))) {
+        insertion.push_back(' ');
+      }
+      items.push_back({
+          .label = std::string(name),
+          .kind = static_cast<int>(CompletionItemKind::kModule),
+          .sortText = std::string(name),
+          .textEdit = {.range = RangeFromLineColumn(range),
+                       .newText = std::move(insertion)},
+      });
+    }
+    return items;
   }
   if (!after_dot && !after_scope &&
       (next_kind == '.' || next_kind == TK_SCOPE_RES)) {
