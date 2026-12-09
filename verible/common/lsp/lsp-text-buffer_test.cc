@@ -108,6 +108,24 @@ TEST(TextBufferTest, ChangeApplySingleLine_Insert) {
   });
 }
 
+TEST(TextBufferTest, ChangeApplyUtf16Positions) {
+  EditTextBuffer buffer("x🙂old");
+  const TextDocumentContentChangeEvent split = {
+      .range = {.start = {0, 2}, .end = {0, 3}},
+      .has_range = true,
+      .text = "",
+  };
+  EXPECT_FALSE(buffer.ApplyChange(split));
+  const TextDocumentContentChangeEvent replace = {
+      .range = {.start = {0, 3}, .end = {0, 6}},
+      .has_range = true,
+      .text = "new",
+  };
+  EXPECT_TRUE(buffer.ApplyChange(replace));
+  buffer.RequestContent(
+      [](std::string_view content) { EXPECT_EQ(content, "x🙂new"); });
+}
+
 TEST(TextBufferTest, ChangeApplySingleLineWithUTF8Characters_Insert) {
   EditTextBuffer buffer("Hëllö World");
   const TextDocumentContentChangeEvent change = {

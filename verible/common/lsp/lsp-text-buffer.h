@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -68,6 +69,9 @@ class EditTextBuffer {
   // Set global version; this typically will be done by the BufferCollection.
   void set_last_global_version(int64_t v) { last_global_version_ = v; }
 
+  // Ignore notifications older than the last accepted client version.
+  bool UpdateClientVersion(std::optional<int> version);
+
  private:
   // TODO: this should be unique_ptr, but assignment in the insert() command
   // will not work. Needs to be formulated with something something std::move ?
@@ -78,6 +82,7 @@ class EditTextBuffer {
   bool LineEdit(const TextDocumentContentChangeEvent &c, std::string *str);
   bool MultiLineEdit(const TextDocumentContentChangeEvent &c);
 
+  std::optional<int> client_version_;
   int64_t last_global_version_ = 0;
   int64_t document_length_ = 0;
   LineVector lines_;

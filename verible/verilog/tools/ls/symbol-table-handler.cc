@@ -533,8 +533,11 @@ std::vector<verible::lsp::InlayHint> SymbolTableHandler::GetInlayHints(
 static const ReferenceComponentNode *FindCompletionReference(
     const ReferenceComponentNode &ref, std::string_view token,
     ReferenceType type) {
-  if (ref.Value().ref_type == type &&
-      ref.Value().identifier.data() == token.data() &&
+  const auto &component = ref.Value();
+  if ((component.ref_type == type ||
+       (type == ReferenceType::kMemberOfTypeOfParent &&
+        component.is_named_parameter)) &&
+      component.identifier.data() == token.data() &&
       ref.Value().identifier.size() == token.size()) {
     return &ref;
   }
@@ -579,6 +582,7 @@ static bool StartsWithAssign(const verible::TokenRange &statement_prefix) {
 static bool IsCompletionNameToken(const verible::TokenInfo &token) {
   switch (token.token_enum()) {
     case SymbolIdentifier:
+    case EscapedIdentifier:
     case TK_find:
     case TK_find_index:
     case TK_find_first:
@@ -669,10 +673,11 @@ static void CollectImportablePackages(
   }
 }
 
-// Close module and generate scopes left open when the user is typing at EOF.
+// Close lexical scopes left open when the user is typing at EOF.
 static void CloseCompletionScopes(const verible::TokenRange &prefix,
                                   std::string *source) {
   std::vector<std::string_view> closers;
+  bool prototype = false;
   for (const auto &token : prefix) {
     switch (token.token_enum()) {
       case TK_module:
@@ -685,6 +690,29 @@ static void CloseCompletionScopes(const verible::TokenRange &prefix,
         break;
       case TK_program:
         closers.push_back("endprogram");
+        break;
+      case TK_package:
+        closers.push_back("endpackage");
+        break;
+      case TK_class:
+        if (!prototype) closers.push_back("endclass");
+        break;
+      case TK_extern:
+      case TK_pure:
+      case TK_import:
+      case TK_export:
+      case TK_modport:
+      case TK_typedef:
+        prototype = true;
+        break;
+      case ';':
+        prototype = false;
+        break;
+      case TK_function:
+        if (!prototype) closers.push_back("endfunction");
+        break;
+      case TK_task:
+        if (!prototype) closers.push_back("endtask");
         break;
       case TK_generate:
         closers.push_back("endgenerate");
@@ -778,6 +806,8 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
       return CompletionItemKind::kEnumMember;
     case SymbolMetaType::kDataNetVariableInstance:
       return DataCompletionKind(member, owner);
+    case SymbolMetaType::kGenvar:
+      return CompletionItemKind::kVariable;
     case SymbolMetaType::kParameter:
       return info.is_type_parameter ? CompletionItemKind::kTypeParameter
                                     : CompletionItemKind::kConstant;
@@ -916,7 +946,7 @@ static void AppendCompletionComments(const SymbolInfo &info,
 static void AddCompletionMetadata(
     const SymbolTableNode &symbol,
     SymbolTableHandler::CompletionCapabilities capabilities,
-    verible::lsp::CompletionItem *item) {
+    verible::lsp::CompletionItem *item, bool type_as_detail = false) {
   const auto &info = symbol.Value();
   const auto *owner = symbol.Parent();
   const auto &owner_info = owner->Value();
@@ -930,6 +960,9 @@ static void AddCompletionMetadata(
   std::string label_detail;
   const auto &type = info.declared_type;
   switch (info.metatype) {
+    case SymbolMetaType::kGenvar:
+      label_detail = "genvar";
+      break;
     case SymbolMetaType::kEnumConstant:
       // Enum constants are nested under the anonymous enum symbol.
       description = owner_info.defining_typedef;
@@ -1047,7 +1080,9 @@ static void AddCompletionMetadata(
 
   if (declaration.empty()) declaration = CompletionSourceText(syntax);
   if (declaration.empty()) return;
-  item->detail = declaration;
+  item->detail = type_as_detail && label_detail.starts_with(' ')
+                     ? label_detail.substr(1)
+                     : std::string(declaration);
   item->has_detail = true;
   std::string documentation(declaration);
   if (capabilities.markdown) {
@@ -1182,29 +1217,57 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
       *call, recovered_text, cursor);
 }
 
+static verible::lsp::Position PositionAtOffset(
+    const verible::TextStructureView &text, size_t offset) {
+  const auto &line_map = text.GetLineColumnMap();
+  const int line = line_map.LineAtOffset(offset);
+  const size_t line_start = line_map.OffsetAtLine(line);
+  const auto prefix = text.Contents().substr(line_start, offset - line_start);
+
+  return {.line = line, .character = verible::utf16_len(prefix)};
+}
+
+static std::optional<verible::LineColumn> FromLspPosition(
+    const verible::TextStructureView &text, verible::lsp::Position position) {
+  if (position.line < 0 || position.character < 0 ||
+      static_cast<size_t>(position.line) >= text.Lines().size()) {
+    return std::nullopt;
+  }
+  const auto line = text.Lines()[position.line];
+  const auto byte = verible::utf16_column_to_byte(line, position.character);
+  if (!byte) return std::nullopt;
+  return verible::LineColumn{position.line,
+                             verible::utf8_len(line.substr(0, *byte))};
+}
+
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
     const verible::lsp::CompletionParams &params,
     const BufferTrackerContainer &parsed_buffers,
-    CompletionCapabilities capabilities) {
+    CompletionCapabilities capabilities,
+    const std::function<bool()> &obsolete) {
+  if (obsolete()) return {};
   const auto *tracker =
       parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
-  if (!curr_project_ || !tracker || !tracker->current()) return {};
+  if (!curr_project_ || !tracker) return {};
+  const auto buffer = tracker->current();
+  if (!buffer) return {};
 
-  const auto &text = tracker->current()->parser().Data();
-  const verible::LineColumn cursor{params.position.line,
-                                   params.position.character};
-  if (cursor.line < 0 || cursor.column < 0 ||
-      static_cast<size_t>(cursor.line) >= text.Lines().size()) {
-    return {};
-  }
+  const auto &text = buffer->parser().Data();
+  const auto position = FromLspPosition(text, params.position);
+  if (!position) return {};
+  const auto cursor = *position;
   const auto line = text.Lines()[cursor.line];
-  if (cursor.column > verible::utf8_len(line)) return {};
 
   const auto is_name = [](const verible::TokenInfo &token) {
     return IsCompletionNameToken(token) ||
            IsIdentifierLike(static_cast<verilog_tokentype>(token.token_enum()));
   };
   auto token = text.FindTokenAt(cursor);
+  if ((IsComment(static_cast<verilog_tokentype>(token.token_enum())) &&
+       text.GetRangeForToken(token).start < cursor) ||
+      token.token_enum() == TK_StringLiteral) {
+    return {};
+  }
   if (!is_name(token) && cursor.column > 0) {
     token = text.FindTokenAt({cursor.line, cursor.column - 1});
   }
@@ -1254,19 +1317,27 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
                               : after_scope ? ReferenceType::kDirectMember
                                             : ReferenceType::kUnqualified;
 
-  // A named port or argument starts with a dot but has no receiver.
+  bool named_association = false;
   if (after_dot) {
     const auto receiver_prefix =
         text.TokenRangeSpanningOffsets(0, preceding_offset);
     for (const auto &previous : verible::const_reversed_view(receiver_prefix)) {
       const auto kind = static_cast<verilog_tokentype>(previous.token_enum());
       if (IsWhitespace(kind) || IsComment(kind)) continue;
-      if (kind == '(' || kind == ',') return {};
+      named_association = kind == '(' || kind == ',';
       break;
     }
   }
   const auto original_member_end = offset(range.end);
   const auto length = original_member_end - start;
+  const verible::lsp::Range edit_range{
+      .start = PositionAtOffset(text, start),
+      .end = PositionAtOffset(text, original_member_end),
+  };
+  const bool needs_escape_terminator =
+      original_member_end == contents.size() ||
+      !IsWhitespace(static_cast<verilog_tokentype>(
+          text.FindTokenAt(range.end).token_enum()));
   const auto prefix = contents.substr(start, offset(cursor) - start);
   const auto line_start = offset({cursor.line, 0});
   const auto following_tokens =
@@ -1290,6 +1361,7 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   if (package_import) {
     if (next_kind == TK_StringLiteral) return {};  // DPI import
     Prepare();
+    if (obsolete()) return {};
     std::map<std::string, verible::lsp::CompletionItem> packages;
     CollectImportablePackages(
         symbol_table_->Root(), text, statement_prefix, prefix,
@@ -1301,12 +1373,8 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
           item.label = name;
           item.kind = static_cast<int>(CompletionItemKind::kModule);
           item.sortText = name;
-          item.textEdit = {.range = RangeFromLineColumn(range),
-                           .newText = std::string(name)};
-          if (name.starts_with('\\') &&
-              (original_member_end == contents.size() ||
-               !IsWhitespace(static_cast<verilog_tokentype>(
-                   text.FindTokenAt(range.end).token_enum())))) {
+          item.textEdit = {.range = edit_range, .newText = std::string(name)};
+          if (name.starts_with('\\') && needs_escape_terminator) {
             item.textEdit.newText.push_back(' ');
           }
           AddCompletionMetadata(symbol, capabilities, &item);
@@ -1322,14 +1390,21 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   }
   const auto make_items = [&](const CompletionReference &reference) {
     std::vector<verible::lsp::CompletionItem> items;
+    if (obsolete()) return items;
     const auto *receiver = reference.component.Parent();
-    const auto *package =
+    const auto *qualifier =
         receiver ? receiver->Value().resolved_symbol : nullptr;
-    if ((after_dot && !receiver) || (after_scope && !package)) return items;
+    if ((after_dot && !receiver) || (after_scope && !qualifier)) return items;
+    const auto &component = reference.component.Value();
+    if (named_association && !component.is_named_port &&
+        !component.is_named_parameter) {
+      return items;
+    }
     const auto candidates =
-        after_dot ? GetMemberCandidates(*receiver, reference.context)
-                  : GetPackageCompletionCandidates(reference.context, package,
-                                                   prefix);
+        named_association ? GetNamedAssociationCandidates(reference.component)
+        : after_dot       ? GetMemberCandidates(*receiver, reference.context)
+                    : GetScopeCompletionCandidates(reference.context, component,
+                                                   qualifier, prefix);
     for (const auto &candidate : candidates) {
       const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;
@@ -1337,20 +1412,36 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
           .label = std::string(name),
           .kind = static_cast<int>(GetCompletionKind(candidate)),
           .sortText = "0" + std::string(name),
-          .textEdit = {.range = RangeFromLineColumn(range),
-                       .newText = std::string(name)},
+          .textEdit = {.range = edit_range, .newText = std::string(name)},
       };
       if (candidate.declaration) {
-        AddCompletionMetadata(*candidate.declaration, capabilities, &item);
+        const auto &info = candidate.declaration->Value();
+        const bool plain_data =
+            !after_dot && !after_scope &&
+            info.metatype == SymbolMetaType::kDataNetVariableInstance;
+        if (plain_data &&
+            item.kind == static_cast<int>(CompletionItemKind::kProperty)) {
+          const auto owner = candidate.declaration->Parent()->Value().metatype;
+          item.kind = static_cast<int>(owner == SymbolMetaType::kFunction ||
+                                               owner == SymbolMetaType::kTask
+                                           ? CompletionItemKind::kVariable
+                                           : CompletionItemKind::kField);
+        }
+        AddCompletionMetadata(*candidate.declaration, capabilities, &item,
+                              plain_data);
       }
-      if (!after_dot && name.starts_with('\\')) item.textEdit.newText += ' ';
+      if (name.starts_with('\\') && needs_escape_terminator) {
+        item.textEdit.newText += ' ';
+      }
       if (candidate.declaration && candidate.declaration->Value().metatype ==
                                        SymbolMetaType::kGenerateLoop) {
         item.label += "[]";
         item.filterText = name;
         item.has_filterText = true;
         if (next_kind != '[') {
-          if (name.starts_with('\\')) item.textEdit.newText += ' ';
+          if (name.starts_with('\\') && !needs_escape_terminator) {
+            item.textEdit.newText += ' ';
+          }
           if (capabilities.snippets) {
             std::string snippet;
             for (const char ch : item.textEdit.newText) {
@@ -1368,11 +1459,28 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
       }
       items.push_back(std::move(item));
     }
+    if (!after_dot && !after_scope && component.is_type_reference) {
+      constexpr std::string_view keywords[] = {
+          "bit",      "byte",      "chandle", "enum",   "event",    "int",
+          "integer",  "logic",     "longint", "real",   "realtime", "reg",
+          "shortint", "shortreal", "string",  "struct", "time",     "union",
+      };
+      for (const auto keyword : keywords) {
+        if (!keyword.starts_with(prefix)) continue;
+        items.push_back({
+            .label = std::string(keyword),
+            .kind = static_cast<int>(CompletionItemKind::kKeyword),
+            .sortText = absl::StrCat("1", keyword),
+            .textEdit = {.range = edit_range, .newText = std::string(keyword)},
+        });
+      }
+    }
     return items;
   };
 
-  if (has_member) {
+  if (has_member && text.SyntaxTree()) {
     Prepare();
+    if (obsolete()) return {};
     if (const auto ref = FindCompletionReference(symbol_table_->Root(),
                                                  contents.substr(start, length),
                                                  reference_type)) {
@@ -1392,15 +1500,18 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   const auto relative = curr_project_->GetRelativePathToSource(path);
   const auto resolve_member = [&](size_t member_start)
       -> std::optional<std::vector<verible::lsp::CompletionItem>> {
+    if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
     const auto recovered =
         VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
     if (!recovered->Data().SyntaxTree()) return std::nullopt;
+    if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
 
     ParsedVerilogSourceFile replacement(relative, path, *recovered);
     SymbolTable completion_table(curr_project_.get());
     std::vector<absl::Status> diagnostics;
     completion_table.Build(&diagnostics, &replacement);
     completion_table.Resolve(&diagnostics);
+    if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
     const auto member =
         recovered->Data().Contents().substr(member_start, kPlaceholder.size());
     if (const auto ref = FindCompletionReference(completion_table.Root(),
@@ -1411,6 +1522,30 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   };
 
   if (auto items = resolve_member(start)) return std::move(*items);
+
+  if (named_association && (next_kind == ')' || next_kind == ',')) {
+    // A parameter association needs parentheses even if its value is empty.
+    source.insert(member_end, "()");
+    if (auto items = resolve_member(start)) return std::move(*items);
+    source.erase(member_end, 2);
+  }
+
+  // If the user is still inside a call, close its delimiters first. This keeps
+  // the completion marker in the caller's expression scope.
+  if ((!after_dot && !after_scope) || named_association) {
+    if (const auto repaired = RepairSubroutineCall(text, cursor)) {
+      auto original = std::move(source);
+      source = *repaired;
+      source.replace(start, length, kPlaceholder);
+      if (auto items = resolve_member(start)) return std::move(*items);
+      if (named_association) {
+        source.insert(member_end, "()");
+        if (auto items = resolve_member(start)) return std::move(*items);
+      }
+      source = std::move(original);
+    }
+  }
+  if (named_association) return {};
 
   // A call used as a statement may already have closing parentheses while
   // the user is still typing its semicolon. Terminate it after the call,
@@ -1493,22 +1628,6 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
       .value_or(std::vector<verible::lsp::CompletionItem>{});
 }
 
-static verible::lsp::Position PositionForQualificationEdit(
-    const verible::TextStructureView &text, size_t offset) {
-  const auto &line_map = text.GetLineColumnMap();
-  const int line = line_map.LineAtOffset(offset);
-  const size_t line_start = line_map.OffsetAtLine(line);
-  const auto prefix = text.Contents().substr(line_start, offset - line_start);
-
-  // LSP columns default to UTF-16. Each four-byte UTF-8 code point
-  // contributes two code units instead of one.
-  const int surrogate_pairs =
-      std::count_if(prefix.begin(), prefix.end(),
-                    [](unsigned char byte) { return (byte & 0xf8) == 0xf0; });
-  return {.line = line,
-          .character = verible::utf8_len(prefix) + surrogate_pairs};
-}
-
 std::vector<verible::lsp::TextEdit>
 SymbolTableHandler::GetPackageQualificationEdits(
     const verible::TextStructureView &text, const verible::lsp::Range &range) {
@@ -1529,8 +1648,8 @@ SymbolTableHandler::GetPackageQualificationEdits(
       if (identifier.empty() || !text.ContainsText(identifier)) continue;
       const size_t offset = identifier.data() - contents.data();
       const verible::lsp::Range token_range = {
-          .start = PositionForQualificationEdit(text, offset),
-          .end = PositionForQualificationEdit(text, offset + identifier.size()),
+          .start = PositionAtOffset(text, offset),
+          .end = PositionAtOffset(text, offset + identifier.size()),
       };
       if (!verible::lsp::rangeOverlap(range, token_range)) continue;
 
@@ -1615,11 +1734,10 @@ SymbolTableHandler::GetTokenAtTextDocumentPosition(
             << params.textDocument.uri;
     return {};
   }
-  const verible::LineColumn cursor{params.position.line,
-                                   params.position.character};
   const verible::TextStructureView &text = parsedbuffer->parser().Data();
-
-  return text.FindTokenAt(cursor);
+  const auto cursor = FromLspPosition(text, params.position);
+  if (!cursor) return {};
+  return text.FindTokenAt(*cursor);
 }
 
 verible::LineColumnRange
@@ -1659,7 +1777,10 @@ SymbolTableHandler::GetLocationFromSymbolName(
   location.uri = PathToLSPUri(file_origin->ResolvedPath());
   const verible::TextStructureView *text_view = file_origin->GetTextStructure();
   if (!text_view->ContainsText(symbol_name)) return std::nullopt;
-  location.range = RangeFromLineColumn(text_view->GetRangeForText(symbol_name));
+  const size_t offset = symbol_name.data() - text_view->Contents().data();
+  location.range = {
+      .start = PositionAtOffset(*text_view, offset),
+      .end = PositionAtOffset(*text_view, offset + symbol_name.size())};
 
   return location;
 }
