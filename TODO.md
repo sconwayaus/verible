@@ -93,6 +93,10 @@
 
   Branch `lsp_package_enum_completion` builds on `lsp_completion_kind` and integrates `lsp_argument_hints`. It suggests visible enum members after `package_name::` and when completing a name in a scope that imports them.
 
+- [x] Add a language-server refactor to qualify imported package references.
+
+  Branch `lsp_qualify_package_references` builds on `lsp_package_enum_completion`. The refactor inserts the declaring package name at references in the selected range and preserves import declarations.
+
 - [ ] Fix `verible-verilog-format` putting multiple `export` declarations in a SystemVerilog package on one line. Format each declaration on its own line.
 
   Very low priority. I don't use package exports.
