@@ -47,6 +47,9 @@ To be able to utilize such features as going to definition, going to references,
 `verible.filelist` is a file containing a list of design files (listed line by line).
 It is used to collect data necessary to build a symbol table and other helper structures to allow Language Server to find symbols' origin and type to support afore-mentioned features.
 
+Package completion uses those indexed declarations. Invoke completion after
+`package_name::` or while typing a name made visible by an import.
+
 If a list of files used in design is already present, it can just be linked in the project root under name `verible.filelist`.
 Otherwise, it can be easily created using such tools as `find`, e.g.:
 
