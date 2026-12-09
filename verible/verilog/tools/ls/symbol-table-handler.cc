@@ -34,9 +34,7 @@
 #include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
-#include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/lsp/lsp-file-utils.h"
@@ -1229,16 +1227,16 @@ SymbolTableHandler::GetPackageQualificationEdits(
   Prepare();
 
   const auto &tokens = text.GetTokenStreamView();
-  const absl::string_view contents = text.Contents();
+  const std::string_view contents = text.Contents();
 
   // The same source token can be indexed in more than one context via
   // includes. Edit it only if all its bindings agree on the qualifier.
-  std::map<verible::lsp::Position, absl::string_view> qualifiers;
+  std::map<verible::lsp::Position, std::string_view> qualifiers;
   symbol_table_->Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     for (const auto &reference : scope.Value().local_references_to_bind) {
       if (reference.Empty()) continue;
       const auto &component = reference.components->Value();
-      const absl::string_view identifier = component.identifier;
+      const std::string_view identifier = component.identifier;
       if (identifier.empty() || !text.ContainsText(identifier)) continue;
       const size_t offset = identifier.data() - contents.data();
       const verible::lsp::Range token_range = {
@@ -1264,7 +1262,7 @@ SymbolTableHandler::GetPackageQualificationEdits(
         if (preceding == TK_SCOPE_RES || preceding == '.') continue;
       }
 
-      const absl::string_view package = GetPackageQualifier(component, scope);
+      const std::string_view package = GetPackageQualifier(component, scope);
       const auto [it, inserted] =
           qualifiers.try_emplace(token_range.start, package);
       if (!inserted && it->second != package) it->second = {};
@@ -1277,8 +1275,8 @@ SymbolTableHandler::GetPackageQualificationEdits(
     // A SystemVerilog escaped identifier needs a whitespace terminator.
     edits.push_back({
         .range = {.start = position, .end = position},
-        .newText =
-            absl::StrCat(package, package.starts_with('\\') ? " ::" : "::"),
+        .newText = std::string(package).append(
+            package.starts_with('\\') ? " ::" : "::"),
     });
   }
   return edits;
