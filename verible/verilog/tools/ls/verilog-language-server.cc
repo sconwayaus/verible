@@ -91,7 +91,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"completionProvider", {{"triggerCharacters", {".", ":"}}}},
+      {"completionProvider", {{"triggerCharacters", {".", ":", " ", ","}}}},
       {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
       {"inlayHintProvider", true},
       {"definitionProvider", true},  // Provide going to definition
@@ -162,9 +162,9 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/completion",
-      [this](const verible::lsp::TextDocumentPositionParams &p) {
-        return symbol_table_handler_.CompleteMembers(
-            p, parsed_buffers_, completion_snippets_supported_);
+      [this](const verible::lsp::CompletionParams &p) {
+        return symbol_table_handler_.Complete(p, parsed_buffers_,
+                                              completion_snippets_supported_);
       });
   dispatcher_.AddRequestHandler(
       "textDocument/signatureHelp",

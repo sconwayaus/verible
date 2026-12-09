@@ -2275,7 +2275,7 @@ endmodule
   const json init = json::parse(GetInitializeResponse());
   EXPECT_EQ(
       init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
-      json::array({".", ":"}));
+      json::array({".", ":", " ", ","}));
   EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
 
   ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
@@ -2706,6 +2706,94 @@ endmodule)")));
   check_completion(3, 16, 16, 2, members);
   insert(16, "req_a");
   check_completion(3, 16, 21, 1, {"req_addr"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageImportCompletion) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "indexed.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile indexed(
+      root_dir,
+      "package alpha_pkg; endpackage\n"
+      "package beta_pkg; endpackage\n"
+      "package \\escaped-pkg ; endpackage\n"
+      "module alpha_module; endmodule\n",
+      "indexed.sv");
+  const verible::file::testing::ScopedTestFile unindexed(
+      root_dir, "package alpha_unindexed; endpackage\n", "unindexed.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer(root_dir, initial,
+                                                        "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+  const std::string open_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "open.sv"));
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(open_uri, "package open_pkg; endpackage\n")));
+  GetResponse();
+
+  const auto check =
+      [&](std::string source, const std::vector<std::string_view> &labels,
+          int prefix = 0, int suffix = 0, std::string_view trigger = "") {
+        SCOPED_TRACE(source);
+        const auto offset = source.find('@');
+        ASSERT_NE(offset, std::string::npos);
+        source.erase(offset, 1);
+        const auto cursor =
+            verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", source}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, cursor.line, cursor.column));
+        if (!trigger.empty()) {
+          request["params"]["context"] = {{"triggerKind", 2},
+                                          {"triggerCharacter", trigger}};
+        }
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        const auto position = [&](int column) {
+          return json{{"line", cursor.line}, {"character", column}};
+        };
+        for (const auto label : labels) {
+          const auto insertion =
+              label.starts_with('\\') && offset + suffix == source.size()
+                  ? absl::StrCat(label, " ")
+                  : std::string(label);
+          expected.push_back(
+              {{"label", label},
+               {"kind", static_cast<int>(CompletionItemKind::kModule)},
+               {"sortText", label},
+               {"textEdit",
+                {{"range",
+                  {{"start", position(cursor.column - prefix)},
+                   {"end", position(cursor.column + suffix)}}},
+                 {"newText", insertion}}}});
+        }
+        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+      };
+
+  check("import @", {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0,
+        0, " ");
+  check("module consumer; import al@BAD::*; endmodule", {"alpha_pkg"}, 2, 3);
+  check("module consumer import beta_pkg::*, alpha_pkg::item,@",
+        {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0, 0, ",");
+  check("import \\esc@ ::*;", {"\\escaped-pkg"}, 4);
+  check("import beta_pkg::*,\n /* next */ op@", {"open_pkg"}, 2);
+  check("package local_pkg; endpackage\nmodule consumer; import loc@",
+        {"local_pkg"}, 3);
+  check("module consumer; import missing@; endmodule", {});
+  check("module consumer; import beta_pkg::@; endmodule", {});
+  check("module consumer; // import @\nendmodule", {});
+  check("import @\"DPI-C\" function void f();", {});
+  check("module consumer; initial f(beta_pkg::item, @); endmodule", {}, 0, 0,
+        " ");
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, PackageEnumCompletion) {
