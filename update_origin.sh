@@ -39,6 +39,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_package_enum_completion lsp_completion_kind lsp_argument_hints"
     "lsp_qualify_package_references lsp_package_enum_completion"
     "lsp_completion_metadata lsp_qualify_package_references"
+    "lsp_scope_completion lsp_completion_metadata"
     "clang-json-comparison-check"
 )
 
