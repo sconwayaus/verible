@@ -1249,11 +1249,11 @@ SymbolTableHandler::GetPackageQualificationEdits(
 
       // Check the source spelling as well. The symbol table can record a
       // reference as a root even after a special qualifier such as $unit::.
-      const auto token =
-          std::lower_bound(tokens.begin(), tokens.end(), offset,
-                           [&](auto candidate, size_t pos) {
-                             return std::cmp_less(candidate->left(contents), pos);
-                           });
+      const auto token = std::lower_bound(tokens.begin(), tokens.end(), offset,
+                                          [&](auto candidate, size_t pos) {
+                                            return std::cmp_less(
+                                                candidate->left(contents), pos);
+                                          });
       if (token == tokens.end() ||
           (*token)->text().data() != identifier.data() ||
           (*token)->text().size() != identifier.size()) {
