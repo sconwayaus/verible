@@ -25,6 +25,7 @@ progress
   - [x] Complete module instance, interface, modport, struct, generate block, and clocking block members after `.`.
   - [x] Complete package names in `import` declarations using packages indexed from `verible.filelist` and open buffers.
   - [x] Complete package enum values after `package_name::` and suggest visible imported enum values by name.
+  - [x] Qualify imported references through the **Qualify package references** code action. Place the cursor on a reference or select a range to insert the declaring package name. Import declarations stay in place.
   - [x] Complete static variables through named procedural blocks and task and function scopes.
   - [x] Complete union fields, visible class members, coverage items, and type-specific built-in methods.
   - [x] Show signature help while typing calls to user-defined functions and tasks with a parameter list in the declaration header.

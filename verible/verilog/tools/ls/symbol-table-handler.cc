@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -33,11 +34,14 @@
 #include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/lsp/lsp-file-utils.h"
 #include "verible/common/lsp/lsp-protocol-enums.h"
+#include "verible/common/lsp/lsp-protocol-operators.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/utf8.h"
@@ -1200,6 +1204,84 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   source.insert(first->left(contents), kCondition);
   return resolve_member(start + kCondition.size())
       .value_or(std::vector<verible::lsp::CompletionItem>{});
+}
+
+static verible::lsp::Position PositionForQualificationEdit(
+    const verible::TextStructureView &text, size_t offset) {
+  const auto &line_map = text.GetLineColumnMap();
+  const int line = line_map.LineAtOffset(offset);
+  const size_t line_start = line_map.OffsetAtLine(line);
+  const auto prefix = text.Contents().substr(line_start, offset - line_start);
+
+  // LSP columns default to UTF-16. Each four-byte UTF-8 code point
+  // contributes two code units instead of one.
+  const int surrogate_pairs =
+      std::count_if(prefix.begin(), prefix.end(),
+                    [](unsigned char byte) { return (byte & 0xf8) == 0xf0; });
+  return {.line = line,
+          .character = verible::utf8_len(prefix) + surrogate_pairs};
+}
+
+std::vector<verible::lsp::TextEdit>
+SymbolTableHandler::GetPackageQualificationEdits(
+    const verible::TextStructureView &text, const verible::lsp::Range &range) {
+  if (!curr_project_ || range.end < range.start) return {};
+  Prepare();
+
+  const auto &tokens = text.GetTokenStreamView();
+  const absl::string_view contents = text.Contents();
+
+  // The same source token can be indexed in more than one context via
+  // includes. Edit it only if all its bindings agree on the qualifier.
+  std::map<verible::lsp::Position, absl::string_view> qualifiers;
+  symbol_table_->Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
+    for (const auto &reference : scope.Value().local_references_to_bind) {
+      if (reference.Empty()) continue;
+      const auto &component = reference.components->Value();
+      const absl::string_view identifier = component.identifier;
+      if (identifier.empty() || !text.ContainsText(identifier)) continue;
+      const size_t offset = identifier.data() - contents.data();
+      const verible::lsp::Range token_range = {
+          .start = PositionForQualificationEdit(text, offset),
+          .end = PositionForQualificationEdit(text, offset + identifier.size()),
+      };
+      if (!verible::lsp::rangeOverlap(range, token_range)) continue;
+
+      // Check the source spelling as well. The symbol table can record a
+      // reference as a root even after a special qualifier such as $unit::.
+      const auto token =
+          std::lower_bound(tokens.begin(), tokens.end(), offset,
+                           [&](auto candidate, size_t pos) {
+                             return std::cmp_less(candidate->left(contents), pos);
+                           });
+      if (token == tokens.end() ||
+          (*token)->text().data() != identifier.data() ||
+          (*token)->text().size() != identifier.size()) {
+        continue;
+      }
+      if (token != tokens.begin()) {
+        const int preceding = (*std::prev(token))->token_enum();
+        if (preceding == TK_SCOPE_RES || preceding == '.') continue;
+      }
+
+      const absl::string_view package = GetPackageQualifier(component, scope);
+      const auto [it, inserted] =
+          qualifiers.try_emplace(token_range.start, package);
+      if (!inserted && it->second != package) it->second = {};
+    }
+  });
+
+  std::vector<verible::lsp::TextEdit> edits;
+  for (const auto &[position, package] : qualifiers) {
+    if (package.empty()) continue;
+    // A SystemVerilog escaped identifier needs a whitespace terminator.
+    edits.push_back({
+        .range = {.start = position, .end = position},
+        .newText =
+            absl::StrCat(package, package.starts_with('\\') ? " ::" : "::"),
+    });
+  }
+  return edits;
 }
 
 void SymbolTableHandler::Prepare() {
