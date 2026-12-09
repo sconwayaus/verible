@@ -7406,6 +7406,7 @@ TEST_F(BuildSymbolTableTest, AnonymousEnumTypeData) {
   const SymbolTableNode &anon_enum(found->second);
   const SymbolInfo &anon_enum_info(anon_enum.Value());
   EXPECT_EQ(anon_enum_info.metatype, SymbolMetaType::kEnumType);
+  EXPECT_TRUE(anon_enum_info.defining_typedef.empty());
   EXPECT_TRUE(anon_enum_info.local_references_to_bind.empty());
 
   // Enum has two members.
@@ -9891,7 +9892,7 @@ interface bus_if #(parameter int WIDTH = 4)(input logic clk);
   wire net_member;
   logic [WIDTH-1:0] data;
   localparam int LIMIT = WIDTH;
-  typedef enum logic {IDLE, BUSY} state_t;
+  typedef enum logic {IDLE = 1'b0, BUSY} state_t;
   state_t state = IDLE;
   function int fetch(input int index);
     int local_copy;
@@ -9941,6 +9942,12 @@ endmodule
   ASSERT_TRUE(build_diagnostics.empty()) << build_diagnostics.front();
 
   MUST_ASSIGN_LOOKUP_SYMBOL(bus, symbol_table.Root(), "bus_if");
+  MUST_ASSIGN_LOOKUP_SYMBOL(idle_alias, bus, "IDLE");
+  const auto *idle = GetEnumConstantDeclaration(idle_alias);
+  ASSERT_NE(idle, nullptr);
+  EXPECT_EQ(idle->Parent()->Value().defining_typedef, "state_t");
+  ASSERT_NE(idle->Value().initializer, nullptr);
+  EXPECT_EQ(verible::StringSpanOfSymbol(*idle->Value().initializer), "1'b0");
   for (const auto &[name, metatype] :
        std::initializer_list<std::pair<std::string_view, SymbolMetaType>>{
            {"clk", SymbolMetaType::kDataNetVariableInstance},
