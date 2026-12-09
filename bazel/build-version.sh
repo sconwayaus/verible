@@ -13,8 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Invoke bazel with --workspace_status_command=bazel/build-version.py to get
-# this invoked and populate bazel-out/volatile-status.txt
+# .bazelrc runs this as the workspace status command. Bazel uses STABLE_ keys
+# to regenerate the version header when repository metadata changes.
 
 # Get commit timestamp from git if available, otherwise attempt to get
 # from COMMIT_TIMESTAMP or GIT_DATE environment variable.
@@ -24,15 +24,12 @@ if [ -z "${OUTPUT_COMMIT_TIMESTAMP}" ]; then
 fi
 
 if [ ! -z "${OUTPUT_COMMIT_TIMESTAMP}" ]; then
-  echo "COMMIT_TIMESTAMP ${OUTPUT_COMMIT_TIMESTAMP}"
+  echo "STABLE_COMMIT_TIMESTAMP ${OUTPUT_COMMIT_TIMESTAMP}"
 elif [ ! -z "${GIT_DATE}" ]; then  # legacy environment variable only fallback
-  echo "GIT_DATE \"${GIT_DATE}\""
+  echo "STABLE_GIT_DATE \"${GIT_DATE}\""
 fi
 
-OUTPUT_GIT_DESCRIBE="$(git describe 2>/dev/null)"
-if [ -z "${OUTPUT_GIT_DESCRIBE}" ]; then
-  OUTPUT_GIT_DESCRIBE="${GIT_VERSION}"
-fi
+OUTPUT_GIT_DESCRIBE="${GIT_VERSION:-$(git describe 2>/dev/null)}"
 if [ ! -z "${OUTPUT_GIT_DESCRIBE}" ]; then
-  echo "GIT_DESCRIBE \"${OUTPUT_GIT_DESCRIBE}\""
+  echo "STABLE_GIT_DESCRIBE \"${OUTPUT_GIT_DESCRIBE}\""
 fi

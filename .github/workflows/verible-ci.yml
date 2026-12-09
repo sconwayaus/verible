@@ -388,19 +388,29 @@ jobs:
     - name: Debug bazel directory settings
       run: bazel.exe info
 
+    - name: Determine release version
+      run: |
+        $version = bash .github/bin/release-version.sh
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "GIT_VERSION=$version" >> $env:GITHUB_ENV
+
     - name: Run Tests
       run: bazel.exe test --keep_going --noshow_progress --test_output=errors //...
 
     - name: Build Verible Binaries
       run: |
         bazel.exe build --keep_going --noshow_progress -c opt :install-binaries
-        # Litmus test
-        bazel-bin/verible/verilog/tools/syntax/verible-verilog-syntax --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $versionOutput = bazel-bin/verible/verilog/tools/syntax/verible-verilog-syntax --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $versionOutput | Write-Output
+        if ($versionOutput -cnotcontains "Version`t$env:GIT_VERSION") {
+          throw "Expected embedded version $env:GIT_VERSION"
+        }
 
     - name: Prepare release
       run: |
-        $VERSION = bash .github/bin/release-version.sh
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $VERSION = $env:GIT_VERSION
         bash .github/bin/simple-install.sh "c:/verible-${VERSION}-win64"
         7z a "verible-sconwayaus-${VERSION}-win64.zip" "c:/verible-${VERSION}-win64"
 
