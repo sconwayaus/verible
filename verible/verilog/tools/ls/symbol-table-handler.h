@@ -17,6 +17,7 @@
 #define VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,11 +64,12 @@ class SymbolTableHandler {
     bool markdown = false;
   };
 
-  // Completes package imports or member names at the current buffer position.
+  // Completes names visible at the current buffer position.
   std::vector<verible::lsp::CompletionItem> Complete(
       const verible::lsp::CompletionParams &params,
       const BufferTrackerContainer &parsed_buffers,
-      CompletionCapabilities capabilities);
+      CompletionCapabilities capabilities,
+      const std::function<bool()> &obsolete);
 
   std::optional<verible::lsp::SignatureHelp> GetSignatureHelp(
       const verible::lsp::TextDocumentPositionParams &params,

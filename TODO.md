@@ -110,6 +110,12 @@
 
   Implemented on `lsp_package_enum_completion` using packages from the project symbol table.
 
+- [x] Complete visible SystemVerilog names with declaration details in unsaved buffers.
+
+  Branch `lsp_scope_completion` builds on `lsp_completion_metadata`.
+  See the [completion coverage table](verible/verilog/tools/ls/README.md#systemverilog-completion)
+  for supported contexts and remaining parser and project index gaps.
+
 - [x] Add SystemVerilog member completion to the language server.
 
   Feature branch `lsp_member_completion` uses the interface indexing and package re-export branches. The LSP regressions cover member edits and Go to Definition through modports, typedefs, and indexed access with unsaved source across multiple files.
