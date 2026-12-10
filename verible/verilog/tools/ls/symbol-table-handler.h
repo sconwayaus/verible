@@ -42,6 +42,14 @@ namespace verilog {
 // Looks for FileList file for SymbolTableHandler
 std::string FindFileList(std::string_view current_dir);
 
+// Returns the source header of a function or task declaration or prototype.
+const verible::SyntaxTreeNode *GetSubroutineHeader(
+    const verible::Symbol *declaration);
+
+// Returns the raw comments directly above a declaration, in source order.
+std::vector<std::string_view> GetLeadingDeclarationComments(
+    const SymbolInfo &info, std::string_view declaration);
+
 // A class interfacing the SymbolTable with the LSP messages.
 // It manages the SymbolTable and its necessary components,
 // and provides such information as symbol definitions

@@ -1172,6 +1172,114 @@ endmodule
             "Type: rv32i_package::Trap_Cause_t\n\n---");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsSignaturesAndComments) {
+  constexpr std::string_view package_content = R"(package decoder_pkg;
+  typedef struct packed { logic valid; } Decode_t;
+  typedef logic [31:0] word_t;
+  // Description for a different section.
+  // ---- Decoder helpers
+  // -- Decode the instruction.
+  // -- Return the decoded fields.
+  function automatic Decode_t decode_instruction(input word_t instruction);
+    return '0;
+  endfunction
+
+  /**
+   * Copy the input word.
+   *
+   * Store it in the output argument.
+   */
+  task automatic transfer(input word_t value, output word_t result);
+    result = value;
+  endtask
+
+  // This describes the variable.
+  int scratch; // This is trailing.
+  int untouched;
+
+  // This comment is detached by a blank line.
+
+  task legacy;
+    input word_t value;
+    output word_t result;
+    result = value;
+  endtask
+endpackage
+)";
+  constexpr std::string_view module_content = R"(module top;
+  import decoder_pkg::*;
+  Decode_t decoded;
+  word_t word_out;
+  initial begin
+    decoded = decode_instruction('0);
+    transfer('0, word_out);
+    legacy('0, word_out);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "decoder_pkg.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package(
+      root_dir, package_content, "decoder_pkg.sv");
+  const verible::file::testing::ScopedTestFile module(root_dir, module_content,
+                                                      "top.sv");
+  const std::string module_uri = PathToLSPUri(module.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(module_uri, module_content)));
+  GetResponse();
+
+  struct HoverCase {
+    int line;
+    int column;
+    std::string_view contents;
+    std::string_view excluded;
+  };
+  const HoverCase calls[] = {
+      {5, 14,
+       "function automatic Decode_t decode_instruction(input word_t "
+       "instruction);\n```\n\n---\n\nType: Decode_t\n\n"
+       "Defined as: typedef struct packed\n\n---\n\n"
+       "Decode the instruction.\nReturn the decoded fields.",
+       "Description for a different section."},
+      {6, 4,
+       "```systemverilog\ntask automatic transfer(input word_t value, "
+       "output word_t result);\n```\n\n"
+       "Copy the input word.\n\nStore it in the output argument.",
+       "result = value;"},
+      {7, 4,
+       "```systemverilog\ntask legacy;\n  input word_t value;\n"
+       "  output word_t result;\n```",
+       "This comment is detached"},
+  };
+  int request_id = 2;
+  for (const auto &test : calls) {
+    SCOPED_TRACE(test.contents);
+    ASSERT_OK(SendRequest(
+        HoverRequest(module_uri, request_id++, test.line, test.column)));
+    const auto response = json::parse(GetResponse());
+    const verible::lsp::Hover hover = response["result"];
+    EXPECT_TRUE(absl::StrContains(hover.contents.value, test.contents))
+        << hover.contents.value;
+    EXPECT_FALSE(absl::StrContains(hover.contents.value, test.excluded))
+        << hover.contents.value;
+  }
+
+  const std::string package_uri = PathToLSPUri(package.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_content)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id++, 21, 6)));
+  const auto scratch =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_TRUE(absl::StrContains(scratch.contents.value,
+                                "This describes the variable."));
+  EXPECT_FALSE(absl::StrContains(scratch.contents.value, "This is trailing."));
+
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 22, 6)));
+  const auto untouched =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(untouched.contents.value,
+            "### variable untouched\n\n---\n\nType: int\n\n---");
+}
+
 // Checks if the hover appears on "end" token when block name is available
 TEST_F(VerilogLanguageServerSymbolTableTest, HoverOverEnd) {
   std::string_view filelist_content = "mod.v\n";

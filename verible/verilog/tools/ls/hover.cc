@@ -21,8 +21,11 @@
 #include <string>
 #include <string_view>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
 #include "verible/common/lsp/lsp-protocol.h"
+#include "verible/common/strings/comment-utils.h"
 #include "verible/common/text/concrete-syntax-leaf.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
@@ -178,6 +181,77 @@ std::string HoverSymbolDetails(const SymbolTableNode &symbol) {
   return details;
 }
 
+std::string HoverSubroutineSignature(const Symbol *declaration) {
+  const auto *header = GetSubroutineHeader(declaration);
+  if (!header) return {};
+  std::string signature(verible::StringSpanOfSymbol(*header));
+
+  // Legacy functions and tasks declare their arguments in the body.
+  const auto *items =
+      verible::GetSubtreeAsNode(*declaration, NodeEnum::kFunctionDeclaration, 1,
+                                NodeEnum::kFunctionItemList);
+  if (!items) {
+    items = verible::GetSubtreeAsNode(*declaration, NodeEnum::kTaskDeclaration,
+                                      1, NodeEnum::kStatementList);
+  }
+  if (items) {
+    for (const auto &item : items->children()) {
+      const auto *node = verible::MaybeNode(item.get());
+      if (node && node->MatchesTag(NodeEnum::kTFPortDeclaration)) {
+        absl::StrAppend(&signature, "\n  ", verible::StringSpanOfSymbol(*node));
+      }
+    }
+  }
+  return signature;
+}
+
+std::string_view StripLineComment(std::string_view comment) {
+  auto text = verible::StripCommentAndSpacePadding(comment);
+  if (text == "--") return {};
+  if (text.starts_with("-- ")) {
+    text.remove_prefix(3);
+  }
+  return text;
+}
+
+std::string HoverDocumentation(const SymbolInfo &info) {
+  const auto *declaration =
+      info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
+  if (!declaration) return {};
+  const auto comments = GetLeadingDeclarationComments(
+      info, verible::StringSpanOfSymbol(*declaration));
+  auto first = comments.end();
+  while (first != comments.begin()) {
+    const auto comment = *(first - 1);
+    if (comment.starts_with("//") &&
+        StripLineComment(comment).starts_with("----")) {
+      break;
+    }
+    --first;
+  }
+
+  std::string documentation;
+  for (auto it = first; it != comments.end(); ++it) {
+    if (it != first) documentation += '\n';
+    if (it->starts_with("//")) {
+      documentation += StripLineComment(*it);
+      continue;
+    }
+    // Keep the text after the conventional leading asterisk on each line.
+    bool first_line = true;
+    for (auto line :
+         absl::StrSplit(verible::StripCommentAndSpacePadding(*it), '\n')) {
+      if (!first_line) documentation += '\n';
+      first_line = false;
+      line = absl::StripLeadingAsciiWhitespace(line);
+      if (line == "*") line = {};
+      if (line.starts_with("* ")) line.remove_prefix(2);
+      documentation += absl::StripTrailingAsciiWhitespace(line);
+    }
+  }
+  return std::string(absl::StripAsciiWhitespace(documentation));
+}
+
 // Finds names/labels of named blocks
 class FindBeginLabel : public TreeContextVisitor {
  public:
@@ -297,9 +371,22 @@ class HoverBuilder {
     }
     response->contents.value =
         absl::StrCat("### ", HoverSymbolKind(*node), " ", symbol, "\n\n");
+    const auto signature =
+        HoverSubroutineSignature(node->Value().syntax_origin);
+    if (!signature.empty()) {
+      std::string fence = "```";
+      while (signature.find(fence) != std::string::npos) fence += '`';
+      absl::StrAppend(&response->contents.value, fence, "systemverilog\n",
+                      signature, "\n", fence, "\n\n");
+    }
     const auto details = HoverSymbolDetails(*node);
     if (!details.empty()) {
       absl::StrAppend(&response->contents.value, "---\n\n", details, "\n\n---");
+    }
+    const auto documentation = HoverDocumentation(node->Value());
+    if (!documentation.empty()) {
+      absl::StrAppend(&response->contents.value, details.empty() ? "" : "\n\n",
+                      documentation);
     }
   }
 

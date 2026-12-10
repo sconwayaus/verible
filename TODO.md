@@ -122,7 +122,7 @@
 
   Branch `lsp_hover_details` uses the enum typedef metadata from `lsp_completion_metadata`.
   Hover also shows declared port directions and types, aggregate typedef kinds,
-  and unpacked dimensions.
+  unpacked dimensions, function and task signatures, and leading declaration comments.
 
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 

@@ -150,6 +150,7 @@ cc_library(
         ":lsp-parse-buffer",
         ":symbol-table-handler",
         "//verible/common/lsp:lsp-protocol",
+        "//verible/common/strings:comment-utils",
         "//verible/common/text:concrete-syntax-leaf",
         "//verible/common/text:concrete-syntax-tree",
         "//verible/common/text:symbol",

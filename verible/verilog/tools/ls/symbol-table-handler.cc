@@ -293,6 +293,26 @@ const SymbolTableNode *SymbolTableHandler::ScanSymbolTreeForDefinition(
   return nullptr;
 }
 
+const verible::SyntaxTreeNode *GetSubroutineHeader(
+    const verible::Symbol *declaration) {
+  const auto *node = verible::MaybeNode(declaration);
+  if (!node) return nullptr;
+  switch (static_cast<NodeEnum>(node->Tag().tag)) {
+    case NodeEnum::kFunctionDeclaration:
+      return GetFunctionHeader(*node);
+    case NodeEnum::kFunctionPrototype:
+      return GetFunctionPrototypeHeader(*node);
+    case NodeEnum::kTaskDeclaration:
+      return GetTaskHeader(*node);
+    case NodeEnum::kTaskPrototype:
+      return GetTaskPrototypeHeader(*node);
+    case NodeEnum::kClassConstructorPrototype:
+      return node;
+    default:
+      return nullptr;
+  }
+}
+
 namespace {
 
 struct SubroutineCall {
@@ -341,13 +361,12 @@ std::optional<SubroutineSignature> GetSubroutineSignature(
   const auto *declaration = verible::MaybeNode(info.syntax_origin);
   if (!declaration) return std::nullopt;
 
-  const verible::SyntaxTreeNode *header = nullptr;
+  const auto *header = GetSubroutineHeader(declaration);
+  if (!header) return std::nullopt;
   const verible::Symbol *group = nullptr;
   if (declaration->MatchesTag(NodeEnum::kFunctionDeclaration)) {
-    header = GetFunctionHeader(*declaration);
     group = GetFunctionHeaderFormalPortsGroup(*header);
   } else if (declaration->MatchesTag(NodeEnum::kTaskDeclaration)) {
-    header = GetTaskHeader(*declaration);
     group = verible::GetSubtreeAsSymbol(*header, NodeEnum::kTaskHeader, 4);
   }
   if (!group) return std::nullopt;
@@ -843,15 +862,15 @@ static std::string_view AggregateTypePrefix(const SymbolTableNode *type) {
               : std::string_view{};
 }
 
-static void AppendCompletionComments(const SymbolInfo &info,
-                                     std::string_view declaration,
-                                     std::string *documentation) {
+std::vector<std::string_view> GetLeadingDeclarationComments(
+    const SymbolInfo &info, std::string_view declaration) {
   const auto *text =
       info.file_origin ? info.file_origin->GetTextStructure() : nullptr;
-  if (!text || !text->ContainsText(declaration)) return;
+  if (!text || declaration.empty() || !text->ContainsText(declaration)) {
+    return {};
+  }
   const auto contents = text->Contents();
   const auto start = declaration.data() - contents.data();
-  const auto end = start + declaration.size();
   const auto before = text->TokenRangeSpanningOffsets(0, start);
   std::vector<std::string_view> leading;
   size_t next = start;
@@ -876,12 +895,25 @@ static void AppendCompletionComments(const SymbolInfo &info,
              .empty()) {
       break;
     }
-    leading.push_back(verible::StripCommentAndSpacePadding(token.text()));
+    leading.push_back(token.text());
     next = left;
   }
-  for (const auto comment : verible::reversed_view(leading)) {
-    absl::StrAppend(documentation, "\n\n", comment);
+  std::reverse(leading.begin(), leading.end());
+  return leading;
+}
+
+static void AppendCompletionComments(const SymbolInfo &info,
+                                     std::string_view declaration,
+                                     std::string *documentation) {
+  const auto *text =
+      info.file_origin ? info.file_origin->GetTextStructure() : nullptr;
+  if (!text || !text->ContainsText(declaration)) return;
+  for (const auto comment : GetLeadingDeclarationComments(info, declaration)) {
+    absl::StrAppend(documentation, "\n\n",
+                    verible::StripCommentAndSpacePadding(comment));
   }
+  const auto contents = text->Contents();
+  const auto end = declaration.data() - contents.data() + declaration.size();
   const auto following = text->TokenRangeSpanningOffsets(end, contents.size());
   bool allow_enum_separator = info.metatype == SymbolMetaType::kEnumConstant;
   for (const auto &token : following) {
