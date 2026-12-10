@@ -1035,6 +1035,173 @@ endmodule
   ASSERT_TRUE(absl::StrContains(hover.contents.value, "Direction: output"));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsModuleDocumentation) {
+  constexpr std::string_view definitions = R"sv(
+// TITLE: First design
+// SUMMARY: A description that
+//          wraps to the next line.
+// ----------------------------
+// -- first_module
+// ----------------------------
+// CPU cycles are counted here.
+//
+// A new paragraph.
+// 1. First
+// 2. Second
+//     a. Nested
+//         C. Deeply nested
+//     b. Nested sibling
+// 3. Third
+//
+// - First bullet
+//     • Nested bullet
+//         + Deeply nested bullet
+// - Second bullet
+//
+// TIMING DIAGRAM:
+// @hdlmetadata ignored
+// @hdlwave-begin
+//        ┌─┐
+// clk  ──┘ └──
+//
+// 1. Timing annotation
+// @hdlwave-end
+// BLOCK DIAGRAM:
+// @hdlblock-begin
+//   ┌───┐
+//   └───┘
+// @hdlblock-end
+// PARAMETERS:
+// @hdltable-begin
+//   │ A │
+// @hdltable-end
+// INSTANTIATION TEMPLATE:
+// first_module dut (
+//     .clk (clk));
+// ----------------------------
+`default_nettype none
+
+package definitions_pkg;
+endpackage
+import definitions_pkg::*;
+`define UNRELATED_VALUE 0
+`include "empty.svh"
+
+// Unrelated comment before first module.
+module first_module(input wire clk);
+endmodule
+
+// This comment is separated from the second module.
+
+/**
+ * OVERVIEW: The second design.
+ *
+ * Uses the same format.
+ * - Entry
+ *     • Nested entry
+ */
+module second_module;
+endmodule
+
+// Separated from the third module.
+
+module third_module;
+endmodule
+)sv";
+  constexpr std::string_view consumer = R"(module consumer(input wire clk);
+  first_module first_instance(.clk(clk));
+  second_module second_instance();
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "definitions.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(root_dir, "\n",
+                                                      "empty.svh");
+  const verible::file::testing::ScopedTestFile definition_file(
+      root_dir, definitions, "definitions.sv");
+  const verible::file::testing::ScopedTestFile consumer_file(root_dir, consumer,
+                                                             "consumer.sv");
+  const std::string definition_uri = PathToLSPUri(definition_file.filename());
+  const std::string consumer_uri = PathToLSPUri(consumer_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(consumer_uri, consumer)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(consumer_uri, 2, 1, 3)));
+  const auto first =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(first.contents.value,
+            "### module first_module\n\n"
+            "**TITLE:** First design\n\n"
+            "**SUMMARY:** A description that\n"
+            "wraps to the next line.\n\n"
+            "first_module\n\n"
+            "CPU cycles are counted here.\n\n"
+            "A new paragraph.\n\n"
+            "1. First\n"
+            "2. Second\n"
+            "   1. Nested\n\n"
+            "      3. Deeply nested\n"
+            "   2. Nested sibling\n"
+            "3. Third\n\n"
+            "- First bullet\n"
+            "  - Nested bullet\n"
+            "    - Deeply nested bullet\n"
+            "- Second bullet\n\n"
+            "#### TIMING DIAGRAM\n\n"
+            "```\n"
+            "       ┌─┐\n"
+            "clk  ──┘ └──\n\n"
+            "1. Timing annotation\n"
+            "```\n\n"
+            "#### BLOCK DIAGRAM\n\n"
+            "```\n"
+            "  ┌───┐\n"
+            "  └───┘\n"
+            "```\n\n"
+            "#### PARAMETERS\n\n"
+            "```\n"
+            "  │ A │\n"
+            "```\n\n"
+            "#### INSTANTIATION TEMPLATE\n\n"
+            "```systemverilog\n"
+            "first_module dut (\n"
+            "    .clk (clk));\n"
+            "```");
+
+  ASSERT_OK(SendRequest(HoverRequest(consumer_uri, 3, 2, 3)));
+  const auto second =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(second.contents.value,
+            "### module second_module\n\n"
+            "**OVERVIEW:** The second design.\n\n"
+            "Uses the same format.\n\n"
+            "- Entry\n"
+            "  - Nested entry");
+
+  ASSERT_OK(SendRequest(DidOpenRequest(definition_uri, definitions)));
+  GetResponse();
+  struct DeclarationHover {
+    std::string_view declaration;
+    std::string_view expected;
+  };
+  const DeclarationHover cases[] = {
+      {"module first_module", first.contents.value},
+      {"module second_module", second.contents.value},
+      {"module third_module", "### module third_module\n\n"},
+  };
+  int id = 4;
+  for (const auto &test : cases) {
+    const auto offset = definitions.find(test.declaration);
+    ASSERT_NE(offset, std::string_view::npos);
+    const int line =
+        std::count(definitions.begin(), definitions.begin() + offset, '\n');
+    ASSERT_OK(SendRequest(HoverRequest(definition_uri, id++, line, 7)));
+    const auto hover =
+        json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+    EXPECT_EQ(hover.contents.value, test.expected);
+  }
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsPortTypesAndArrayShape) {
   constexpr std::string_view source = R"(interface rv32i_imem_interface;
   logic valid;
