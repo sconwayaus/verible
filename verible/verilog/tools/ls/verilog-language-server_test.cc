@@ -2496,7 +2496,8 @@ endmodule
                          std::string_view label_detail,
                          std::string_view description,
                          std::string_view declaration = "",
-                         std::string_view comment = "") {
+                         std::string_view comment = "",
+                         std::string_view suffix = "") {
     SCOPED_TRACE(expression);
     const auto label = expression.substr(expression.find_last_of(".: ") + 1);
     const auto start =
@@ -2523,7 +2524,7 @@ endmodule
                                 label)));
     EXPECT_EQ(
         item["textEdit"],
-        (json{{"newText", label},
+        (json{{"newText", absl::StrCat(label, suffix)},
               {"range",
                {{"start", {{"line", first.line}, {"character", first.column}}},
                 {"end", {{"line", last.line}, {"character", last.column}}}}}}));
@@ -2572,7 +2573,7 @@ endmodule
   check("control_pkg::controller", CompletionItemKind::kClass, "",
         "control_pkg");
   check("control_pkg::calculate_crc", CompletionItemKind::kFunction,
-        "(logic [31:0] data)", "control_pkg");
+        "(logic [31:0] data)", "control_pkg", "", "", "()");
   check("dut.clk_in", CompletionItemKind::kProperty, " logic", "input");
   check("dut.data_out", CompletionItemKind::kProperty, " logic [31:0]",
         "output");
@@ -2582,7 +2583,8 @@ endmodule
         " control_pkg::state_t", "local");
   check("dut.DATA_WIDTH", CompletionItemKind::kConstant, " = 32", "parameter");
   check("dut.MAX_COUNT", CompletionItemKind::kConstant, " = 255", "localparam");
-  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task");
+  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task", "", "",
+        "()");
   check("dut.iface", CompletionItemKind::kInterface, " control_if", "device");
 }
 
@@ -2865,12 +2867,16 @@ endmodule
       const bool append_index =
           indexed_scope &&
           !expression.substr(end_in_expression).starts_with('[');
+      const bool append_call =
+          (labels[i] == "start" || labels[i] == "status") &&
+          !expression.substr(end_in_expression).starts_with('(');
       const bool snippet = append_index && SupportsCompletionSnippets();
       const std::string expected_label =
           absl::StrCat(labels[i], indexed_scope ? "[]" : "");
       const std::string expected_edit = absl::StrCat(
           snippet && labels[i] == "bank$lanes" ? "bank\\$lanes" : labels[i],
-          snippet ? "[$1]$0" : (append_index ? "[]" : ""));
+          snippet ? "[$1]$0" : (append_index ? "[]" : ""),
+          append_call ? "()" : "");
       if (indexed_scope) {
         EXPECT_EQ(result[i]["filterText"], json(labels[i]));
       } else {
@@ -2997,6 +3003,7 @@ endmodule
                     "monitor_cover_seq", "monitor_prop", "monitor_ready",
                     "monitor_restrict", "monitor_seq"});
   check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.sta(1);", 11, 8, 11, 1, {"start", "status"});
   check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
   check_completion("u_child.ba;", 10, 8, 10, 1, {"bank$lanes"});
   check_completion("u_child.la[7].active;", 10, 8, 10, 1, {"lane"});
@@ -3267,7 +3274,8 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
   const auto complete = [&](std::string source, std::string_view name,
                             std::string_view type, CompletionItemKind kind,
                             int prefix, int suffix = 0,
-                            std::string_view definition = "") {
+                            std::string_view definition = "",
+                            std::string_view insertion_suffix = "") {
     SCOPED_TRACE(source);
     const size_t offset = source.find('@');
     ASSERT_NE(offset, std::string::npos);
@@ -3291,7 +3299,7 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
     EXPECT_EQ(item["kind"], static_cast<int>(kind));
     EXPECT_EQ(item["detail"], json(type));
     const json expected = {
-        {"newText", name},
+        {"newText", absl::StrCat(name, insertion_suffix)},
         {"range",
          {{"start",
            {{"line", cursor.line}, {"character", cursor.column - prefix}}},
@@ -3318,6 +3326,28 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
   };
 
   using Kind = CompletionItemKind;
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "logic", Kind::kVariable, 4);
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  bit executed;\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "bit", Kind::kVariable, 4);
+  complete(
+      "module probe; logic executed; typedef logic exec_type;\n"
+      "always_comb begin\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "exec_type", "typedef logic exec_type;", Kind::kText, 4);
   complete(
       "module probe; logic [15:0] count_total; int value;\n"
       "initial value = cou@BAD; endmodule\n",
@@ -3379,6 +3409,43 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
       "module probe; int \\count-long ; int value;\n"
       "initial value = \\cou@ ; endmodule\n",
       "\\count-long", "int", Kind::kVariable, 4);
+  complete(
+      "module probe; task reset_all(); endtask\n"
+      "initial reset_a@; endmodule\n",
+      "reset_all", "task reset_all();", Kind::kMethod, 7, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@BAD /* arguments follow */ (1); endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 3);
+  complete(
+      "module probe; function int \\calc-value (input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = \\calc-@ ; endmodule\n",
+      "\\calc-value", "function int \\calc-value (input int value);",
+      Kind::kFunction, 6, 0, "", " ()");
+  complete(
+      "package routines; function int calculate(input int value);\n"
+      "  return value; endfunction endpackage\n"
+      "module probe; import routines::calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return calc@ + value; endfunction endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module device; task worker(); static int state; endtask endmodule\n"
+      "module probe; device dut(); wire result = dut.wor@.state; endmodule\n",
+      "worker", "task worker();", Kind::kMethod, 3);
   complete(
       "interface probe; wire count_net; int value;\n"
       "initial value = cou@; endinterface\n",
@@ -3975,7 +4042,11 @@ endmodule
           ASSERT_TRUE(item["kind"].is_number_integer()) << item;
           EXPECT_EQ(item["kind"], static_cast<int>(expected_kind)) << item;
           labels.push_back(item["label"]);
-          EXPECT_EQ(item["textEdit"]["newText"], item["label"]);
+          const auto label = item["label"].get<std::string_view>();
+          const bool callable = expected_kind == CompletionItemKind::kMethod ||
+                                expected_kind == CompletionItemKind::kFunction;
+          EXPECT_EQ(item["textEdit"]["newText"],
+                    absl::StrCat(label, callable ? "()" : ""));
         }
         EXPECT_EQ(labels, expected);
       };
@@ -4149,7 +4220,10 @@ endmodule
       ASSERT_TRUE(result.front()["kind"].is_number_integer());
       EXPECT_EQ(result.front()["kind"], wire_kind);
       EXPECT_EQ(result.front()["sortText"], absl::StrCat("0", name));
-      EXPECT_EQ(result.front()["textEdit"]["newText"], json(name));
+      const bool callable =
+          wire_kind == static_cast<int>(CompletionItemKind::kMethod);
+      EXPECT_EQ(result.front()["textEdit"]["newText"],
+                absl::StrCat(name, callable ? "()" : ""));
       EXPECT_EQ(
           result.front()["textEdit"]["range"],
           (json{

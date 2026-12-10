@@ -47,6 +47,9 @@ declaration of the same name takes precedence in its scope. Completion also
 triggers after `.` and `::`, and after a space or comma in a package import.
 The edit replaces the identifier under the cursor, including any suffix to
 the right of the cursor. It preserves the receiver and surrounding code.
+Function, task, and built-in method completions insert `()` in call positions
+where the argument list is missing. The server includes the parentheses in
+the completion edit, so this works in editors without snippet support.
 
 Completion uses the latest editor buffer and the same symbol table used for
 Go to Definition. A `verible.filelist` enables lookup in closed project files.

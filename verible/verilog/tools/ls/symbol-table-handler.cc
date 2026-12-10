@@ -1388,7 +1388,8 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
       (next_kind == '.' || next_kind == TK_SCOPE_RES)) {
     return {};
   }
-  const auto make_items = [&](const CompletionReference &reference) {
+  const auto make_items = [&](const CompletionReference &reference)
+      -> std::optional<std::vector<verible::lsp::CompletionItem>> {
     std::vector<verible::lsp::CompletionItem> items;
     if (obsolete()) return items;
     const auto *receiver = reference.component.Parent();
@@ -1405,12 +1406,34 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
         : after_dot       ? GetMemberCandidates(*receiver, reference.context)
                     : GetScopeCompletionCandidates(reference.context, component,
                                                    qualifier, prefix);
+    // A routine name can also appear in an import, a type, or a path into
+    // the routine's scope. Keep those references and existing calls intact.
+    const bool call_position =
+        !named_association && !component.is_type_reference &&
+        !(receiver &&
+          receiver->Value().ref_type == ReferenceType::kPackageImport) &&
+        next_kind != '(' && next_kind != '.' && next_kind != TK_SCOPE_RES &&
+        next_kind != '[' && next_kind != '=';
     for (const auto &candidate : candidates) {
       const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;
+      const auto kind = GetCompletionKind(candidate);
+      // Inside its body, an unqualified function name can refer to the
+      // implicit return variable.
+      const bool function_result =
+          kind == CompletionItemKind::kFunction && !after_dot && !after_scope &&
+          (&reference.context == candidate.declaration ||
+           reference.context.HasAncestor(candidate.declaration));
+      const bool append_call = call_position && !function_result &&
+                               (kind == CompletionItemKind::kFunction ||
+                                kind == CompletionItemKind::kMethod);
+      const bool indexed_scope =
+          candidate.declaration && candidate.declaration->Value().metatype ==
+                                       SymbolMetaType::kGenerateLoop;
+      const bool append_index = indexed_scope && next_kind != '[';
       verible::lsp::CompletionItem item{
           .label = std::string(name),
-          .kind = static_cast<int>(GetCompletionKind(candidate)),
+          .kind = static_cast<int>(kind),
           .sortText = "0" + std::string(name),
           .textEdit = {.range = edit_range, .newText = std::string(name)},
       };
@@ -1430,18 +1453,16 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
         AddCompletionMetadata(*candidate.declaration, capabilities, &item,
                               plain_data);
       }
-      if (name.starts_with('\\') && needs_escape_terminator) {
+      if (name.starts_with('\\') &&
+          (needs_escape_terminator || append_call || append_index)) {
         item.textEdit.newText += ' ';
       }
-      if (candidate.declaration && candidate.declaration->Value().metatype ==
-                                       SymbolMetaType::kGenerateLoop) {
+      if (append_call) item.textEdit.newText += "()";
+      if (indexed_scope) {
         item.label += "[]";
         item.filterText = name;
         item.has_filterText = true;
-        if (next_kind != '[') {
-          if (name.starts_with('\\') && !needs_escape_terminator) {
-            item.textEdit.newText += ' ';
-          }
+        if (append_index) {
           if (capabilities.snippets) {
             std::string snippet;
             for (const char ch : item.textEdit.newText) {
@@ -1474,17 +1495,26 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
             .textEdit = {.range = edit_range, .newText = std::string(keyword)},
         });
       }
+      // A name on its own line can be parsed as the type of a variable on
+      // the next line. Without a matching type, retry with a statement
+      // terminator after the name.
+      if (items.empty() && next_on_later_line &&
+          (next_kind == SymbolIdentifier || next_kind == EscapedIdentifier)) {
+        return std::nullopt;
+      }
     }
     return items;
   };
 
+  bool retry_as_statement = false;
   if (has_member && text.SyntaxTree()) {
     Prepare();
     if (obsolete()) return {};
     if (const auto ref = FindCompletionReference(symbol_table_->Root(),
                                                  contents.substr(start, length),
                                                  reference_type)) {
-      return make_items(*ref);
+      if (auto items = make_items(*ref)) return std::move(*items);
+      retry_as_statement = true;
     }
   } else {
     LoadProjectFileList(curr_project_->TranslationUnitRoot());
@@ -1521,7 +1551,9 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
     return std::nullopt;
   };
 
-  if (auto items = resolve_member(start)) return std::move(*items);
+  if (!retry_as_statement) {
+    if (auto items = resolve_member(start)) return std::move(*items);
+  }
 
   if (named_association && (next_kind == ')' || next_kind == ',')) {
     // A parameter association needs parentheses even if its value is empty.
