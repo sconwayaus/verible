@@ -131,6 +131,8 @@
   for supported contexts and remaining parser and project index gaps.
   Recover an unfinished procedural assignment when the following line makes
   its partial identifier look like a type declaration.
+  Complete local and imported names in a conditional expression while its
+  false branch is missing.
   Insert parentheses when completing a function, task, or built-in method call.
 
 - [x] Add SystemVerilog member completion to the language server.
