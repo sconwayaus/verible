@@ -15,11 +15,14 @@
 
 #include "verible/verilog/tools/ls/hover.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
@@ -29,7 +32,9 @@
 #include "verible/common/text/concrete-syntax-leaf.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
+#include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
+#include "verible/common/text/token-stream-view.h"
 #include "verible/common/text/tree-context-visitor.h"
 #include "verible/common/text/tree-utils.h"
 #include "verible/common/util/casts.h"
@@ -38,6 +43,8 @@
 #include "verible/verilog/CST/type.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/symbol-table.h"
+#include "verible/verilog/analysis/verilog-project.h"
+#include "verible/verilog/parser/verilog-token-classifications.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 #include "verible/verilog/tools/ls/parameter-value.h"
@@ -149,10 +156,15 @@ const SymbolTableNode *FindAggregateType(const SymbolTableNode *declared_type) {
   return nullptr;
 }
 
-void AppendSystemVerilogBlock(std::string_view code, std::string *markdown) {
+void AppendFencedBlock(std::string_view code, std::string_view language,
+                       std::string *markdown) {
   std::string fence = "```";
   while (code.find(fence) != std::string_view::npos) fence += '`';
-  absl::StrAppend(markdown, fence, "systemverilog\n", code, "\n", fence);
+  absl::StrAppend(markdown, fence, language, "\n", code, "\n", fence);
+}
+
+void AppendSystemVerilogBlock(std::string_view code, std::string *markdown) {
+  AppendFencedBlock(code, "systemverilog", markdown);
 }
 
 void AppendWrittenValue(const SymbolInfo &info, std::string *details) {
@@ -286,10 +298,211 @@ void AppendDocumentationLine(std::string_view line,
   absl::StrAppend(documentation, line, "\n");
 }
 
+std::vector<std::string_view> GetModuleComments(const SymbolInfo &info,
+                                                const Symbol &declaration) {
+  const auto *text =
+      info.file_origin ? info.file_origin->GetTextStructure() : nullptr;
+  const auto source = verible::StringSpanOfSymbol(declaration);
+  if (!text || source.empty() || !text->ContainsText(source)) return {};
+  const auto *first_module = verible::FindFirstSubtree(
+      text->SyntaxTree().get(), [](const Symbol &symbol) {
+        const auto *node = verible::MaybeNode(&symbol);
+        return node && node->MatchesTag(NodeEnum::kModuleDeclaration);
+      });
+  if (first_module != &declaration) {
+    return GetLeadingDeclarationComments(info, source);
+  }
+
+  const auto contents = text->Contents();
+  const auto before =
+      text->TokenRangeSpanningOffsets(0, source.data() - contents.data());
+  std::vector<std::string_view> comments;
+  size_t previous_end = 0;
+  for (const auto &token : before) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind)) continue;
+    if (!IsComment(kind)) break;
+    const auto gap =
+        contents.substr(previous_end, token.left(contents) - previous_end);
+    if (!absl::StripAsciiWhitespace(gap).empty() ||
+        (!comments.empty() && std::count(gap.begin(), gap.end(), '\n') > 1)) {
+      break;
+    }
+    comments.push_back(token.text());
+    previous_end = token.right(contents);
+  }
+  return comments;
+}
+
+bool IsUppercaseHeading(std::string_view label) {
+  return std::any_of(label.begin(), label.end(), absl::ascii_isupper) &&
+         std::all_of(label.begin(), label.end(), [](char ch) {
+           return absl::ascii_isupper(ch) || absl::ascii_isdigit(ch) ||
+                  ch == ' ' || ch == '\t' || ch == '_' || ch == '-' ||
+                  ch == '/' || ch == '&';
+         });
+}
+
+// CommonMark supports decimal ordered markers and ASCII bullets. Translate
+// the additional comment markers before calculating Markdown indentation.
+std::string MarkdownListMarker(std::string_view marker) {
+  if (marker == "-" || marker == "+" || marker == "*" || marker == "•") {
+    return "-";
+  }
+  if (marker.size() < 2 || marker.size() > 10 ||
+      (marker.back() != '.' && marker.back() != ')')) {
+    return {};
+  }
+  marker.remove_suffix(1);
+  if (marker.size() == 1 && absl::ascii_isalpha(marker.front())) {
+    return absl::StrCat(absl::ascii_tolower(marker.front()) - 'a' + 1, ".");
+  }
+  if (std::all_of(marker.begin(), marker.end(), absl::ascii_isdigit)) {
+    return absl::StrCat(marker, ".");
+  }
+  return {};
+}
+
+std::string FormatModuleComments(
+    const std::vector<std::string_view> &comments) {
+  std::vector<std::string_view> lines;
+  for (const auto comment : comments) {
+    const auto body = verible::StripComment(comment);
+    if (comment.starts_with("//")) {
+      lines.push_back(body.starts_with(' ') ? body.substr(1) : body);
+      continue;
+    }
+    for (auto line : absl::StrSplit(body, '\n')) {
+      const auto trimmed = absl::StripLeadingAsciiWhitespace(line);
+      if (trimmed == "*") line = {};
+      if (trimmed.starts_with("* ")) line = trimmed.substr(2);
+      lines.push_back(line);
+    }
+  }
+
+  struct ListLevel {
+    size_t source_indent;
+    size_t markdown_indent;
+    size_t content_indent;
+  };
+  std::vector<ListLevel> list;
+  std::string markdown;
+  auto paragraph_break = [&] {
+    if (!markdown.empty() && !markdown.ends_with("\n\n")) markdown += '\n';
+  };
+  std::string code;
+  std::optional<std::string_view> code_language;
+  auto finish_code = [&] {
+    if (!code.empty()) {
+      paragraph_break();
+      code.pop_back();  // AppendFencedBlock supplies the final newline.
+      AppendFencedBlock(code, *code_language, &markdown);
+      markdown += "\n\n";
+      code.clear();
+    }
+    code_language.reset();
+  };
+
+  for (auto line : lines) {
+    line = absl::StripTrailingAsciiWhitespace(line);
+    auto trimmed = absl::StripLeadingAsciiWhitespace(line);
+    if (trimmed.starts_with("@hdl")) {
+      const auto tag = trimmed.substr(0, trimmed.find_first_of(" \t"));
+      if (tag.ends_with("-begin")) {
+        if (code_language) finish_code();
+        code_language = "";
+        list.clear();
+      } else if (tag.ends_with("-end") && code_language &&
+                 code_language->empty()) {
+        finish_code();
+      }
+      continue;
+    }
+    const auto colon = trimmed.find(':');
+    const auto label =
+        absl::StripTrailingAsciiWhitespace(trimmed.substr(0, colon));
+    const bool heading = IsUppercaseHeading(label);
+    const bool separator = trimmed.starts_with("----");
+    if (code_language) {
+      if (code_language->empty() ||
+          (!separator && !(heading && colon != trimmed.npos))) {
+        absl::StrAppend(&code, line, "\n");
+        continue;
+      }
+      finish_code();
+    }
+    if (trimmed.empty() || separator || trimmed == "--") {
+      paragraph_break();
+      if (separator) list.clear();
+      continue;
+    }
+    if (heading) {
+      paragraph_break();
+      list.clear();
+      const auto body =
+          colon == trimmed.npos
+              ? std::string_view{}
+              : absl::StripLeadingAsciiWhitespace(trimmed.substr(colon + 1));
+      if (body.empty()) {
+        absl::StrAppend(&markdown, "#### ", label, "\n\n");
+        if (label == "INSTANTIATION TEMPLATE") code_language = "systemverilog";
+      } else {
+        absl::StrAppend(&markdown, "**", label, ":** ", body, "\n");
+      }
+      continue;
+    }
+    const auto indent = line.size() - trimmed.size();
+    const auto end = trimmed.find_first_of(" \t");
+    const auto marker = end == trimmed.npos
+                            ? std::string{}
+                            : MarkdownListMarker(trimmed.substr(0, end));
+    size_t markdown_indent = 0;
+    if (!marker.empty()) {
+      while (!list.empty() && list.back().source_indent > indent)
+        list.pop_back();
+      if (!list.empty()) {
+        if (list.back().source_indent == indent) {
+          markdown_indent = list.back().markdown_indent;
+          list.pop_back();
+        } else {
+          markdown_indent = list.back().content_indent;
+          // An ordered list starting above one needs a paragraph break.
+          if (marker.ends_with('.') && marker != "1.") paragraph_break();
+        }
+      } else {
+        paragraph_break();
+      }
+      list.push_back(
+          {indent, markdown_indent, markdown_indent + marker.size() + 1});
+      absl::StrAppend(&markdown, std::string(markdown_indent, ' '), marker, " ",
+                      absl::StripLeadingAsciiWhitespace(trimmed.substr(end)),
+                      "\n");
+      continue;
+    }
+    const bool follows_list = !list.empty();
+    while (!list.empty() && list.back().source_indent >= indent)
+      list.pop_back();
+    if (follows_list && list.empty()) paragraph_break();
+    if (!list.empty()) markdown_indent = list.back().content_indent;
+    if (trimmed.starts_with("-- ")) trimmed.remove_prefix(3);
+    if (markdown_indent == 0) {
+      AppendDocumentationLine(trimmed, &markdown);
+    } else {
+      absl::StrAppend(&markdown, std::string(markdown_indent, ' '), trimmed,
+                      "\n");
+    }
+  }
+  if (code_language) finish_code();
+  return std::string(absl::StripAsciiWhitespace(markdown));
+}
+
 std::string HoverDocumentation(const SymbolInfo &info) {
   const auto *declaration =
       info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
   if (!declaration) return {};
+  if (info.metatype == SymbolMetaType::kModule) {
+    return FormatModuleComments(GetModuleComments(info, *declaration));
+  }
   const auto comments = GetLeadingDeclarationComments(
       info, verible::StringSpanOfSymbol(*declaration));
   auto last = comments.end();
