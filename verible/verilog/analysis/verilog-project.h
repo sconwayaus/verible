@@ -330,6 +330,10 @@ class VerilogProject {
   void UpdateFileContents(std::string_view path,
                           const verilog::VerilogAnalyzer *parsed);
 
+  const std::vector<std::string> &IncludePaths() const {
+    return include_paths_;
+  }
+
   // Adds include directory to the project
   void AddIncludePath(std::string_view includepath) {
     std::string path = {includepath.begin(), includepath.end()};

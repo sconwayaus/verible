@@ -90,6 +90,14 @@ struct VerilogPreprocessData {
   std::vector<MacroInvocation> macro_invocations;
   std::vector<verible::TokenInfo> macro_declarations;
 
+  struct MacroIncludeSource {
+    std::string path;
+    std::unique_ptr<verible::TextStructure> text;
+  };
+
+  // Owns the source text used by bindings for included files.
+  std::vector<MacroIncludeSource> macro_include_sources;
+
   // Map of defined macros.
   MacroDefinitionRegistry macro_definitions;
 
@@ -110,6 +118,13 @@ class VerilogPreprocess {
  public:
   using FileOpener =
       std::function<absl::StatusOr<std::string_view>(std::string_view)>;
+  struct MacroInclude {
+    std::string path;
+    std::string contents;
+  };
+  using MacroIncludeOpener = std::function<std::optional<MacroInclude>(
+      std::string_view includer, std::string_view include_path)>;
+
   struct Config {
     // Filter out non-matching `ifdef and `ifndef branches depending on
     // which defines are set.
@@ -144,6 +159,12 @@ class VerilogPreprocess {
   // after this returns.
   VerilogPreprocessData ScanStream(const TokenStreamView &token_stream);
 
+  // Scan for macro bindings, following active includes with the same macro
+  // table as the including file.
+  static VerilogPreprocessData ScanMacroBindings(
+      const TokenStreamView &token_stream, std::string_view source_path,
+      MacroIncludeOpener opener);
+
   // TODO(fangism): ExpandMacro, ExpandMacroCall
   // TODO(b/111544845): ExpandEvalStringLiteral
 
@@ -166,6 +187,9 @@ class VerilogPreprocess {
   absl::Status HandleMacroIdentifier(TokenStreamView::const_iterator,
                                      const StreamIteratorGenerator &,
                                      bool forward);
+
+  void ScanTokens(const TokenStreamView &token_stream, bool is_include);
+  void ScanMacroInclude(std::string_view include_path);
 
   void RecordMacroInvocations(const verible::TokenInfo &token);
 
@@ -269,6 +293,8 @@ class VerilogPreprocess {
   // A pointer to a file opener function.
   // This is needed for opening new files while handling includes.
   const FileOpener file_opener_ = nullptr;
+  MacroIncludeOpener macro_include_opener_;
+  std::vector<std::string> macro_source_stack_;
 };
 
 }  // namespace verilog
