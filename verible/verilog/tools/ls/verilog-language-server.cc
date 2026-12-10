@@ -100,7 +100,8 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"completionProvider", {{"triggerCharacters", {".", ":", " ", ","}}}},
+      {"completionProvider",
+       {{"triggerCharacters", {".", ":", " ", ",", "`"}}}},
       {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
       {"inlayHintProvider", true},
       {"definitionProvider", true},  // Provide going to definition
@@ -176,6 +177,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(
       "textDocument/completion",
       [this](const verible::lsp::CompletionParams &p) {
+        if (auto macros = CompleteMacros(p)) return std::move(*macros);
         return symbol_table_handler_.Complete(
             p, parsed_buffers_, completion_capabilities_, [this] {
               return completion_error_ && completion_error_->load() != 0;
@@ -223,6 +225,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/hover", [this](const verible::lsp::HoverParams &p) {
+        if (auto macro = HoverOnMacro(p)) return std::move(*macro);
         return CreateHoverInformation(&symbol_table_handler_, parsed_buffers_,
                                       p);
       });

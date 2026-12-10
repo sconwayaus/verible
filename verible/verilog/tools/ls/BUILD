@@ -235,6 +235,7 @@ cc_test(
 cc_library(
     name = "verilog-language-server",
     srcs = [
+        "macro-editor-support.cc",
         "macro-navigation.cc",
         "verilog-language-server.cc",
     ],
@@ -251,9 +252,13 @@ cc_library(
         "//verible/common/lsp:json-rpc-dispatcher",
         "//verible/common/lsp:lsp-file-utils",
         "//verible/common/lsp:lsp-protocol",
+        "//verible/common/lsp:lsp-protocol-enums",
         "//verible/common/lsp:lsp-protocol-operators",
         "//verible/common/lsp:lsp-text-buffer",
         "//verible/common/lsp:message-stream-splitter",
+        "//verible/common/strings:line-column-map",
+        "//verible/common/strings:utf8",
+        "//verible/common/text:macro-definition",
         "//verible/common/text:text-structure",
         "//verible/common/text:token-info",
         "//verible/common/text:token-stream-view",
@@ -263,9 +268,11 @@ cc_library(
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/analysis:verilog-project",
         "//verible/verilog/parser:verilog-lexer",
+        "//verible/verilog/parser:verilog-token-enum",
         "//verible/verilog/preprocessor:verilog-preprocess",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
         "@nlohmann_json//:singleheader-json",
     ],
 )
