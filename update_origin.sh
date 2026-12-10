@@ -44,6 +44,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_macro_definition"
     "lsp_macro_header_definition lsp_macro_definition"
     "lsp_macro_references lsp_macro_definition"
+    "lsp_macro_completion lsp_scope_completion lsp_macro_definition"
     "clang-json-comparison-check"
 )
 
