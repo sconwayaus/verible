@@ -41,6 +41,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_macro_definition"
     "origin/lsp_macro_header_definition"
     "origin/lsp_macro_references"
+    "origin/lsp_macro_completion"
     "origin/clang-json-comparison-check"
     "origin/interface_member_indexing"
     "origin/preserve_syntax_diagnostics"
