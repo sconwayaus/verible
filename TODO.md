@@ -121,6 +121,8 @@
 - [x] Show the declaring typedef for enum values on hover, with its package qualifier when available, and label variable, net, port, and instance declarations by kind.
 
   Branch `lsp_hover_details` uses the enum typedef metadata from `lsp_completion_metadata`.
+  Hover also shows declared port directions and types, aggregate typedef kinds,
+  and unpacked dimensions.
 
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 

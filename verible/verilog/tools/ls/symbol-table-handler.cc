@@ -62,6 +62,7 @@
 #include "verible/verilog/CST/functions.h"
 #include "verible/verilog/CST/port.h"
 #include "verible/verilog/CST/tasks.h"
+#include "verible/verilog/CST/type.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
@@ -838,21 +839,8 @@ static std::string_view CompletionSourceText(const verible::Symbol *syntax) {
 }
 
 static std::string_view AggregateTypePrefix(const SymbolTableNode *type) {
-  if (!type) return {};
-  const auto *syntax = verible::MaybeNode(type->Value().syntax_origin);
-  if (!syntax ||
-      !syntax->MatchesTagAnyOf(
-          {NodeEnum::kEnumType, NodeEnum::kStructType, NodeEnum::kUnionType})) {
-    return {};
-  }
-  // The last child is the brace group. Keep the keyword, base type, and
-  // qualifiers in the dropdown while showing the body in the declaration.
-  for (size_t i = syntax->size() - 1; i > 0; --i) {
-    if ((*syntax)[i - 1]) {
-      return verible::StringSpanOfSymbol(*syntax->front(), *(*syntax)[i - 1]);
-    }
-  }
-  return {};
+  return type ? GetAggregateTypeHeader(type->Value().syntax_origin)
+              : std::string_view{};
 }
 
 static void AppendCompletionComments(const SymbolInfo &info,
