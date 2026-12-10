@@ -488,14 +488,13 @@ absl::Status VerilogPreprocess::HandleDefine(
     return absl::InvalidArgumentError("Error parsing macro definition.");
   }
 
-  // Parsing showed that things are syntatically correct.
-  // But let's only emit things if we're in an active preprocessing branch.
+  if (config_.collect_macro_bindings) {
+    preprocess_data_.macro_declarations.push_back(macro_definition.NameToken());
+  }
+
+  // Only register and forward definitions in the selected branch.
   if (conditional_block_.top().InSelectedBranch()) {
     RegisterMacroDefinition(macro_definition);
-    if (config_.collect_macro_bindings) {
-      preprocess_data_.macro_declarations.push_back(
-          macro_definition.NameToken());
-    }
 
     // For now, forward all definition tokens.
     for (const auto &token : define_tokens) {
@@ -709,8 +708,11 @@ void VerilogPreprocess::RecordMacroInvocations(
     case MacroIdItem:
     case MacroCallId:
     case MacroNumericWidth: {
-      const auto *definition = FindOrNull(preprocess_data_.macro_definitions,
-                                          token.text().substr(1));
+      const auto *definition =
+          conditional_block_.top().InSelectedBranch()
+              ? FindOrNull(preprocess_data_.macro_definitions,
+                           token.text().substr(1))
+              : nullptr;
       preprocess_data_.macro_invocations.push_back(
           {token, definition ? std::make_optional(definition->NameToken())
                              : std::nullopt});
@@ -750,8 +752,7 @@ absl::Status VerilogPreprocess::HandleTokenIterator(
     default:
       break;  // not interested in anything else
   }
-  if (config_.collect_macro_bindings &&
-      conditional_block_.top().InSelectedBranch()) {
+  if (config_.collect_macro_bindings) {
     RecordMacroInvocations(**iter);
   }
 

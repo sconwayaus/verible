@@ -85,8 +85,8 @@ struct VerilogPreprocessData {
     std::optional<verible::TokenInfo> definition;
   };
 
-  // Source tokens for navigation, in preprocessing order. Unresolved
-  // invocations have no definition.
+  // Source tokens for navigation, in preprocessing order. Inactive and
+  // unresolved invocations have no definition.
   std::vector<MacroInvocation> macro_invocations;
   std::vector<verible::TokenInfo> macro_declarations;
 
@@ -126,7 +126,7 @@ class VerilogPreprocess {
 
     // Expand macro definition bodies, this will relexes the macro body.
     bool expand_macros = false;
-    // Record source bindings for active invocations without expanding them.
+    // Record source invocations and their active definitions without expansion.
     bool collect_macro_bindings = false;
     // TODO(hzeller): Provide a map of command-line provided +define+'s
   };

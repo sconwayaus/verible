@@ -44,15 +44,30 @@ std::optional<std::vector<Location>> MacroNavigation::DefinitionsAt(
            params.position >= location.range.start &&
            params.position < location.range.end;
   };
+  std::vector<Location> definitions;
+  const auto add = [&definitions](const Location &definition) {
+    for (const auto &existing : definitions) {
+      if (existing.uri == definition.uri &&
+          existing.range.start == definition.range.start &&
+          existing.range.end == definition.range.end) {
+        return;
+      }
+    }
+    definitions.push_back(definition);
+  };
+  bool on_macro = false;
   for (const auto &call : invocations) {
     if (!contains_cursor(call.invocation)) continue;
-    if (call.definition) return std::vector<Location>{*call.definition};
-    return std::vector<Location>{};
+    on_macro = true;
+    if (call.definition) add(*call.definition);
   }
   for (const auto &declaration : declarations) {
-    if (contains_cursor(declaration)) return std::vector<Location>{declaration};
+    if (!contains_cursor(declaration)) continue;
+    on_macro = true;
+    add(declaration);
   }
-  return std::nullopt;
+  if (!on_macro) return std::nullopt;
+  return definitions;
 }
 
 namespace {
