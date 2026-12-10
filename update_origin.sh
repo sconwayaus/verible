@@ -41,6 +41,9 @@ BRANCHES_TO_UPDATE=(
     "lsp_completion_metadata lsp_qualify_package_references"
     "lsp_scope_completion lsp_completion_metadata"
     "lsp_hover_details lsp_completion_metadata"
+    "lsp_macro_definition"
+    "lsp_macro_header_definition lsp_macro_definition"
+    "lsp_macro_references lsp_macro_definition"
     "clang-json-comparison-check"
 )
 
