@@ -1030,9 +1030,80 @@ endmodule
   json response = json::parse(GetResponse());
   verible::lsp::Hover hover = response["result"];
   ASSERT_EQ(hover.contents.kind, "markdown");
-  ASSERT_TRUE(
-      absl::StrContains(hover.contents.value, "data/net/var/instance sum"));
+  ASSERT_TRUE(absl::StrContains(hover.contents.value, "### port sum\n"));
   ASSERT_TRUE(absl::StrContains(hover.contents.value, "reg [31:0]"));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsEnumAndDataKinds) {
+  constexpr std::string_view package_content = R"(package rv32i_package;
+  typedef enum logic [3:0] {
+    TRAP_INSTR_MISALIGNED = 4'd0
+  } Trap_Cause_t;
+  typedef struct packed { logic valid; } Id_Ex_t;
+endpackage
+)";
+  constexpr std::string_view module_content = R"(module child; endmodule
+module top;
+  import rv32i_package::*;
+  Id_Ex_t decoded;
+  wire ready;
+  child u_child();
+  Trap_Cause_t cause = TRAP_INSTR_MISALIGNED;
+  Trap_Cause_t other = rv32i_package::TRAP_INSTR_MISALIGNED;
+  typedef enum {OFF, ON} state_t;
+  state_t state = ON;
+  enum logic {CLEAR, SET} flag = SET;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "rv32i_package.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package(
+      root_dir, package_content, "rv32i_package.sv");
+  const verible::file::testing::ScopedTestFile module(root_dir, module_content,
+                                                      "top.sv");
+  const std::string module_uri = PathToLSPUri(module.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(module_uri, module_content)));
+  GetResponse();
+
+  struct HoverCase {
+    int line;
+    int column;
+    std::string_view heading;
+    std::string_view type;
+  };
+  const HoverCase cases[] = {
+      {3, 10, "local variable decoded", "Id_Ex_t"},
+      {4, 7, "net ready", "wire"},
+      {5, 8, "instance u_child", "child"},
+      {6, 24, "enum value TRAP_INSTR_MISALIGNED",
+       "rv32i_package::Trap_Cause_t"},
+      {7, 39, "enum value TRAP_INSTR_MISALIGNED",
+       "rv32i_package::Trap_Cause_t"},
+      {9, 18, "enum value ON", "state_t"},
+      {10, 14, "enum value CLEAR", "enum logic"},
+  };
+  int request_id = 2;
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.heading);
+    ASSERT_OK(SendRequest(
+        HoverRequest(module_uri, request_id++, test.line, test.column)));
+    const auto response = json::parse(GetResponse());
+    const verible::lsp::Hover hover = response["result"];
+    EXPECT_EQ(hover.contents.kind, "markdown");
+    EXPECT_EQ(hover.contents.value,
+              absl::StrCat("### ", test.heading, "\n\n---\n\nType: ", test.type,
+                           "\n\n---"));
+  }
+
+  const std::string package_uri = PathToLSPUri(package.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_content)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 2, 4)));
+  const auto response = json::parse(GetResponse());
+  const verible::lsp::Hover hover = response["result"];
+  EXPECT_EQ(hover.contents.value,
+            "### enum value TRAP_INSTR_MISALIGNED\n\n---\n\n"
+            "Type: rv32i_package::Trap_Cause_t\n\n---");
 }
 
 // Checks if the hover appears on "end" token when block name is available

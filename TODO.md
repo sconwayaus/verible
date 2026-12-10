@@ -118,6 +118,10 @@
 
 - [x] Show source-backed types, values, scopes, and declarations in SystemVerilog LSP completions. Include the originating typedef for enum values.
 
+- [x] Show the declaring typedef for enum values on hover, with its package qualifier when available, and label variable, net, port, and instance declarations by kind.
+
+  Branch `lsp_hover_details` uses the enum typedef metadata from `lsp_completion_metadata`.
+
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.

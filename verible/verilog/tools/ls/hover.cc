@@ -17,6 +17,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "absl/strings/str_cat.h"
@@ -44,6 +45,68 @@ using verible::Symbol;
 using verible::SyntaxTreeLeaf;
 using verible::SyntaxTreeNode;
 using verible::TreeContextVisitor;
+
+std::string_view HoverSymbolKind(const SymbolTableNode &symbol) {
+  const auto &info = symbol.Value();
+  if (info.metatype == SymbolMetaType::kEnumConstant) return "enum value";
+  if (info.metatype != SymbolMetaType::kDataNetVariableInstance) {
+    return SymbolMetaTypeAsString(info.metatype);
+  }
+
+  const auto owner = symbol.Parent()->Value().metatype;
+  if (info.is_port_identifier || info.is_ansi_port ||
+      !info.declared_type.direction.empty()) {
+    if (owner == SymbolMetaType::kFunction || owner == SymbolMetaType::kTask) {
+      return "parameter";
+    }
+    return "port";
+  }
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  if (syntax && syntax->MatchesTagAnyOf({NodeEnum::kGateInstance,
+                                         NodeEnum::kPrimitiveGateInstance})) {
+    return "instance";
+  }
+  if (info.declaration_syntax &&
+      info.declaration_syntax->MatchesTag(NodeEnum::kNetDeclaration)) {
+    return "net";
+  }
+  switch (owner) {
+    case SymbolMetaType::kClass:
+    case SymbolMetaType::kStruct:
+    case SymbolMetaType::kUnion:
+      return "field";
+    case SymbolMetaType::kModule:
+    case SymbolMetaType::kInterface:
+    case SymbolMetaType::kGenerate:
+    case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
+    case SymbolMetaType::kLoopScope:
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
+      return "local variable";
+    default:
+      return "variable";
+  }
+}
+
+std::string EnumConstantType(const SymbolTableNode &constant) {
+  const auto &enum_type = *constant.Parent();
+  const auto &info = enum_type.Value();
+  if (!info.defining_typedef.empty()) {
+    const auto &owner = *enum_type.Parent();
+    if (owner.Value().metatype == SymbolMetaType::kPackage) {
+      return absl::StrCat(*owner.Key(), "::", info.defining_typedef);
+    }
+    return std::string(info.defining_typedef);
+  }
+
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  const auto *base = syntax && syntax->MatchesTag(NodeEnum::kEnumType)
+                         ? (*syntax)[1].get()
+                         : nullptr;
+  return base ? absl::StrCat("enum ", verible::StringSpanOfSymbol(*base))
+              : "enum";
+}
 
 // Finds names/labels of named blocks
 class FindBeginLabel : public TreeContextVisitor {
@@ -159,10 +222,17 @@ class HoverBuilder {
     const SymbolTableNode *node =
         symbol_table_handler_->FindDefinitionNode(symbol);
     if (!node) return;
+    if (const auto *constant = GetEnumConstantDeclaration(*node)) {
+      node = constant;
+    }
     const SymbolInfo &info = node->Value();
-    response->contents.value = absl::StrCat(
-        "### ", SymbolMetaTypeAsString(info.metatype), " ", symbol, "\n\n");
-    if (!info.declared_type.syntax_origin && info.declared_type.implicit) {
+    response->contents.value =
+        absl::StrCat("### ", HoverSymbolKind(*node), " ", symbol, "\n\n");
+    if (info.metatype == SymbolMetaType::kEnumConstant) {
+      absl::StrAppend(&response->contents.value,
+                      "---\n\nType: ", EnumConstantType(*node), "\n\n---");
+    } else if (!info.declared_type.syntax_origin &&
+               info.declared_type.implicit) {
       absl::StrAppend(&response->contents.value,
                       "---\n\nType: (implicit)\n\n---");
     } else if (info.declared_type.syntax_origin) {
