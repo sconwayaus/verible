@@ -1240,9 +1240,9 @@ TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsSignaturesAndComments) {
   typedef logic [31:0] word_t;
   // Description for a different section.
   // ---- Decoder helpers
-  // -- Decode the instruction.
-  // @param instruction
-  // @returns
+  // -- Decodes opcode into code controls.
+  // @param instruction op code
+  // @returns signals to the core
   // ----
   function automatic Decode_t decode_instruction(input word_t instruction);
     return '0;
@@ -1252,6 +1252,7 @@ TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsSignaturesAndComments) {
    * Copy the input word.
    *
    * Store it in the output argument.
+   * @param[in] value Input word.
    */
   task automatic transfer(input word_t value, output word_t result);
     result = value;
@@ -1302,12 +1303,14 @@ endmodule
        "function automatic Decode_t decode_instruction(input word_t "
        "instruction);\n```\n\n---\n\nType: Decode_t\n\n"
        "Defined as: typedef struct packed\n\n---\n\n"
-       "Decode the instruction.\n@param instruction\n@returns",
+       "Decodes opcode into code controls.\n\n"
+       "@param instruction op code\n\n@returns signals to the core",
        "Description for a different section."},
       {6, 4,
        "```systemverilog\ntask automatic transfer(input word_t value, "
        "output word_t result);\n```\n\n"
-       "Copy the input word.\n\nStore it in the output argument.",
+       "Copy the input word.\n\nStore it in the output argument.\n\n"
+       "@param[in] value Input word.",
        "result = value;"},
       {7, 4,
        "```systemverilog\ntask legacy;\n  input word_t value;\n"
@@ -1330,14 +1333,14 @@ endmodule
   const std::string package_uri = PathToLSPUri(package.filename());
   ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_content)));
   GetResponse();
-  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id++, 23, 6)));
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id++, 24, 6)));
   const auto scratch =
       json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
   EXPECT_TRUE(absl::StrContains(scratch.contents.value,
                                 "This describes the variable."));
   EXPECT_FALSE(absl::StrContains(scratch.contents.value, "This is trailing."));
 
-  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 24, 6)));
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 25, 6)));
   const auto untouched =
       json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
   EXPECT_EQ(untouched.contents.value,

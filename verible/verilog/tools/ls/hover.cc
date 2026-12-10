@@ -274,6 +274,18 @@ bool IsCommentSeparator(std::string_view comment) {
          StripLineComment(comment).starts_with("----");
 }
 
+void AppendDocumentationLine(std::string_view line,
+                             std::string *documentation) {
+  const auto tag = line.substr(0, line.find_first_of(" \t"));
+  if ((tag == "@param" || tag.starts_with("@param[") || tag == "@return" ||
+       tag == "@returns") &&
+      !documentation->empty() && !documentation->ends_with("\n\n")) {
+    // A Markdown soft break renders adjacent tags on the same line.
+    documentation->push_back('\n');
+  }
+  absl::StrAppend(documentation, line, "\n");
+}
+
 std::string HoverDocumentation(const SymbolInfo &info) {
   const auto *declaration =
       info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
@@ -290,21 +302,18 @@ std::string HoverDocumentation(const SymbolInfo &info) {
 
   std::string documentation;
   for (auto it = first; it != last; ++it) {
-    if (it != first) documentation += '\n';
     if (it->starts_with("//")) {
-      documentation += StripLineComment(*it);
+      AppendDocumentationLine(StripLineComment(*it), &documentation);
       continue;
     }
     // Keep the text after the conventional leading asterisk on each line.
-    bool first_line = true;
     for (auto line :
          absl::StrSplit(verible::StripCommentAndSpacePadding(*it), '\n')) {
-      if (!first_line) documentation += '\n';
-      first_line = false;
       line = absl::StripLeadingAsciiWhitespace(line);
       if (line == "*") line = {};
       if (line.starts_with("* ")) line.remove_prefix(2);
-      documentation += absl::StripTrailingAsciiWhitespace(line);
+      AppendDocumentationLine(absl::StripTrailingAsciiWhitespace(line),
+                              &documentation);
     }
   }
   return std::string(absl::StripAsciiWhitespace(documentation));
