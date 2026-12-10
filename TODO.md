@@ -1,5 +1,22 @@
 # Project tasks
 
+- [ ] Add an opt-in lint rule for Verilog-2001/2005 compatibility that flags whole unpacked arrays in assignments and module port connections.
+
+  Flag the whole-array copy below. Accept assignments that index each array down to an element, including copies written in a loop. For module port connections, accept individual elements or a packed vector assembled from them.
+
+  ```verilog
+  reg [7:0] mem [0:3];
+  reg [7:0] mem_buf [0:3];
+
+  always @* begin
+      mem_buf = mem;  // Flag this whole-array copy.
+  end
+  ```
+
+- [ ] Add a lint rule that checks for assignment width mismatches when both sides have statically known widths.
+
+  Start with direct assignments between signals with explicit, constant widths. For example, flag `assign dst = src;` when `src` is 8 bits and `dst` is 4 bits. Accept equal-width assignments and explicit slices that match the destination width. Defer arithmetic and other complex expressions until their widths can be evaluated reliably.
+
 - [ ] Add a SystemVerilog lint rule that requires each variable to have its own declaration on a separate line.
 
   The rule should flag this declaration.
