@@ -115,6 +115,9 @@
   Branch `lsp_scope_completion` builds on `lsp_completion_metadata`.
   See the [completion coverage table](verible/verilog/tools/ls/README.md#systemverilog-completion)
   for supported contexts and remaining parser and project index gaps.
+  Recover an unfinished procedural assignment when the following line makes
+  its partial identifier look like a type declaration.
+  Insert parentheses when completing a function, task, or built-in method call.
 
 - [x] Add SystemVerilog member completion to the language server.
 
