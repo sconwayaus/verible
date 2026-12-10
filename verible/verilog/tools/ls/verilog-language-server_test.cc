@@ -1642,6 +1642,51 @@ TEST_F(VerilogLanguageServerSymbolTableTest,
   ASSERT_TRUE(std::filesystem::remove(incdir));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       MacroReferencesFindSharedHeaderDefinitionAcrossFiles) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "one.sv\ntwo.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "`ifdef ENABLE\n`define WIDTH 8\n`endif\n", "width.svh");
+  const std::string_view one_source =
+      "`define ENABLE\n"
+      "`include \"width.svh\"\n"
+      "module one;\n"
+      "localparam A = `WIDTH;\n"
+      "`undef WIDTH\n"
+      "`define WIDTH 32\n"
+      "localparam B = `WIDTH;\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile one(root_dir, one_source,
+                                                   "one.sv");
+  const verible::file::testing::ScopedTestFile two(
+      root_dir,
+      "`define ENABLE\n`include \"width.svh\"\nmodule two;\n"
+      "localparam A = `WIDTH;\nendmodule\n",
+      "two.sv");
+
+  const std::string header_uri = PathToLSPUri(header.filename());
+  const std::string one_uri = PathToLSPUri(one.filename());
+  const std::string two_uri = PathToLSPUri(two.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(one_uri, one_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(ReferencesRequest(one_uri, 2, 3, 16)));
+  const auto invocation = json::parse(GetResponse())["result"];
+  ASSERT_EQ(invocation.size(), 2);
+  CheckDefinitionEntry(invocation[0], {3, 15}, {3, 21}, one_uri);
+  CheckDefinitionEntry(invocation[1], {3, 15}, {3, 21}, two_uri);
+
+  ASSERT_OK(SendRequest(ReferencesRequest(header_uri, 3, 1, 9)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], invocation);
+
+  ASSERT_OK(SendRequest(ReferencesRequest(one_uri, 4, 6, 16)));
+  const auto redefined = json::parse(GetResponse())["result"];
+  ASSERT_EQ(redefined.size(), 1);
+  CheckDefinitionEntry(redefined[0], {6, 15}, {6, 21}, one_uri);
+}
+
 // Performs simple textDocument/definition request with no VerilogProject set
 TEST_F(VerilogLanguageServerSymbolTableTest, DefinitionRequestNoProjectTest) {
   std::string definition_request = DefinitionRequest("file://b.sv", 2, 3, 18);
