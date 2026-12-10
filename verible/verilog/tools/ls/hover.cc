@@ -17,10 +17,15 @@
 
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <string_view>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
 #include "verible/common/lsp/lsp-protocol.h"
+#include "verible/common/strings/comment-utils.h"
 #include "verible/common/text/concrete-syntax-leaf.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
@@ -30,6 +35,7 @@
 #include "verible/common/util/casts.h"
 #include "verible/common/util/range.h"
 #include "verible/verilog/CST/seq-block.h"
+#include "verible/verilog/CST/type.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
@@ -44,6 +50,207 @@ using verible::Symbol;
 using verible::SyntaxTreeLeaf;
 using verible::SyntaxTreeNode;
 using verible::TreeContextVisitor;
+
+std::string_view HoverSymbolKind(const SymbolTableNode &symbol) {
+  const auto &info = symbol.Value();
+  if (info.metatype == SymbolMetaType::kEnumConstant) return "enum value";
+  if (info.metatype != SymbolMetaType::kDataNetVariableInstance) {
+    return SymbolMetaTypeAsString(info.metatype);
+  }
+
+  const auto owner = symbol.Parent()->Value().metatype;
+  if (info.is_port_identifier || info.is_ansi_port ||
+      !info.declared_type.direction.empty()) {
+    if (owner == SymbolMetaType::kFunction || owner == SymbolMetaType::kTask) {
+      return "parameter";
+    }
+    return "port";
+  }
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  if (syntax && syntax->MatchesTagAnyOf({NodeEnum::kGateInstance,
+                                         NodeEnum::kPrimitiveGateInstance})) {
+    return "instance";
+  }
+  if (info.declaration_syntax &&
+      info.declaration_syntax->MatchesTag(NodeEnum::kNetDeclaration)) {
+    return "net";
+  }
+  switch (owner) {
+    case SymbolMetaType::kClass:
+    case SymbolMetaType::kStruct:
+    case SymbolMetaType::kUnion:
+      return "field";
+    case SymbolMetaType::kModule:
+    case SymbolMetaType::kInterface:
+    case SymbolMetaType::kGenerate:
+    case SymbolMetaType::kGenerateLoop:
+    case SymbolMetaType::kProceduralBlock:
+    case SymbolMetaType::kLoopScope:
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
+      return "local variable";
+    default:
+      return "variable";
+  }
+}
+
+std::string EnumConstantType(const SymbolTableNode &constant) {
+  const auto &enum_type = *constant.Parent();
+  const auto &info = enum_type.Value();
+  if (!info.defining_typedef.empty()) {
+    const auto &owner = *enum_type.Parent();
+    if (owner.Value().metatype == SymbolMetaType::kPackage) {
+      return absl::StrCat(*owner.Key(), "::", info.defining_typedef);
+    }
+    return std::string(info.defining_typedef);
+  }
+
+  const auto header = GetAggregateTypeHeader(info.syntax_origin);
+  return header.empty() ? "enum" : std::string(header);
+}
+
+std::string_view WrittenType(const SymbolInfo &info) {
+  const auto &type = info.declared_type;
+  if (type.syntax_origin) {
+    if (info.declaration_syntax &&
+        info.declaration_syntax->MatchesTag(NodeEnum::kNetDeclaration)) {
+      // The parser puts the net keyword and an explicit data type in separate
+      // nodes. Include both when the symbol points at the second one.
+      return verible::StringSpanOfSymbol(*info.declaration_syntax->front(),
+                                         *type.syntax_origin);
+    }
+    const auto text = verible::StringSpanOfSymbol(*type.syntax_origin);
+    if (!text.empty()) return text;
+  }
+  for (const auto *specification : type.type_specifications) {
+    if (!specification) continue;
+    const auto text = verible::StringSpanOfSymbol(*specification);
+    if (!text.empty()) return text;
+  }
+  return {};
+}
+
+std::string_view TypedefAggregateHeader(const SymbolTableNode *declared_type) {
+  std::set<const SymbolTableNode *> visited;
+  for (const auto *type = declared_type; type && visited.insert(type).second;
+       type = LookupDeclaredType(*type)) {
+    const auto &info = type->Value();
+    if (!info.defining_typedef.empty()) {
+      return GetAggregateTypeHeader(info.syntax_origin);
+    }
+    if (info.metatype != SymbolMetaType::kTypeAlias) break;
+  }
+  return {};
+}
+
+std::string HoverSymbolDetails(const SymbolTableNode &symbol) {
+  const auto &info = symbol.Value();
+  if (info.metatype == SymbolMetaType::kEnumConstant) {
+    return absl::StrCat("Type: ", EnumConstantType(symbol));
+  }
+
+  const auto &type = info.declared_type;
+  const auto *declared_type = LookupDeclaredType(symbol);
+  const auto aggregate = TypedefAggregateHeader(declared_type);
+  const bool defines_aggregate =
+      !aggregate.empty() && info.metatype == SymbolMetaType::kTypeAlias &&
+      declared_type && declared_type->Value().defining_typedef == *symbol.Key();
+  const auto written_type = defines_aggregate ? aggregate : WrittenType(info);
+  std::string details;
+  if (!type.port_kind.empty() || !written_type.empty()) {
+    absl::StrAppend(&details, "Type: ", type.port_kind,
+                    !type.port_kind.empty() && !written_type.empty() ? " " : "",
+                    written_type);
+  } else if (type.implicit || !type.direction.empty()) {
+    details = "Type: (implicit)";
+  }
+  if (!type.direction.empty()) {
+    absl::StrAppend(&details, "\n\nDirection: ", type.direction);
+  }
+  if (!aggregate.empty() && !defines_aggregate) {
+    absl::StrAppend(&details, "\n\nDefined as: typedef ", aggregate);
+  }
+  if (type.unpacked_dimensions) {
+    const auto dimensions =
+        verible::StringSpanOfSymbol(*type.unpacked_dimensions);
+    if (!dimensions.empty()) {
+      absl::StrAppend(&details, details.empty() ? "" : "\n\n",
+                      "Unpacked dimensions: ", dimensions);
+    }
+  }
+  return details;
+}
+
+std::string HoverSubroutineSignature(const Symbol *declaration) {
+  const auto *header = GetSubroutineHeader(declaration);
+  if (!header) return {};
+  std::string signature(verible::StringSpanOfSymbol(*header));
+
+  // Legacy functions and tasks declare their arguments in the body.
+  const auto *items =
+      verible::GetSubtreeAsNode(*declaration, NodeEnum::kFunctionDeclaration, 1,
+                                NodeEnum::kFunctionItemList);
+  if (!items) {
+    items = verible::GetSubtreeAsNode(*declaration, NodeEnum::kTaskDeclaration,
+                                      1, NodeEnum::kStatementList);
+  }
+  if (items) {
+    for (const auto &item : items->children()) {
+      const auto *node = verible::MaybeNode(item.get());
+      if (node && node->MatchesTag(NodeEnum::kTFPortDeclaration)) {
+        absl::StrAppend(&signature, "\n  ", verible::StringSpanOfSymbol(*node));
+      }
+    }
+  }
+  return signature;
+}
+
+std::string_view StripLineComment(std::string_view comment) {
+  auto text = verible::StripCommentAndSpacePadding(comment);
+  if (text == "--") return {};
+  if (text.starts_with("-- ")) {
+    text.remove_prefix(3);
+  }
+  return text;
+}
+
+std::string HoverDocumentation(const SymbolInfo &info) {
+  const auto *declaration =
+      info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
+  if (!declaration) return {};
+  const auto comments = GetLeadingDeclarationComments(
+      info, verible::StringSpanOfSymbol(*declaration));
+  auto first = comments.end();
+  while (first != comments.begin()) {
+    const auto comment = *(first - 1);
+    if (comment.starts_with("//") &&
+        StripLineComment(comment).starts_with("----")) {
+      break;
+    }
+    --first;
+  }
+
+  std::string documentation;
+  for (auto it = first; it != comments.end(); ++it) {
+    if (it != first) documentation += '\n';
+    if (it->starts_with("//")) {
+      documentation += StripLineComment(*it);
+      continue;
+    }
+    // Keep the text after the conventional leading asterisk on each line.
+    bool first_line = true;
+    for (auto line :
+         absl::StrSplit(verible::StripCommentAndSpacePadding(*it), '\n')) {
+      if (!first_line) documentation += '\n';
+      first_line = false;
+      line = absl::StripLeadingAsciiWhitespace(line);
+      if (line == "*") line = {};
+      if (line.starts_with("* ")) line.remove_prefix(2);
+      documentation += absl::StripTrailingAsciiWhitespace(line);
+    }
+  }
+  return std::string(absl::StripAsciiWhitespace(documentation));
+}
 
 // Finds names/labels of named blocks
 class FindBeginLabel : public TreeContextVisitor {
@@ -159,17 +366,27 @@ class HoverBuilder {
     const SymbolTableNode *node =
         symbol_table_handler_->FindDefinitionNode(symbol);
     if (!node) return;
-    const SymbolInfo &info = node->Value();
-    response->contents.value = absl::StrCat(
-        "### ", SymbolMetaTypeAsString(info.metatype), " ", symbol, "\n\n");
-    if (!info.declared_type.syntax_origin && info.declared_type.implicit) {
-      absl::StrAppend(&response->contents.value,
-                      "---\n\nType: (implicit)\n\n---");
-    } else if (info.declared_type.syntax_origin) {
-      absl::StrAppend(
-          &response->contents.value, "---\n\n", "Type: ",
-          verible::StringSpanOfSymbol(*info.declared_type.syntax_origin),
-          "\n\n---");
+    if (const auto *constant = GetEnumConstantDeclaration(*node)) {
+      node = constant;
+    }
+    response->contents.value =
+        absl::StrCat("### ", HoverSymbolKind(*node), " ", symbol, "\n\n");
+    const auto signature =
+        HoverSubroutineSignature(node->Value().syntax_origin);
+    if (!signature.empty()) {
+      std::string fence = "```";
+      while (signature.find(fence) != std::string::npos) fence += '`';
+      absl::StrAppend(&response->contents.value, fence, "systemverilog\n",
+                      signature, "\n", fence, "\n\n");
+    }
+    const auto details = HoverSymbolDetails(*node);
+    if (!details.empty()) {
+      absl::StrAppend(&response->contents.value, "---\n\n", details, "\n\n---");
+    }
+    const auto documentation = HoverDocumentation(node->Value());
+    if (!documentation.empty()) {
+      absl::StrAppend(&response->contents.value, details.empty() ? "" : "\n\n",
+                      documentation);
     }
   }
 
