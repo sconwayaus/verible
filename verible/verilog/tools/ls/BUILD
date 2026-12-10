@@ -148,6 +148,7 @@ cc_library(
     hdrs = ["hover.h"],
     deps = [
         ":lsp-parse-buffer",
+        ":parameter-value",
         ":symbol-table-handler",
         "//verible/common/lsp:lsp-protocol",
         "//verible/common/strings:comment-utils",
@@ -165,6 +166,26 @@ cc_library(
         "//verible/verilog/analysis:symbol-table",
         "//verible/verilog/parser:verilog-token-enum",
         "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_library(
+    name = "parameter-value",
+    srcs = ["parameter-value.cc"],
+    hdrs = ["parameter-value.h"],
+    deps = [
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:symbol",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-utils",
+        "//verible/verilog/CST:dimensions",
+        "//verible/verilog/CST:expression",
+        "//verible/verilog/CST:numbers",
+        "//verible/verilog/CST:parameters",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/analysis:symbol-table",
+        "//verible/verilog/parser:verilog-token-enum",
     ],
 )
 

@@ -40,6 +40,7 @@
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
+#include "verible/verilog/tools/ls/parameter-value.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
 namespace verilog {
@@ -130,28 +131,62 @@ std::string_view WrittenType(const SymbolInfo &info) {
   return {};
 }
 
-std::string_view TypedefAggregateHeader(const SymbolTableNode *declared_type) {
+const SymbolTableNode *FindAggregateType(const SymbolTableNode *declared_type) {
   std::set<const SymbolTableNode *> visited;
   for (const auto *type = declared_type; type && visited.insert(type).second;
        type = LookupDeclaredType(*type)) {
-    const auto &info = type->Value();
-    if (!info.defining_typedef.empty()) {
-      return GetAggregateTypeHeader(info.syntax_origin);
+    switch (type->Value().metatype) {
+      case SymbolMetaType::kStruct:
+      case SymbolMetaType::kUnion:
+      case SymbolMetaType::kEnumType:
+        return type;
+      case SymbolMetaType::kTypeAlias:
+        break;
+      default:
+        return nullptr;
     }
-    if (info.metatype != SymbolMetaType::kTypeAlias) break;
   }
-  return {};
+  return nullptr;
+}
+
+void AppendSystemVerilogBlock(std::string_view code, std::string *markdown) {
+  std::string fence = "```";
+  while (code.find(fence) != std::string_view::npos) fence += '`';
+  absl::StrAppend(markdown, fence, "systemverilog\n", code, "\n", fence);
+}
+
+void AppendWrittenValue(const SymbolInfo &info, std::string *details) {
+  if (!info.initializer) return;
+  const auto value = verible::StringSpanOfSymbol(*info.initializer);
+  if (value.empty()) return;
+  absl::StrAppend(details, details->empty() ? "" : "\n\n", "Written value:");
+  if (value.find('\n') != std::string_view::npos) {
+    absl::StrAppend(details, "\n\n");
+    AppendSystemVerilogBlock(value, details);
+    return;
+  }
+  std::string delimiter = "`";
+  while (value.find(delimiter) != std::string_view::npos) delimiter += '`';
+  const auto padding =
+      value.starts_with('`') || value.ends_with('`') ? " " : "";
+  absl::StrAppend(details, " ", delimiter, padding, value, padding, delimiter);
 }
 
 std::string HoverSymbolDetails(const SymbolTableNode &symbol) {
   const auto &info = symbol.Value();
   if (info.metatype == SymbolMetaType::kEnumConstant) {
-    return absl::StrCat("Type: ", EnumConstantType(symbol));
+    auto details = absl::StrCat("Type: ", EnumConstantType(symbol));
+    AppendWrittenValue(info, &details);
+    return details;
   }
 
   const auto &type = info.declared_type;
   const auto *declared_type = LookupDeclaredType(symbol);
-  const auto aggregate = TypedefAggregateHeader(declared_type);
+  const auto *aggregate_type = FindAggregateType(declared_type);
+  const auto aggregate =
+      aggregate_type && !aggregate_type->Value().defining_typedef.empty()
+          ? GetAggregateTypeHeader(aggregate_type->Value().syntax_origin)
+          : std::string_view{};
   const bool defines_aggregate =
       !aggregate.empty() && info.metatype == SymbolMetaType::kTypeAlias &&
       declared_type && declared_type->Value().defining_typedef == *symbol.Key();
@@ -176,6 +211,26 @@ std::string HoverSymbolDetails(const SymbolTableNode &symbol) {
     if (!dimensions.empty()) {
       absl::StrAppend(&details, details.empty() ? "" : "\n\n",
                       "Unpacked dimensions: ", dimensions);
+    }
+  }
+  if (info.metatype == SymbolMetaType::kParameter) {
+    AppendWrittenValue(info, &details);
+    if (const auto resolved = ResolveParameterDefault(symbol)) {
+      const auto decimal = absl::StrCat(*resolved);
+      if (decimal != verible::StringSpanOfSymbol(*info.initializer)) {
+        absl::StrAppend(&details, "\n\nResolved default: `", decimal, "`");
+      }
+    }
+  }
+  if (aggregate_type &&
+      aggregate_type->Value().metatype == SymbolMetaType::kStruct &&
+      (info.metatype == SymbolMetaType::kTypeAlias ||
+       info.metatype == SymbolMetaType::kDataNetVariableInstance)) {
+    const auto *structure = aggregate_type->Value().syntax_origin;
+    if (structure) {
+      absl::StrAppend(&details, details.empty() ? "" : "\n\n", "Members\n\n");
+      AppendSystemVerilogBlock(verible::StringSpanOfSymbol(*structure),
+                               &details);
     }
   }
   return details;
@@ -214,24 +269,27 @@ std::string_view StripLineComment(std::string_view comment) {
   return text;
 }
 
+bool IsCommentSeparator(std::string_view comment) {
+  return comment.starts_with("//") &&
+         StripLineComment(comment).starts_with("----");
+}
+
 std::string HoverDocumentation(const SymbolInfo &info) {
   const auto *declaration =
       info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
   if (!declaration) return {};
   const auto comments = GetLeadingDeclarationComments(
       info, verible::StringSpanOfSymbol(*declaration));
-  auto first = comments.end();
+  auto last = comments.end();
+  if (last != comments.begin() && IsCommentSeparator(*(last - 1))) --last;
+  auto first = last;
   while (first != comments.begin()) {
-    const auto comment = *(first - 1);
-    if (comment.starts_with("//") &&
-        StripLineComment(comment).starts_with("----")) {
-      break;
-    }
+    if (IsCommentSeparator(*(first - 1))) break;
     --first;
   }
 
   std::string documentation;
-  for (auto it = first; it != comments.end(); ++it) {
+  for (auto it = first; it != last; ++it) {
     if (it != first) documentation += '\n';
     if (it->starts_with("//")) {
       documentation += StripLineComment(*it);
@@ -374,10 +432,8 @@ class HoverBuilder {
     const auto signature =
         HoverSubroutineSignature(node->Value().syntax_origin);
     if (!signature.empty()) {
-      std::string fence = "```";
-      while (signature.find(fence) != std::string::npos) fence += '`';
-      absl::StrAppend(&response->contents.value, fence, "systemverilog\n",
-                      signature, "\n", fence, "\n\n");
+      AppendSystemVerilogBlock(signature, &response->contents.value);
+      absl::StrAppend(&response->contents.value, "\n\n");
     }
     const auto details = HoverSymbolDetails(*node);
     if (!details.empty()) {
