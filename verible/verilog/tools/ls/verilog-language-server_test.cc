@@ -3360,6 +3360,22 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
       "module probe; logic [15:0] count_total; int value;\n"
       "initial begin value = cou@",
       "count_total", "logic [15:0]", Kind::kVariable, 3);
+  constexpr std::string_view conditional =
+      "module probe; logic bob; logic alice; logic frank;\n"
+      "always_comb begin\n";
+  for (const std::string_view expression : {
+           "bob = frank ? al@\nend\nendmodule\n",
+           "bob = frank ? al@; end\nendmodule\n",
+           "bob = frank ? al@",
+           "bob = frank ? frank ? al@\nend\nendmodule\n",
+           "bob = frank ? frank ? 0 : al@\nend\nendmodule\n",
+           "bob = frank ? (frank ? 0 : 1) + al@\nend\nendmodule\n",
+           "bob = frank ? al@\n  : 0;\nend\nendmodule\n",
+           "bob = frank ? 0 : al@\nend\nendmodule\n",
+       }) {
+    complete(absl::StrCat(conditional, expression), "alice", "logic",
+             Kind::kVariable, 2);
+  }
   complete(
       "module probe(input logic [3:0] count_port);\n"
       "wire test_value = cou@; endmodule\n",
@@ -3656,6 +3672,10 @@ endpackage
         {"BUSY", "USE", "WAITING", "state_t"});
   check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
   check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE", "x"});
+  check(
+      "import state_pkg::IDLE;\nlogic x; logic a;\n"
+      "always_comb begin\n  x = a ? ID@\nend\nendmodule\n",
+      {"IDLE"}, 2);
   check("import public_pkg::*;\nwire x = @;\nendmodule",
         {"BUSY", "USE", "WAITING", "x"});
   check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",

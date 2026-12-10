@@ -579,6 +579,36 @@ static bool StartsWithAssign(const verible::TokenRange &statement_prefix) {
   return false;
 }
 
+// Supply a false arm for each unmatched '?' at the cursor's nesting level.
+static std::string MissingConditionalArms(
+    const verible::TokenRange &statement_prefix) {
+  std::string suffix;
+  int depth = 0;
+  int colons = 0;
+  for (const auto &token : verible::const_reversed_view(statement_prefix)) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (kind == ')' || kind == ']' || kind == '}') {
+      ++depth;
+    } else if (kind == '(' || kind == '[' || kind == '{') {
+      if (depth == 0) break;
+      --depth;
+    } else if (kind == ';' || kind == TK_begin || IsEndKeyword(kind)) {
+      break;
+    } else if (depth == 0) {
+      if (kind == ':') {
+        ++colons;
+      } else if (kind == '?') {
+        if (colons > 0) {
+          --colons;
+        } else {
+          suffix.append(" : 0");
+        }
+      }
+    }
+  }
+  return suffix;
+}
+
 static bool IsCompletionNameToken(const verible::TokenInfo &token) {
   switch (token.token_enum()) {
     case SymbolIdentifier:
@@ -1618,6 +1648,16 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
       (at_eof || IsEndKeyword(next_kind) || next_on_later_line);
   if (added_terminator) {
     source.insert(member_end, kTerminator);
+  }
+  if (added_terminator || next_kind == ';') {
+    const auto suffix = MissingConditionalArms(statement_prefix);
+    if (!suffix.empty()) {
+      source.insert(member_end, suffix);
+      if (auto items = resolve_member(start)) return std::move(*items);
+      source.erase(member_end, suffix.size());
+    }
+  }
+  if (added_terminator) {
     if (auto items = resolve_member(start)) return std::move(*items);
   }
 
