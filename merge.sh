@@ -37,6 +37,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_qualify_package_references"
     "origin/lsp_completion_metadata"
     "origin/lsp_scope_completion"
+    "origin/lsp_hover_details"
     "origin/clang-json-comparison-check"
     "origin/interface_member_indexing"
     "origin/preserve_syntax_diagnostics"
