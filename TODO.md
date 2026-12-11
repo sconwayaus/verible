@@ -106,9 +106,9 @@
 
   The regression in `symbol-table-handler_test.cc` covers wildcard and explicit imports, package-qualified values, and re-exported values.
 
-- [x] Complete package enum values in `verible-verilog-ls`.
+- [x] Complete package members in `verible-verilog-ls`.
 
-  Branch `lsp_package_enum_completion` builds on `lsp_completion_kind` and integrates `lsp_argument_hints`. It suggests visible enum members after `package_name::` and when completing a name in a scope that imports them.
+  Branch `lsp_package_enum_completion` builds on `lsp_completion_kind` and integrates `lsp_argument_hints`. It suggests visible package members, including enum values, after `package_name::` and in scopes that import them.
 
 - [x] Add a language-server refactor to qualify imported package references.
 
@@ -306,6 +306,10 @@
   - [ ] Reuse extern prototype arguments when indexing legacy body-style argument declarations in out-of-line methods. Cover `extern task foo(input int value);` followed by `task C::foo;` with `input int value;` in its body. The body reference should resolve to the prototype argument without a duplicate-symbol diagnostic.
   - [ ] Resolve a bare modport export to its provider definition. Cover `export receive` with a connected module defining `task bus.receive` and verify that the export resolves without treating the interface port as a class qualifier.
   - [ ] Preserve the source type of simple modport signal aliases. With `input .message(payload)` and a struct-typed `payload`, resolve `bus.message.ready` to the struct field and keep `bus.message` linked to the modport alias declaration.
+
+- [x] Complete reachable SystemVerilog package names in import declarations.
+
+  Implemented on `lsp_package_enum_completion` using packages from the project symbol table.
 
 - [x] Add SystemVerilog member completion to the language server.
 

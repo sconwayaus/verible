@@ -2865,6 +2865,111 @@ static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
   return nullptr;  // resolution failed
 }
 
+const SymbolTableNode *GetEnumConstantDeclaration(
+    const SymbolTableNode &alias) {
+  const auto &info = alias.Value();
+  if (info.metatype != SymbolMetaType::kTypeAlias ||
+      info.declared_type.user_defined_type == nullptr) {
+    return nullptr;
+  }
+  const auto *target =
+      info.declared_type.user_defined_type->Value().resolved_symbol;
+  if (target != nullptr &&
+      target->Value().metatype == SymbolMetaType::kEnumConstant &&
+      target->Value().syntax_origin == info.syntax_origin) {
+    return target;
+  }
+  return nullptr;
+}
+
+std::vector<MemberCandidate> GetPackageMemberCandidates(
+    const SymbolTableNode &context, const SymbolTableNode *package,
+    std::string_view prefix) {
+  std::set<std::string_view> names;
+  const auto add_name = [&](std::string_view name) {
+    if (name.starts_with(prefix)) names.insert(name);
+  };
+  const auto imported_package = [&](std::string_view name) {
+    const auto found = context.Root()->Find(name);
+    return found != context.Root()->end() &&
+                   found->second.Value().metatype == SymbolMetaType::kPackage
+               ? &found->second
+               : nullptr;
+  };
+  std::set<const SymbolTableNode *> visited;
+  const auto collect_package_names = [&](const auto &collect,
+                                         const SymbolTableNode &scope) -> void {
+    if (!visited.insert(&scope).second) return;
+    for (const auto &[name, member] : scope) {
+      // Anonymous enum, struct, and union scopes have synthetic names.
+      if (!name.starts_with('%')) add_name(name);
+    }
+    for (const auto &item : scope.Value().package_exports) {
+      if (item.name != "*") {
+        add_name(item.name);
+        continue;
+      }
+      for (const auto *import : scope.Value().package_imports) {
+        const auto source = import->Value().identifier;
+        if (item.package != "*" && item.package != source) continue;
+        if (import->Children().empty()) {
+          if (const auto *imported = imported_package(source)) {
+            collect(collect, *imported);
+          }
+        } else {
+          add_name(import->Children().front().Value().identifier);
+        }
+      }
+    }
+  };
+  if (package) {
+    if (package->Value().metatype != SymbolMetaType::kPackage ||
+        package->Value().has_conflicting_declaration) {
+      return {};
+    }
+    collect_package_names(collect_package_names, *package);
+  } else {
+    for (const auto *scope = &context; scope; scope = scope->Parent()) {
+      if (scope->Value().metatype == SymbolMetaType::kPackage) {
+        collect_package_names(collect_package_names, *scope);
+      }
+      for (const auto *import : scope->Value().package_imports) {
+        if (import->Children().empty()) {
+          if (const auto *imported =
+                  imported_package(import->Value().identifier)) {
+            collect_package_names(collect_package_names, *imported);
+          }
+        } else {
+          add_name(import->Children().front().Value().identifier);
+        }
+      }
+    }
+  }
+
+  std::vector<MemberCandidate> candidates;
+  for (const auto name : names) {
+    // Apply the resolver's visibility, shadowing, and ambiguity rules.
+    const auto resolved = package ? PackageLookup(name).FindMember(*package)
+                                  : LookupSymbolUpwards(context, name);
+    if (!resolved.ok() || *resolved == nullptr ||
+        (*resolved)->Value().has_conflicting_declaration) {
+      continue;
+    }
+    const auto *declaration = *resolved;
+    const auto *owner = declaration->Parent();
+    if (!owner || owner->Value().metatype != SymbolMetaType::kPackage ||
+        owner->Value().has_conflicting_declaration) {
+      continue;
+    }
+    if (const auto *constant = GetEnumConstantDeclaration(*declaration)) {
+      if (constant->Value().has_conflicting_declaration) continue;
+      declaration = constant;
+    }
+    candidates.push_back({name, declaration});
+  }
+  return candidates;
+}
+
 static absl::Status DiagnoseUnqualifiedSymbolResolutionFailure(
     std::string_view name, const SymbolTableNode &context) {
   return absl::NotFoundError(absl::StrCat("Unable to resolve symbol \"", name,
