@@ -1045,7 +1045,7 @@ TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsModuleDocumentation) {
 // ----------------------------
 // CPU cycles are counted here.
 //
-// A new paragraph.
+// -- A new paragraph.
 // 1. First
 // 2. Second
 //     a. Nested
@@ -1134,7 +1134,6 @@ endmodule
             "**TITLE:** First design\n\n"
             "**SUMMARY:** A description that\n"
             "wraps to the next line.\n\n"
-            "first_module\n\n"
             "CPU cycles are counted here.\n\n"
             "A new paragraph.\n\n"
             "1. First\n"

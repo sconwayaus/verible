@@ -343,6 +343,11 @@ bool IsUppercaseHeading(std::string_view label) {
          });
 }
 
+bool IsDashedRule(std::string_view line) {
+  line = absl::StripAsciiWhitespace(line);
+  return line.size() >= 4 && line.find_first_not_of('-') == line.npos;
+}
+
 // CommonMark supports decimal ordered markers and ASCII bullets. Translate
 // the additional comment markers before calculating Markdown indentation.
 std::string MarkdownListMarker(std::string_view marker) {
@@ -403,8 +408,8 @@ std::string FormatModuleComments(
     code_language.reset();
   };
 
-  for (auto line : lines) {
-    line = absl::StripTrailingAsciiWhitespace(line);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const auto line = absl::StripTrailingAsciiWhitespace(lines[i]);
     auto trimmed = absl::StripLeadingAsciiWhitespace(line);
     if (trimmed.starts_with("@hdl")) {
       const auto tag = trimmed.substr(0, trimmed.find_first_of(" \t"));
@@ -432,6 +437,11 @@ std::string FormatModuleComments(
       finish_code();
     }
     if (trimmed.empty() || separator || trimmed == "--") {
+      if (separator && i + 2 < lines.size() && IsDashedRule(trimmed) &&
+          absl::StripLeadingAsciiWhitespace(lines[i + 1]).starts_with("-- ") &&
+          IsDashedRule(lines[i + 2])) {
+        i += 2;  // Skip the framed heading and its closing rule.
+      }
       paragraph_break();
       if (separator) list.clear();
       continue;
