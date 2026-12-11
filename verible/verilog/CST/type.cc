@@ -14,6 +14,7 @@
 
 #include "verible/verilog/CST/type.h"
 
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,21 @@ namespace verilog {
 
 using verible::Symbol;
 using verible::SymbolPtr;
+
+std::string_view GetAggregateTypeHeader(const Symbol *symbol) {
+  const auto *syntax = verible::MaybeNode(symbol);
+  if (!syntax ||
+      !syntax->MatchesTagAnyOf(
+          {NodeEnum::kEnumType, NodeEnum::kStructType, NodeEnum::kUnionType})) {
+    return {};
+  }
+  for (size_t i = syntax->size() - 1; i > 0; --i) {
+    if ((*syntax)[i - 1]) {
+      return verible::StringSpanOfSymbol(*syntax->front(), *(*syntax)[i - 1]);
+    }
+  }
+  return {};
+}
 
 static SymbolPtr ReinterpretLocalRootAsType(Symbol &local_root) {  // NOLINT
   auto &node{verible::SymbolCastToNode(local_root)};
