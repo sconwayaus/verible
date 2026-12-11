@@ -757,15 +757,28 @@ static CompletionItemKind DataCompletionKind(const MemberCandidate &member,
   return CompletionItemKind::kVariable;
 }
 
-static const SymbolTableNode *CompletionDeclaredType(
+static CompletionItemKind TypeAliasCompletionKind(
     const SymbolTableNode &declaration) {
   std::set<const SymbolTableNode *> seen;
-  const auto *type = LookupDeclaredType(declaration);
-  while (type && type->Value().metatype == SymbolMetaType::kTypeAlias) {
-    if (!seen.insert(type).second) return nullptr;
-    type = LookupDeclaredType(*type);
+  for (const auto *type = &declaration; type && seen.insert(type).second;
+       type = LookupDeclaredType(*type)) {
+    switch (type->Value().metatype) {
+      case SymbolMetaType::kEnumType:
+        return CompletionItemKind::kEnum;
+      case SymbolMetaType::kStruct:
+      case SymbolMetaType::kUnion:
+        return CompletionItemKind::kStruct;
+      case SymbolMetaType::kClass:
+        return CompletionItemKind::kClass;
+      case SymbolMetaType::kInterface:
+        return CompletionItemKind::kInterface;
+      case SymbolMetaType::kTypeAlias:
+        break;
+      default:
+        return CompletionItemKind::kReference;
+    }
   }
-  return type;
+  return CompletionItemKind::kReference;
 }
 
 static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
@@ -776,6 +789,10 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
   switch (info.metatype) {
     case SymbolMetaType::kEnumConstant:
       return CompletionItemKind::kEnumMember;
+    case SymbolMetaType::kTypeAlias:
+      return TypeAliasCompletionKind(declaration);
+    case SymbolMetaType::kClass:
+      return CompletionItemKind::kClass;
     case SymbolMetaType::kDataNetVariableInstance:
       return DataCompletionKind(member, owner);
     case SymbolMetaType::kParameter:
@@ -784,24 +801,8 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
     case SymbolMetaType::kFunction:
       return CompletionItemKind::kFunction;
     case SymbolMetaType::kTask:
-      return CompletionItemKind::kMethod;
-    case SymbolMetaType::kTypeAlias: {
-      const auto *type = CompletionDeclaredType(declaration);
-      if (!type) return CompletionItemKind::kText;
-      switch (type->Value().metatype) {
-        case SymbolMetaType::kEnumType:
-          return CompletionItemKind::kEnum;
-        case SymbolMetaType::kStruct:
-        case SymbolMetaType::kUnion:
-          return CompletionItemKind::kStruct;
-        case SymbolMetaType::kClass:
-          return CompletionItemKind::kClass;
-        case SymbolMetaType::kInterface:
-          return CompletionItemKind::kInterface;
-        default:
-          return CompletionItemKind::kText;
-      }
-    }
+      return owner == SymbolMetaType::kPackage ? CompletionItemKind::kFunction
+                                               : CompletionItemKind::kMethod;
     case SymbolMetaType::kEnumType:
       return CompletionItemKind::kEnum;
     case SymbolMetaType::kStruct:
@@ -1327,9 +1328,9 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
         receiver ? receiver->Value().resolved_symbol : nullptr;
     if ((after_dot && !receiver) || (after_scope && !package)) return items;
     const auto candidates =
-        after_dot ? GetMemberCandidates(*receiver, reference.context)
-                  : GetPackageCompletionCandidates(reference.context, package,
-                                                   prefix);
+        after_dot
+            ? GetMemberCandidates(*receiver, reference.context)
+            : GetPackageMemberCandidates(reference.context, package, prefix);
     for (const auto &candidate : candidates) {
       const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;

@@ -513,9 +513,9 @@ struct MemberCandidate {
 std::vector<MemberCandidate> GetMemberCandidates(
     const ReferenceComponentNode &ref, const SymbolTableNode &context);
 
-// Find package members through a package qualifier, or visible package enum
-// constants in an unqualified expression.
-std::vector<MemberCandidate> GetPackageCompletionCandidates(
+// Find package members visible from a lexical scope, or through the supplied
+// package qualifier.
+std::vector<MemberCandidate> GetPackageMemberCandidates(
     const SymbolTableNode &context, const SymbolTableNode *package,
     std::string_view prefix);
 
