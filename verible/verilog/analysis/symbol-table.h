@@ -168,11 +168,22 @@ struct ReferenceComponent {
   // A following dot selects a member of the call result.
   bool is_call = false;
 
+  // The parser recognized this component as part of a declared type.
+  bool is_type_reference = false;
+  bool is_instantiation_type = false;
+
+  // Names introduced by a dot in a named association list.
+  bool is_named_port = false;
+  bool is_named_parameter = false;
+
   // A simple cover cross operand prefers a coverpoint over a variable.
   bool is_cover_cross_item = false;
 
   // Number of single-element subscripts applied to this component.
   size_t selected_dimensions = 0;
+
+  // Source provenance for imports, including imports in the shared root.
+  const VerilogSourceFile *import_source = nullptr;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
@@ -367,6 +378,7 @@ struct SymbolInfo {
   bool has_conflicting_declaration = false;
 
   ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
+  bool is_static_class_member = false;
 
   // A modport or clocking alias of a single signal in the enclosing scope.
   std::string_view aliased_signal;
@@ -389,7 +401,6 @@ struct SymbolInfo {
   // TODO(fangism): symbol attributes
   // visibility: is this symbol (as a member of its parent) public?
   //   ports and parameters can be public, whereas local variables are not.
-  // Is this class-member static or non-static?
   // Is this definition complete or only a forward declaration?
 
   // Roots of package import references owned by local_references_to_bind.
@@ -513,11 +524,14 @@ struct MemberCandidate {
 std::vector<MemberCandidate> GetMemberCandidates(
     const ReferenceComponentNode &ref, const SymbolTableNode &context);
 
-// Find package members visible from a lexical scope, or through the supplied
-// package qualifier.
-std::vector<MemberCandidate> GetPackageMemberCandidates(
-    const SymbolTableNode &context, const SymbolTableNode *package,
-    std::string_view prefix);
+// Complete the ports or parameters of the instantiated design unit.
+std::vector<MemberCandidate> GetNamedAssociationCandidates(
+    const ReferenceComponentNode &association);
+
+// Enumerate names from a lexical scope or a resolved package/class qualifier.
+std::vector<MemberCandidate> GetScopeCompletionCandidates(
+    const SymbolTableNode &context, const ReferenceComponent &reference,
+    const SymbolTableNode *qualifier, std::string_view prefix);
 
 // Returns the declaring package's name if a resolved reference can be
 // explicitly package-qualified from its lexical scope, or an empty view.

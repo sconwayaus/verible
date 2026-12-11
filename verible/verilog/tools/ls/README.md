@@ -38,6 +38,37 @@ progress
         ([#1190](https://github.com/chipsalliance/verible/issues/1190))
   - [ ] Rename refactor a symbol
 
+## SystemVerilog completion
+
+Invoke the editor's completion command while editing a SystemVerilog file.
+For example, in an expression, typing `cou` offers a visible
+`count_total` with its declared type, such as `logic [15:0]`. An inner
+declaration of the same name takes precedence in its scope. Completion also
+triggers after `.` and `::`, and after a space or comma in a package import.
+The edit replaces the identifier under the cursor, including any suffix to
+the right of the cursor. It preserves the receiver and surrounding code.
+Function, task, and built-in method completions insert `()` in call positions
+where the argument list is missing. The server includes the parentheses in
+the completion edit, so this works in editors without snippet support.
+
+Completion uses the latest editor buffer and the same symbol table used for
+Go to Definition. A `verible.filelist` enables lookup in closed project files.
+The completion provider tries small punctuation repairs on a private copy of
+incomplete input. It uses UTF-16 positions, the LSP default.
+
+| Context | Coverage |
+| --- | --- |
+| Unqualified expressions and statements | Module and interface ports, nets, variables, parameters, localparams, genvars, enum literals, functions, tasks, and formal arguments. Lookup walks enclosing scopes, including named and unnamed procedural and generate scopes and loop scopes. Later procedural locals and sibling declarations are excluded. The resolver does not separate a named generate loop's header from its body in all cases. |
+| Compilation units and project visibility | Ordinary top-level declarations and imports are filtered by source file. The project index still uses a shared root, so same-name compilation-unit declarations may collide. The file list models one project-wide design namespace without library maps or explicit multi-file compilation-unit groupings. |
+| Types and instantiation | In recognized type positions, completion includes built-in types, indexed typedefs and classes, and type parameters. Instantiation positions also expose indexed module, interface, and program names. The parser needs enough following syntax to distinguish a type from an expression or a declaration name. |
+| Packages and classes after `::` | Package names in imports and qualified package members were already supported. Unqualified lookup now uses the same explicit and wildcard import and export resolver for all supported declaration kinds. Ambiguous imports are omitted. Class qualifiers offer accessible static members and nested types. Parameter specialization remains limited to the resolver's underlying declaration model. |
+| Members and hierarchy after `.` | Existing resolver-backed support includes structs, unions, classes, inheritance, `this` and `super`, interfaces, indexed chains, clocking blocks, modports, and named hierarchy such as generate blocks. The provider also has built-in string, enum, array, associative array, queue, and covergroup methods. Unresolved receiver types and generic interface ports without a known view remain unresolved. |
+| Named associations | Suggest ports or overridable parameters from the instantiated declaration and omit names already named in that list. Expressions inside an association use the caller's scope. Recovery needs enough enclosing instance syntax to identify the design and list. |
+| Macros and system routines | The lexer recognizes macros and system task/function identifiers. The provider has no active macro namespace or system-routine catalogue. |
+| Assertions, clocking and coverage | Ordinary visible symbols, indexed properties and sequences, and existing member completion apply. Dedicated grammar-aware suggestions for assertion, sequence, clocking and coverage constructs depend on more specific context and resolver information. |
+| Includes and conditional compilation | The index follows project include paths for separately parseable includes. It lacks a compilation-unit preprocessing pass that consistently applies file-list defines, expands include fragments, and identifies the active branch at the cursor. |
+| Incomplete or ambiguous input | Recovery handles a partial identifier, missing statement punctuation, and unfinished member or scope expressions when the parser can recover the surrounding construct. Overloads that the index represents as conflicting declarations are omitted. The server dispatches edits in order, ignores older document versions, and discards cancelled or superseded completion requests. Cancellation is checked between stages of parsing and index work. |
+
 ## Configuring the Language Server for a project
 
 ### Adding `verible.filelist` for project-wide symbol discovery

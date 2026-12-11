@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <string_view>
 
 namespace verible {
@@ -51,6 +52,28 @@ inline std::string_view utf8_substr(std::string_view str, size_t character_pos,
   const std::string_view prefix = utf8_substr(str, character_pos);
   const std::string_view chop_end = utf8_substr(prefix, character_len);
   return {prefix.data(), prefix.length() - chop_end.length()};
+}
+// Count UTF-16 code units in UTF-8 text (as used by LSP positions).
+inline int utf16_len(std::string_view str) {
+  return utf8_len(str) +
+         std::count_if(str.begin(), str.end(),
+                       [](unsigned char byte) { return byte >= 0xf0; });
+}
+
+// Convert a UTF-16 column into a byte offset. Columns past the end clamp
+// to the end of the line. A column splitting a surrogate pair is invalid.
+inline std::optional<size_t> utf16_column_to_byte(std::string_view str,
+                                                  size_t column) {
+  size_t units = 0;
+  for (size_t i = 0; i < str.size(); ++i) {
+    const auto byte = static_cast<unsigned char>(str[i]);
+    if ((byte & 0xc0) == 0x80) continue;
+    if (units == column) return i;
+    if (units > column) return std::nullopt;
+    units += byte >= 0xf0 ? 2 : 1;
+  }
+  if (units > column) return std::nullopt;
+  return str.size();
 }
 }  // namespace verible
 

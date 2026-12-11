@@ -73,6 +73,65 @@ static constexpr std::string_view  //
 endmodule
 )");
 
+TEST(VerilogLanguageServerRunTest, CancelledAndObsoleteCompletions) {
+  constexpr std::string_view uri = "file:///unsaved.sv";
+  std::string request_stream;
+  const auto add = [&](std::string_view method, json params,
+                       json id = nullptr) {
+    json request = {{"jsonrpc", "2.0"}, {"method", method}, {"params", params}};
+    if (!id.is_null()) request["id"] = id;
+    const std::string body = request.dump();
+    absl::StrAppend(&request_stream, "Content-Length: ", body.size(),
+                    "\r\n\r\n", body);
+  };
+  const auto document = [&](int version) {
+    return json{{"uri", uri}, {"version", version}};
+  };
+  const json position = {{"line", 0}, {"character", 44}};
+  const json completion = {{"textDocument", {{"uri", uri}}},
+                           {"position", position}};
+  add("initialize", nullptr, 1);
+  auto opening_document = document(1);
+  opening_document["text"] =
+      "module m; int old_value; int out; assign out = va; endmodule";
+  add("textDocument/didOpen", {{"textDocument", opening_document}});
+  add("textDocument/completion", completion, 2);
+  add("$/cancelRequest", {{"id", 2}});
+  add("textDocument/completion", completion, "old");
+  add("textDocument/didChange",
+      {{"textDocument", document(2)},
+       {"contentChanges",
+        {{{"text",
+           "module m; int valid; int out; assign out = va; endmodule"}}}}});
+  add("textDocument/completion", completion, "latest");
+  // A late duplicate/older update must not invalidate completion at version 2.
+  add("textDocument/didChange",
+      {{"textDocument", document(1)}, {"contentChanges", {{{"text", ""}}}}});
+  add("textDocument/completion", completion, "after-stale-change");
+  add("shutdown", nullptr, 3);
+
+  std::map<json, json> responses;
+  VerilogLanguageServer server(false, [&](std::string_view reply) {
+    const auto response = json::parse(reply);
+    if (response.contains("id")) responses[response["id"]] = response;
+  });
+  ASSERT_OK(server.Run([&](char *data, int capacity) {
+    const size_t count =
+        std::min(request_stream.size(), static_cast<size_t>(capacity));
+    std::copy_n(request_stream.begin(), count, data);
+    request_stream.erase(0, count);
+    return static_cast<int>(count);
+  }));
+  EXPECT_EQ(responses[2]["error"]["code"], -32800);
+  EXPECT_EQ(responses["old"]["error"]["code"], -32801);
+  for (const auto *request : {"latest", "after-stale-change"}) {
+    const auto &items = responses[request]["result"];
+    ASSERT_TRUE(items.is_array()) << responses[request].dump();
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    EXPECT_EQ(items.front()["label"], "valid");
+  }
+}
+
 class VerilogLanguageServerTest : public ::testing::Test {
  public:
   // Sends initialize request from client mock to the Language Server.
@@ -2437,7 +2496,8 @@ endmodule
                          std::string_view label_detail,
                          std::string_view description,
                          std::string_view declaration = "",
-                         std::string_view comment = "") {
+                         std::string_view comment = "",
+                         std::string_view suffix = "") {
     SCOPED_TRACE(expression);
     const auto label = expression.substr(expression.find_last_of(".: ") + 1);
     const auto start =
@@ -2464,7 +2524,7 @@ endmodule
                                 label)));
     EXPECT_EQ(
         item["textEdit"],
-        (json{{"newText", label},
+        (json{{"newText", absl::StrCat(label, suffix)},
               {"range",
                {{"start", {{"line", first.line}, {"character", first.column}}},
                 {"end", {{"line", last.line}, {"character", last.column}}}}}}));
@@ -2513,7 +2573,7 @@ endmodule
   check("control_pkg::controller", CompletionItemKind::kClass, "",
         "control_pkg");
   check("control_pkg::calculate_crc", CompletionItemKind::kFunction,
-        "(logic [31:0] data)", "control_pkg");
+        "(logic [31:0] data)", "control_pkg", "", "", "()");
   check("dut.clk_in", CompletionItemKind::kProperty, " logic", "input");
   check("dut.data_out", CompletionItemKind::kProperty, " logic [31:0]",
         "output");
@@ -2523,7 +2583,8 @@ endmodule
         " control_pkg::state_t", "local");
   check("dut.DATA_WIDTH", CompletionItemKind::kConstant, " = 32", "parameter");
   check("dut.MAX_COUNT", CompletionItemKind::kConstant, " = 255", "localparam");
-  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task");
+  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task", "", "",
+        "()");
   check("dut.iface", CompletionItemKind::kInterface, " control_if", "device");
 }
 
@@ -2806,12 +2867,16 @@ endmodule
       const bool append_index =
           indexed_scope &&
           !expression.substr(end_in_expression).starts_with('[');
+      const bool append_call =
+          (labels[i] == "start" || labels[i] == "status") &&
+          !expression.substr(end_in_expression).starts_with('(');
       const bool snippet = append_index && SupportsCompletionSnippets();
       const std::string expected_label =
           absl::StrCat(labels[i], indexed_scope ? "[]" : "");
       const std::string expected_edit = absl::StrCat(
           snippet && labels[i] == "bank$lanes" ? "bank\\$lanes" : labels[i],
-          snippet ? "[$1]$0" : (append_index ? "[]" : ""));
+          snippet ? "[$1]$0" : (append_index ? "[]" : ""),
+          append_call ? "()" : "");
       if (indexed_scope) {
         EXPECT_EQ(result[i]["filterText"], json(labels[i]));
       } else {
@@ -2938,6 +3003,7 @@ endmodule
                     "monitor_cover_seq", "monitor_prop", "monitor_ready",
                     "monitor_restrict", "monitor_seq"});
   check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.sta(1);", 11, 8, 11, 1, {"start", "status"});
   check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
   check_completion("u_child.ba;", 10, 8, 10, 1, {"bank$lanes"});
   check_completion("u_child.la[7].active;", 10, 8, 10, 1, {"lane"});
@@ -2977,7 +3043,7 @@ endmodule
                    "assign ");
   check_completion("local_bus.va\n    = 0;", 12, 10, 12, 1, {"valid"},
                    "assign ");
-  check_completion(".", 1, 1, 1, 2, {}, "child extra(", ");\nendmodule\n");
+  check_completion(".", 1, 1, 1, 2, {"clk"}, "child extra(", ");\nendmodule\n");
   check_completion("bus.", 4, 4, 4, 2, client_members, "child extra(.clk(",
                    "));\nendmodule\n");
   check_completion("bus.hidden.;", 11, 11, 11, 2, {});
@@ -3188,6 +3254,333 @@ TEST_F(VerilogLanguageServerSymbolTableTest, PackageImportCompletion) {
         " ");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "unsaved.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, "module probe; endmodule\n")));
+  GetResponse();
+
+  int version = 1;
+  const auto change = [&](std::string_view source) {
+    const json notification = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}, {"version", ++version}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto complete = [&](std::string source, std::string_view name,
+                            std::string_view type, CompletionItemKind kind,
+                            int prefix, int suffix = 0,
+                            std::string_view definition = "",
+                            std::string_view insertion_suffix = "") {
+    SCOPED_TRACE(source);
+    const size_t offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    change(source);
+    auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    // The emoji in the Unicode case is one code point and two UTF-16 units.
+    if (source.find("🙂") < offset) ++cursor.column;
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    ASSERT_TRUE(items.is_array());
+    if (name.empty()) {
+      EXPECT_TRUE(items.empty()) << items.dump();
+      return;
+    }
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    const auto &item = items.front();
+    EXPECT_EQ(item["label"], json(name));
+    EXPECT_EQ(item["kind"], static_cast<int>(kind));
+    EXPECT_EQ(item["detail"], json(type));
+    const json expected = {
+        {"newText", absl::StrCat(name, insertion_suffix)},
+        {"range",
+         {{"start",
+           {{"line", cursor.line}, {"character", cursor.column - prefix}}},
+          {"end",
+           {{"line", cursor.line}, {"character", cursor.column + suffix}}}}}};
+    EXPECT_EQ(item["textEdit"], expected);
+    if (definition.empty()) return;
+    source.replace(offset - prefix, prefix + suffix, name);
+    change(source);
+    ASSERT_OK(SendRequest(
+        TextDocumentPositionBasedRequest("textDocument/definition", uri, 3,
+                                         cursor.line, cursor.column - prefix)));
+    const auto locations = json::parse(GetResponse())["result"];
+    ASSERT_EQ(locations.size(), 1) << locations.dump();
+    const size_t declaration = source.find(definition);
+    ASSERT_NE(declaration, std::string::npos);
+    const size_t name_offset = source.find(name, declaration);
+    const auto target =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, name_offset);
+    const json target_position = {{"line", target.line},
+                                  {"character", target.column}};
+    EXPECT_EQ(locations.front()["uri"], uri);
+    EXPECT_EQ(locations.front()["range"]["start"], target_position);
+  };
+
+  using Kind = CompletionItemKind;
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "logic", Kind::kVariable, 4);
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  bit executed;\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "bit", Kind::kVariable, 4);
+  complete(
+      "module probe; logic executed; typedef logic exec_type;\n"
+      "always_comb begin\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "exec_type", "typedef logic exec_type;", Kind::kText, 4);
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial value = cou@BAD; endmodule\n",
+      "count_total", "logic [15:0]", Kind::kVariable, 3, 3, "logic [15:0]");
+  complete(
+      "module probe; logic [31:0] count_total; int value;\n"
+      "initial value = cou@\nendmodule\n",
+      "count_total", "logic [31:0]", Kind::kVariable, 3);
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin value = cou@",
+      "count_total", "logic [15:0]", Kind::kVariable, 3);
+  constexpr std::string_view conditional =
+      "module probe; logic bob; logic alice; logic frank;\n"
+      "always_comb begin\n";
+  for (const std::string_view expression : {
+           "bob = frank ? al@\nend\nendmodule\n",
+           "bob = frank ? al@; end\nendmodule\n",
+           "bob = frank ? al@",
+           "bob = frank ? frank ? al@\nend\nendmodule\n",
+           "bob = frank ? frank ? 0 : al@\nend\nendmodule\n",
+           "bob = frank ? (frank ? 0 : 1) + al@\nend\nendmodule\n",
+           "bob = frank ? al@\n  : 0;\nend\nendmodule\n",
+           "bob = frank ? 0 : al@\nend\nendmodule\n",
+       }) {
+    complete(absl::StrCat(conditional, expression), "alice", "logic",
+             Kind::kVariable, 2);
+  }
+  complete(
+      "module probe(input logic [3:0] count_port);\n"
+      "wire test_value = cou@; endmodule\n",
+      "count_port", "logic [3:0]", Kind::kField, 3, 0, "input");
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin : first\n"
+      "  bit count_total; value = cou@;\n"
+      "end\ninitial begin : sibling\n"
+      "  int count_other;\n"
+      "end\nendmodule\n",
+      "count_total", "bit", Kind::kVariable, 3, 0, "bit count_total");
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin\n"
+      "  int saved = cou@;\n"
+      "  bit count_total; value = saved;\n"
+      "end\nendmodule\n",
+      "count_total", "logic [15:0]", Kind::kVariable, 3, 0, "logic [15:0]");
+  complete(
+      "module probe;\n"
+      "function int f(input integer count_argument);\n"
+      "  return cou@;\nendfunction\n"
+      "task other(input int count_sibling); endtask\nendmodule\n",
+      "count_argument", "integer", Kind::kVariable, 3, 0, "input");
+  complete(
+      "module probe; int count_total; int value;\n"
+      "initial /* 🙂 */ value = cou@BAD; endmodule\n",
+      "count_total", "int", Kind::kVariable, 3, 3, "int count_total");
+  complete(
+      "module probe; function int f(input int count_argument);\n"
+      "  return cou@",
+      "count_argument", "int", Kind::kVariable, 3);
+  complete(
+      "module probe; int value;\n"
+      "initial for (int count_loop = 0; count_loop < 4; ++count_loop)\n"
+      "  value = cou@;\n"
+      "initial for (int count_sibling = 0; count_sibling < 4; "
+      "++count_sibling)\n"
+      "  value = 0;\nendmodule\n",
+      "count_loop", "int", Kind::kVariable, 3, 0, "int count_loop");
+  complete("module probe; int count_total; string str = \"cou@\"; endmodule\n",
+           "", "", Kind::kText, 0);
+  complete("module probe; int count_total; // cou@\nendmodule\n", "", "",
+           Kind::kText, 0);
+  complete(
+      "module probe; int \\count-long ; int value;\n"
+      "initial value = \\cou@ ; endmodule\n",
+      "\\count-long", "int", Kind::kVariable, 4);
+  complete(
+      "module probe; task reset_all(); endtask\n"
+      "initial reset_a@; endmodule\n",
+      "reset_all", "task reset_all();", Kind::kMethod, 7, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@BAD /* arguments follow */ (1); endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 3);
+  complete(
+      "module probe; function int \\calc-value (input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = \\calc-@ ; endmodule\n",
+      "\\calc-value", "function int \\calc-value (input int value);",
+      Kind::kFunction, 6, 0, "", " ()");
+  complete(
+      "package routines; function int calculate(input int value);\n"
+      "  return value; endfunction endpackage\n"
+      "module probe; import routines::calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return calc@ + value; endfunction endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module device; task worker(); static int state; endtask endmodule\n"
+      "module probe; device dut(); wire result = dut.wor@.state; endmodule\n",
+      "worker", "task worker();", Kind::kMethod, 3);
+  complete(
+      "interface probe; wire count_net; int value;\n"
+      "initial value = cou@; endinterface\n",
+      "count_net", "wire", Kind::kVariable, 3);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, IndexedCompletionContexts) {
+  constexpr std::string_view declarations = R"(int choice_other_unit;
+package values;
+  parameter int choice_value = 1;
+  typedef logic [7:0] choice_type;
+  class Choice #(parameter int SIZE = 1);
+    static int static_visible;
+    local static int static_hidden;
+    static function int static_fn();
+      return 0;
+    endfunction
+    function int static_instance_fn();
+      return 0;
+    endfunction
+    int static_instance;
+    typedef int static_type;
+  endclass
+endpackage
+module child #(parameter int FIRST = 1, SECOND = 2)
+  (input logic first_port, second_port);
+  localparam int SECRET = 0;
+  int second_private;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile indexed(root_dir, declarations,
+                                                       "indexed.sv");
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "indexed.sv\n", "verible.filelist");
+  const auto uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "editing.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, "module editing; endmodule\n")));
+  GetResponse();
+
+  const auto check = [&](std::string source,
+                         const std::vector<std::string_view> &labels,
+                         std::string_view definition = "") {
+    SCOPED_TRACE(source);
+    const auto offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    const auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    const auto change = [&](std::string_view replacement) {
+      const json message = {
+          {"jsonrpc", "2.0"},
+          {"method", "textDocument/didChange"},
+          {"params",
+           {{"textDocument", {{"uri", uri}}},
+            {"contentChanges", json::array({{{"text", replacement}}})}}}};
+      ASSERT_OK(SendRequest(message.dump()));
+      GetResponse();
+    };
+    change(source);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    std::vector<std::string> actual;
+    for (const auto &item : items)
+      actual.push_back(item["label"].get<std::string>());
+    EXPECT_EQ(actual, (std::vector<std::string>(labels.begin(), labels.end())));
+    if (definition.empty()) return;
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    const auto &edit = items.front()["textEdit"];
+    const auto &range = edit["range"];
+    const int start = range["start"]["character"];
+    const int end = range["end"]["character"];
+    source.replace(offset - (cursor.column - start), end - start,
+                   edit["newText"].get<std::string>());
+    change(source);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/definition", uri, 3, cursor.line, start)));
+    const auto locations = json::parse(GetResponse())["result"];
+    ASSERT_EQ(locations.size(), 1) << locations.dump();
+    EXPECT_EQ(locations.front()["uri"], PathToLSPUri(indexed.filename()));
+    const auto target =
+        verible::LineColumnMap(declarations)
+            .GetLineColAtOffset(declarations, declarations.find(definition));
+    const json target_position = {{"line", target.line},
+                                  {"character", target.column}};
+    EXPECT_EQ(locations.front()["range"]["start"], target_position);
+  };
+  check(
+      "module editing; import values::*; wire output_signal = choice_@; "
+      "endmodule\n",
+      {"choice_value"}, "choice_value");
+  check("module editing; import values::*; choice_@ data; endmodule\n",
+        {"choice_type"}, "choice_type");
+  check("module editing; wire out = values::Choice::static_v@; endmodule\n",
+        {"static_visible"}, "static_visible");
+  check("module editing; wire out = values::Choice::static_@; endmodule\n",
+        {"static_fn", "static_type", "static_visible"});
+  check("module editing; wire out = values::Choice#(2)::static_@; endmodule\n",
+        {"static_fn", "static_type", "static_visible"});
+  check("module editing; wire out = values::Choice::static_h@; endmodule\n",
+        {});
+  check("module editing; typedef bit logical_type; lo@ data; endmodule\n",
+        {"logical_type", "logic", "longint"});
+  check("module editing; typedef bit logical_type; wire out = lo@; endmodule\n",
+        {});
+  check("module editing; wire out = choice_@; import values::*; endmodule\n",
+        {});
+  check("module editing; logic child_private; chi@ dut(); endmodule\n",
+        {"child"}, "child");
+  check("module editing; child dut(.first_port(), .@); endmodule\n",
+        {"second_port"}, "second_port");
+  check("module editing; child #(.FIRST(3), .@) dut(); endmodule\n", {"SECOND"},
+        "SECOND");
+  check(
+      "module editing; logic first_caller; child dut(.first_port(first_@)); "
+      "endmodule\n",
+      {"first_caller"});
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, PackageMemberCompletion) {
   constexpr std::string_view packages = R"(package state_pkg;
   typedef enum logic [1:0] {IDLE, BUSY, WAITING} state_t;
@@ -3285,18 +3678,24 @@ endpackage
       return json{{"line", cursor.line}, {"character", column}};
     };
     for (const auto label : labels) {
-      const auto kind = non_enum_literals.find(label);
+      const auto entry = non_enum_literals.find(label);
+      const bool local_variable =
+          label == "x" ||
+          (label == "IDLE" && body.find("int IDLE;") != std::string_view::npos) ||
+          (label == "WIDTH" && body.find("int WIDTH;") != std::string_view::npos);
+      const auto kind = local_variable ? Kind::kVariable
+                        : entry == non_enum_literals.end() ? Kind::kEnumMember
+                                                         : entry->second;
+      const bool routine = kind == Kind::kFunction || kind == Kind::kMethod;
       expected.push_back(
           {{"label", label},
-           {"kind",
-            static_cast<int>(kind == non_enum_literals.end() ? Kind::kEnumMember
-                                                             : kind->second)},
+           {"kind", static_cast<int>(kind)},
            {"sortText", absl::StrCat("0", label)},
            {"textEdit",
             {{"range",
               {{"start", position(cursor.column - prefix)},
                {"end", position(cursor.column + suffix)}}},
-             {"newText", label}}}});
+             {"newText", absl::StrCat(label, routine ? "()" : "")}}}});
     }
     auto result = json::parse(GetResponse())["result"];
     for (auto &item : result) {
@@ -3317,14 +3716,19 @@ endpackage
   check("wire x = public_pkg::@;\nendmodule",
         {"BUSY", "USE", "WAITING", "state_t"});
   check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
-  check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE"});
+  check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE", "x"});
+  check(
+      "import state_pkg::IDLE;\nlogic x; logic a;\n"
+      "always_comb begin\n  x = a ? ID@\nend\nendmodule\n",
+      {"IDLE"}, 2);
   check("import public_pkg::*;\nwire x = @;\nendmodule",
-        {"BUSY", "USE", "WAITING", "state_t"});
+        {"BUSY", "USE", "WAITING", "x"});
   check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",
-        {"BUSY", "OTHER", "READY", "WAITING", "other_t", "state_t"});
+        {"BUSY", "OTHER", "READY", "WAITING", "x"});
   check("import state_pkg::IDLE;\nimport other_pkg::*;\nwire x = @;\nendmodule",
-        {"IDLE", "READY", "other_t"});
-  check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {}, 1);
+        {"IDLE", "READY", "x"});
+  check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {"IDLE"},
+        1);
   check("wire x = I@;\nendmodule", {}, 1);
 
   check("wire x = members_pkg::@",
@@ -3344,7 +3748,8 @@ endpackage
   check("wire x = members_api::cl@;\nendmodule", {"classify"}, 2);
   check("wire x = members_api::W@;\nendmodule", {"WIDTH"}, 1);
   check("wire x = members_api::g@;\nendmodule", {}, 1);
-  check("import members_pkg::*;\nint WIDTH;\nwire x = W@;\nendmodule", {}, 1);
+  check("import members_pkg::*;\nint WIDTH;\nwire x = W@;\nendmodule",
+        {"WIDTH"}, 1);
   check(
       "import members_pkg::*;\nimport conflicting_pkg::*;\n"
       "wire x = W@;\nendmodule",
@@ -3726,7 +4131,11 @@ endmodule
           ASSERT_TRUE(item["kind"].is_number_integer()) << item;
           EXPECT_EQ(item["kind"], static_cast<int>(expected_kind)) << item;
           labels.push_back(item["label"]);
-          EXPECT_EQ(item["textEdit"]["newText"], item["label"]);
+          const auto label = item["label"].get<std::string_view>();
+          const bool callable = expected_kind == CompletionItemKind::kMethod ||
+                                expected_kind == CompletionItemKind::kFunction;
+          EXPECT_EQ(item["textEdit"]["newText"],
+                    absl::StrCat(label, callable ? "()" : ""));
         }
         EXPECT_EQ(labels, expected);
       };
@@ -3900,7 +4309,10 @@ endmodule
       ASSERT_TRUE(result.front()["kind"].is_number_integer());
       EXPECT_EQ(result.front()["kind"], wire_kind);
       EXPECT_EQ(result.front()["sortText"], absl::StrCat("0", name));
-      EXPECT_EQ(result.front()["textEdit"]["newText"], json(name));
+      const bool callable =
+          wire_kind == static_cast<int>(CompletionItemKind::kMethod);
+      EXPECT_EQ(result.front()["textEdit"]["newText"],
+                absl::StrCat(name, callable ? "()" : ""));
       EXPECT_EQ(
           result.front()["textEdit"]["range"],
           (json{

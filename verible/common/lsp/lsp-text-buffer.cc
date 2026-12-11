@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,13 @@ namespace verible {
 namespace lsp {
 EditTextBuffer::EditTextBuffer(std::string_view initial_text) {
   ReplaceDocument(initial_text);
+}
+
+bool EditTextBuffer::UpdateClientVersion(std::optional<int> version) {
+  if (!version) return true;
+  if (client_version_ && *version <= *client_version_) return false;
+  client_version_ = version;
+  return true;
 }
 
 void EditTextBuffer::ApplyChanges(
@@ -74,38 +82,45 @@ bool EditTextBuffer::ApplyChange(const TextDocumentContentChangeEvent &c) {
 
 void EditTextBuffer::ReplaceDocument(std::string_view content) {
   document_length_ = content.length();
-  if (content.empty()) return;
-  lines_ = GenerateLines(content);
+  if (content.empty()) {
+    lines_.clear();
+  } else {
+    lines_ = GenerateLines(content);
+  }
 }
 
 // Return success (might not if input out of range)
 bool EditTextBuffer::LineEdit(const TextDocumentContentChangeEvent &c,
                               std::string *str) {
-  int end_char = c.range.end.character;
-
-  int str_end = utf8_len(*str);
-  if (!str->empty() && str->back() == '\n') --str_end;
-
-  if (c.range.start.character > str_end) return false;
-  end_char = std::min(end_char, str_end);
-  if (end_char < c.range.start.character) return false;
-
+  std::string_view line = *str;
+  if (line.ends_with('\n')) line.remove_suffix(1);
+  if (c.range.start.character < 0 ||
+      c.range.end.character < c.range.start.character ||
+      c.range.start.character > utf16_len(line)) {
+    return false;
+  }
+  const auto start = utf16_column_to_byte(line, c.range.start.character);
+  const auto end = utf16_column_to_byte(line, c.range.end.character);
+  if (!start || !end) return false;
   document_length_ -= str->length();
-  const std::string_view assembly = *str;
-  const auto before = utf8_substr(assembly, 0, c.range.start.character);
-  const auto after = utf8_substr(assembly, end_char);
+  const auto before = line.substr(0, *start);
+  const auto after = std::string_view(*str).substr(*end);
   *str = absl::StrCat(before, c.text, after);
   document_length_ += str->length();
   return true;
 }
 
-// Returns success (always succeeds);
 bool EditTextBuffer::MultiLineEdit(const TextDocumentContentChangeEvent &c) {
-  const std::string_view start_line = *lines_[c.range.start.line];
-  const auto before = utf8_substr(start_line, 0, c.range.start.character);
-
-  const std::string_view end_line = *lines_[c.range.end.line];
-  const auto after = utf8_substr(end_line, c.range.end.character);
+  if (c.range.start.character < 0 || c.range.end.character < 0) return false;
+  std::string_view start_line = *lines_[c.range.start.line];
+  if (start_line.ends_with('\n')) start_line.remove_suffix(1);
+  std::string_view end_line = *lines_[c.range.end.line];
+  if (end_line.ends_with('\n')) end_line.remove_suffix(1);
+  const auto start = utf16_column_to_byte(start_line, c.range.start.character);
+  const auto end = utf16_column_to_byte(end_line, c.range.end.character);
+  if (!start || !end) return false;
+  const auto before = start_line.substr(0, *start);
+  const auto after = std::string_view(*lines_[c.range.end.line]).substr(*end);
 
   // Assemble the full content to replace the range of lines with including
   // the parts that come from the first and last line to be edited.
@@ -151,6 +166,9 @@ void BufferCollection::didOpenEvent(const DidOpenTextDocumentParams &o) {
   auto inserted = buffers_.insert({o.textDocument.uri, nullptr});
   if (inserted.second) {
     inserted.first->second.reset(new EditTextBuffer(o.textDocument.text));
+    if (o.textDocument.has_version) {
+      inserted.first->second->UpdateClientVersion(o.textDocument.version);
+    }
     inserted.first->second->set_last_global_version(++global_version_);
     if (change_listener_) {
       change_listener_(o.textDocument.uri, inserted.first->second.get());
@@ -171,6 +189,10 @@ void BufferCollection::didChangeEvent(const DidChangeTextDocumentParams &o) {
   auto found = buffers_.find(o.textDocument.uri);
   if (found == buffers_.end()) return;
   EditTextBuffer *const buffer = found->second.get();
+  if (o.textDocument.has_version &&
+      !buffer->UpdateClientVersion(o.textDocument.version)) {
+    return;
+  }
   buffer->ApplyChanges(o.contentChanges);
   buffer->set_last_global_version(++global_version_);
   if (change_listener_) change_listener_(o.textDocument.uri, buffer);
