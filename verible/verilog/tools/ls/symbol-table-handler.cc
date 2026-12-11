@@ -750,6 +750,28 @@ static CompletionItemKind DataCompletionKind(const MemberCandidate &member,
   return CompletionItemKind::kVariable;
 }
 
+static CompletionItemKind TypeAliasCompletionKind(
+    const SymbolTableNode &declaration) {
+  std::set<const SymbolTableNode *> seen;
+  for (const auto *type = &declaration; type && seen.insert(type).second;
+       type = LookupDeclaredType(*type)) {
+    switch (type->Value().metatype) {
+      case SymbolMetaType::kEnumType:
+        return CompletionItemKind::kEnum;
+      case SymbolMetaType::kStruct:
+      case SymbolMetaType::kUnion:
+        return CompletionItemKind::kStruct;
+      case SymbolMetaType::kClass:
+        return CompletionItemKind::kClass;
+      case SymbolMetaType::kTypeAlias:
+        break;
+      default:
+        return CompletionItemKind::kReference;
+    }
+  }
+  return CompletionItemKind::kReference;
+}
+
 static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
   if (!member.declaration) return CompletionItemKind::kMethod;
   const auto &declaration = *member.declaration;
@@ -758,6 +780,10 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
   switch (info.metatype) {
     case SymbolMetaType::kEnumConstant:
       return CompletionItemKind::kEnumMember;
+    case SymbolMetaType::kTypeAlias:
+      return TypeAliasCompletionKind(declaration);
+    case SymbolMetaType::kClass:
+      return CompletionItemKind::kClass;
     case SymbolMetaType::kDataNetVariableInstance:
       return DataCompletionKind(member, owner);
     case SymbolMetaType::kParameter:
@@ -1043,7 +1069,7 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
     const auto candidates =
         after_dot
             ? GetMemberCandidates(*receiver, reference.context)
-            : GetPackageEnumCandidates(reference.context, package, prefix);
+            : GetPackageMemberCandidates(reference.context, package, prefix);
     for (const auto &candidate : candidates) {
       const auto name = candidate.name;
       if (!name.starts_with(prefix)) continue;
