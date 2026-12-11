@@ -205,8 +205,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(  // go-to references
       "textDocument/references",
       [this](const verible::lsp::ReferenceParams &p) {
-        return symbol_table_handler_.FindReferencesLocations(p,
-                                                             parsed_buffers_);
+        return FindReferences(p);
       });
   dispatcher_.AddRequestHandler(
       "textDocument/prepareRename",
