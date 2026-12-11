@@ -869,8 +869,6 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
       return CompletionItemKind::kEnumMember;
     case SymbolMetaType::kTypeAlias:
       return TypeAliasCompletionKind(declaration);
-    case SymbolMetaType::kClass:
-      return CompletionItemKind::kClass;
     case SymbolMetaType::kDataNetVariableInstance:
       return DataCompletionKind(member, owner);
     case SymbolMetaType::kGenvar:

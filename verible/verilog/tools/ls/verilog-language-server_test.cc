@@ -4086,12 +4086,14 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
       "end\nendmodule\n",
       "executed", "bit", Kind::kVariable, 4);
   complete(
-      "module probe; logic executed; typedef logic exec_type;\n"
-      "always_comb begin\n"
-      "  exec@\n"
-      "  decoded = '0;\n"
-      "end\nendmodule\n",
-      "exec_type", "typedef logic exec_type;", Kind::kText, 4);
+      "module probe(input logic executed, output logic result);\n"
+      "  typedef logic exec_type;\n"
+      "  always_comb begin\n"
+      "    exec@\n"
+      "      decoded = executed;\n"
+      "    result = decoded;\n"
+      "  end\nendmodule\n",
+      "exec_type", "typedef logic exec_type;", Kind::kReference, 4);
   complete(
       "module probe; logic [15:0] count_total; int value;\n"
       "initial value = cou@BAD; endmodule\n",
