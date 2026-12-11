@@ -276,6 +276,7 @@ struct DeclarationTypeInfo {
 
   // Unpacked dimensions written on this declaration, before following aliases.
   const verible::SyntaxTreeNode *unpacked_dimensions = nullptr;
+  size_t packed_dimensions = 0;
 
   // holds optional string_view describing direction of the port
   std::string_view direction;
