@@ -125,6 +125,13 @@ class SymbolTableHandler {
       const verible::lsp::TextDocumentPositionParams &params,
       const verilog::BufferTrackerContainer &parsed_buffers) const;
 
+  // Refresh file-list configuration for source navigation.
+  const VerilogProject *ProjectForNavigation() {
+    if (curr_project_)
+      LoadProjectFileList(curr_project_->TranslationUnitRoot());
+    return curr_project_.get();
+  }
+
   // Creates a symbol table for entire project (public: needed in unit-test)
   std::vector<absl::Status> BuildProjectSymbolTable();
 

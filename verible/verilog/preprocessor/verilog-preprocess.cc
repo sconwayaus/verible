@@ -14,10 +14,12 @@
 
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -595,6 +597,41 @@ absl::Status VerilogPreprocess::HandleEndif(
   return absl::OkStatus();
 }
 
+namespace {
+
+TokenStreamView LexInclude(verible::TextStructure *text) {
+  auto &tokens = text->MutableData().MutableTokenStream();
+  VerilogLexer lexer(text->Data().Contents());
+  do {
+    tokens.push_back(lexer.DoNextToken());
+  } while (!tokens.back().isEOF());
+  TokenStreamView view;
+  InitTokenStreamView(tokens, &view);
+  return view;
+}
+
+}  // namespace
+
+void VerilogPreprocess::ScanMacroInclude(std::string_view include_path) {
+  // Bound recursion even if the same file is reachable through different
+  // paths, such as through symlinks.
+  if (macro_source_stack_.size() >= 128) return;
+  auto source = macro_include_opener_(macro_source_stack_.back(), include_path);
+  if (!source ||
+      std::find(macro_source_stack_.begin(), macro_source_stack_.end(),
+                source->path) != macro_source_stack_.end()) {
+    return;
+  }
+  macro_source_stack_.push_back(source->path);
+  auto text = std::unique_ptr<verible::TextStructure>(
+      new verible::TextStructure(source->contents));
+  const auto tokens = LexInclude(text.get());
+  preprocess_data_.macro_include_sources.push_back(
+      {std::move(source->path), std::move(text)});
+  ScanTokens(tokens, /*is_include=*/true);
+  macro_source_stack_.pop_back();
+}
+
 // Handle `include directives.
 // TODO(karimtera):  An important future work would be to utilize
 // "VerilogProject::OpenIncludedFile()", which has more advantages over the way
@@ -612,10 +649,10 @@ absl::Status VerilogPreprocess::HandleEndif(
 absl::Status VerilogPreprocess::HandleInclude(
     TokenStreamView::const_iterator iter,
     const StreamIteratorGenerator &generator) {
-  if (!file_opener_) {
+  if (!file_opener_ && !macro_include_opener_) {
     return absl::FailedPreconditionError("file_opener_ is not defined");
   }
-  // TODO(karimtera): Support inclduing <file>,
+  // TODO(karimtera): Support including <file>,
   // which should look for files defined by language standard in a compiler
   // dependent path.
   TokenStreamView::const_iterator token_iter =
@@ -633,6 +670,12 @@ absl::Status VerilogPreprocess::HandleInclude(
   std::filesystem::path file_path =
       std::string(token_text.substr(1, token_text.size() - 2));
 
+  if (macro_include_opener_) {
+    if (conditional_block_.top().InSelectedBranch()) {
+      ScanMacroInclude(file_path.string());
+    }
+    return absl::OkStatus();
+  }
   // Use the provided FileOpener to open the included file.
   const auto status_or_file = file_opener_(file_path.string());
   if (!status_or_file.ok()) {
@@ -653,26 +696,8 @@ absl::Status VerilogPreprocess::HandleInclude(
   // TODO(karimtera): limit number of nested includes, detect cycles? maybe.
   preprocess_data_.included_text_structure.emplace_back(
       new verible::TextStructure(source_contents));
-  verible::TextStructure &included_structure =
-      *preprocess_data_.included_text_structure.back();
-
-  // "included_sequence" should contain the lexed token sequence.
-  verible::TokenSequence &included_sequence =
-      included_structure.MutableData().MutableTokenStream();
-
-  // Lexing the included file content, and storing it in "included_sequence".
-  verilog::VerilogLexer lexer(included_structure.Data().Contents());
-  for (lexer.DoNextToken(); !lexer.GetLastToken().isEOF();
-       lexer.DoNextToken()) {
-    included_sequence.push_back(lexer.GetLastToken());
-  }
-  // Retain EOF end sentinel; the child ScanStream expects an EOF-terminated
-  // stream.
-  included_sequence.push_back(lexer.GetLastToken());
-
-  // Preprocessing the included file tokens.
-  verible::TokenStreamView lexed_streamview;
-  InitTokenStreamView(included_sequence, &lexed_streamview);
+  const TokenStreamView lexed_streamview =
+      LexInclude(preprocess_data_.included_text_structure.back().get());
   verilog::VerilogPreprocessData child_preprocessed_data =
       child_preprocessor.ScanStream(lexed_streamview);
 
@@ -761,7 +786,8 @@ absl::Status VerilogPreprocess::HandleTokenIterator(
     return HandleMacroIdentifier(iter, generator);
   }
 
-  if (config_.include_files && (*iter)->token_enum() == PP_include) {
+  if ((config_.include_files || macro_include_opener_) &&
+      (*iter)->token_enum() == PP_include) {
     return HandleInclude(iter, generator);
   }
 
@@ -793,20 +819,25 @@ void VerilogPreprocess::setPreprocessingInfo(
   // We can directly access "preprocess_info_.include_dirs" whenever needed.
 }
 
-VerilogPreprocessData VerilogPreprocess::ScanStream(
-    const TokenStreamView &token_stream) {
-  preprocess_data_.preprocessed_token_stream.reserve(token_stream.size());
+void VerilogPreprocess::ScanTokens(const TokenStreamView &token_stream,
+                                   bool is_include) {
   auto iter_generator = verible::MakeConstIteratorStreamer(token_stream);
   const auto end = token_stream.end();
   // Token-pulling loop.
   for (auto iter = iter_generator(); iter != end; iter = iter_generator()) {
+    if (is_include && (*iter)->isEOF()) break;
     const auto status = HandleTokenIterator(iter, iter_generator);
     if (!status.ok() && !config_.collect_macro_bindings) {
       // Detailed errors are already in preprocessor_data_.errors.
       break;  // For now, stop after first error.
     }
   }
+}
 
+VerilogPreprocessData VerilogPreprocess::ScanStream(
+    const TokenStreamView &token_stream) {
+  preprocess_data_.preprocessed_token_stream.reserve(token_stream.size());
+  ScanTokens(token_stream, /*is_include=*/false);
   if (conditional_block_.size() > 1 &&
       preprocess_data_.errors.empty()) {  // Only report if not followup-error
     preprocess_data_.errors.emplace_back(
@@ -815,6 +846,16 @@ VerilogPreprocessData VerilogPreprocess::ScanStream(
         "end of file.");
   }
   return std::move(preprocess_data_);
+}
+
+VerilogPreprocessData VerilogPreprocess::ScanMacroBindings(
+    const TokenStreamView &token_stream, std::string_view source_path,
+    MacroIncludeOpener opener) {
+  VerilogPreprocess scanner(
+      {.filter_branches = true, .collect_macro_bindings = true});
+  scanner.macro_include_opener_ = std::move(opener);
+  scanner.macro_source_stack_.emplace_back(source_path);
+  return scanner.ScanStream(token_stream);
 }
 
 }  // namespace verilog
