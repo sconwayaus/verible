@@ -743,6 +743,21 @@ class SymbolTable::Builder : public TreeContextVisitor {
     Descend(node);
   }
 
+  void RecordDefiningTypedef(SymbolTableNode *type) {
+    const auto *declaration =
+        Context().NearestParentWithTag(NodeEnum::kTypeDeclaration);
+    if (!declaration) return;
+    const auto *data_type = verible::MaybeNode((*declaration)[1].get());
+    if (!data_type || !data_type->MatchesTag(NodeEnum::kDataType) ||
+        GetStructOrUnionOrEnumTypeFromDataType(*data_type) !=
+            type->Value().syntax_origin) {
+      return;
+    }
+    if (const auto *name = verible::MaybeLeaf((*declaration)[2].get())) {
+      type->Value().defining_typedef = name->get().text();
+    }
+  }
+
   void DescendAggregateType(const SyntaxTreeNode &aggregate) {
     const bool is_union = aggregate.MatchesTag(NodeEnum::kUnionType);
     const auto metatype =
@@ -753,6 +768,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
                                                               : "struct");
     SymbolTableNode *scope =
         DeclareScopedElementAndDescend(aggregate, anon_name, metatype);
+    RecordDefiningTypedef(scope);
 
     // Create a self-reference to this struct type so that it can be linked
     // for declarations that use this type.
@@ -778,6 +794,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
         current_scope_->Value().CreateAnonymousScope("enum");
     SymbolTableNode *new_enum = DeclareScopedElementAndDescend(
         enum_type, anon_name, SymbolMetaType::kEnumType);
+    RecordDefiningTypedef(new_enum);
 
     const ReferenceComponent anon_type_ref{
         .identifier = anon_name,
@@ -877,9 +894,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
     if (Context().DirectParentIs(NodeEnum::kTypeAssignment)) {
       // This identifier declares a type parameter.
-      EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter)
-          ->Value()
-          .is_type_parameter = true;
+      auto &info =
+          EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter)
+              ->Value();
+      if (info.syntax_origin == &leaf) {
+        info.is_type_parameter = true;
+        info.declaration_syntax =
+            Context().NearestParentWithTag(NodeEnum::kParamDeclaration);
+        info.initializer = Context().top()[2].get();
+      }
       return;
     }
     // If identifier is within ModulePortDeclaration, add port identifier to the
@@ -1518,6 +1541,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
     existing_node->Value().supplement_definitions.push_back(name);
     existing_node->Value().declared_type.type_specifications.push_back(
         declaration_type_info_->syntax_origin);
+    if (old_decl_info.direction.empty() && !new_decl_info.direction.empty()) {
+      old_decl_info.direction = new_decl_info.direction;
+    }
   }
 
   // Creates a named typed element in the current scope.
@@ -1571,7 +1597,55 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const auto [kv, passed] = current_scope_->TryEmplace(
         name, SymbolInfo{metatype, source_, &element, std::move(type)});
     if (passed) {
-      kv->second.Value().class_visibility = CurrentClassMemberVisibility();
+      auto &info = kv->second.Value();
+      info.class_visibility = CurrentClassMemberVisibility();
+      switch (metatype) {
+        case SymbolMetaType::kEnumConstant: {
+          const auto &enumerator = Context().top();
+          info.declaration_syntax = &enumerator;
+          if (const auto *assignment =
+                  verible::MaybeNode(enumerator.back().get());
+              assignment && assignment->MatchesTag(NodeEnum::kTrailingAssign)) {
+            info.initializer = (*assignment)[1].get();
+          }
+          break;
+        }
+        case SymbolMetaType::kParameter: {
+          info.declaration_syntax =
+              Context().NearestParentWithTag(NodeEnum::kParamDeclaration);
+          if (Context().DirectParentIs(NodeEnum::kParameterAssign)) {
+            info.initializer = Context().top()[2].get();
+          } else if (info.declaration_syntax) {
+            const auto *assignment = (*info.declaration_syntax)[2].get();
+            if (const auto *trailing = verible::MaybeNode(assignment);
+                trailing && trailing->MatchesTag(NodeEnum::kTrailingAssign)) {
+              info.initializer = (*trailing)[1].get();
+            }
+          }
+          break;
+        }
+        case SymbolMetaType::kDataNetVariableInstance:
+        case SymbolMetaType::kTypeAlias:
+          info.declaration_syntax =
+              Context().NearestParentMatching([](const SyntaxTreeNode &node) {
+                switch (static_cast<NodeEnum>(node.Tag().tag)) {
+                  case NodeEnum::kDataDeclaration:
+                  case NodeEnum::kNetDeclaration:
+                  case NodeEnum::kPortDeclaration:
+                  case NodeEnum::kModulePortDeclaration:
+                  case NodeEnum::kPortItem:
+                  case NodeEnum::kTFPortDeclaration:
+                  case NodeEnum::kStructUnionMember:
+                  case NodeEnum::kTypeDeclaration:
+                    return true;
+                  default:
+                    return false;
+                }
+              });
+          break;
+        default:
+          break;
+      }
     } else {
       if (kv->second.Value().is_port_identifier) {
         CheckMultilinePortDeclarationCorrectness(&kv->second, name);
@@ -1599,7 +1673,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
                   *ABSL_DIE_IF_NULL(declaration_type_info_),  // copy
               });
     p.first->second.Value().is_port_identifier = true;
-    if (!p.second) {
+    if (p.second) {
+      p.first->second.Value().declaration_syntax =
+          Context().NearestParentWithTag(NodeEnum::kModulePortDeclaration);
+    } else {
       // the symbol was already defined, add it to supplement_definitions
       CheckMultilinePortDeclarationCorrectness(&p.first->second, name);
     }
@@ -2935,7 +3012,7 @@ std::vector<MemberCandidate> GetPackageMemberCandidates(
     std::string_view prefix) {
   std::set<std::string_view> names;
   const auto add_name = [&](std::string_view name) {
-    if (name.starts_with(prefix)) names.insert(name);
+    if (!name.starts_with('%') && name.starts_with(prefix)) names.insert(name);
   };
   const auto imported_package = [&](std::string_view name) {
     const auto found = context.Root()->Find(name);

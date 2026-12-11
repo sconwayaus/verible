@@ -34,13 +34,18 @@
 #include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "nlohmann/json.hpp"
 #include "verible/common/lsp/lsp-file-utils.h"
 #include "verible/common/lsp/lsp-protocol-enums.h"
 #include "verible/common/lsp/lsp-protocol-operators.h"
 #include "verible/common/lsp/lsp-protocol.h"
+#include "verible/common/strings/comment-utils.h"
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/utf8.h"
 #include "verible/common/text/concrete-syntax-leaf.h"
@@ -48,6 +53,7 @@
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
+#include "verible/common/text/token-stream-view.h"
 #include "verible/common/text/tree-utils.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/iterator-adaptors.h"
@@ -631,21 +637,21 @@ static bool IsPackageImportPosition(const verible::TokenRange &prefix,
          static_cast<size_t>(token->right(contents)) < start;
 }
 
-static std::set<std::string> CollectImportablePackages(
+template <typename Collect>
+static void CollectImportablePackages(
     const SymbolTableNode &root, const verible::TextStructureView &text,
     const verible::TokenRange &statement_prefix, std::string_view name_prefix,
-    VerilogProject *project, std::string_view path) {
-  std::set<std::string> names;
+    VerilogProject *project, std::string_view path, Collect add_package) {
   const auto collect = [&](const SymbolTableNode &scope) {
     for (const auto &[name, symbol] : scope) {
       if (symbol.Value().metatype == SymbolMetaType::kPackage &&
           name.starts_with(name_prefix)) {
-        names.emplace(name);
+        add_package(name, symbol);
       }
     }
   };
   collect(root);
-  if (text.SyntaxTree()) return names;
+  if (text.SyntaxTree()) return;
 
   // An unfinished import at EOF can prevent the parser from returning a tree.
   // Index the complete package declarations earlier in the current buffer.
@@ -661,7 +667,6 @@ static std::set<std::string> CollectImportablePackages(
     collect(local_table.Root());
     break;
   }
-  return names;
 }
 
 // Close module and generate scopes left open when the user is typing at EOF.
@@ -740,10 +745,12 @@ static CompletionItemKind DataCompletionKind(const MemberCandidate &member,
       owner == SymbolMetaType::kClocking) {
     return CompletionItemKind::kField;
   }
+  if (info.is_port_identifier || info.is_ansi_port) {
+    return CompletionItemKind::kProperty;
+  }
   if (info.declared_type.is_const) return CompletionItemKind::kConstant;
   if (IsEventDeclaration(declaration)) return CompletionItemKind::kEvent;
-  if (info.is_port_identifier || info.is_ansi_port ||
-      owner == SymbolMetaType::kClass || owner == SymbolMetaType::kStruct ||
+  if (owner == SymbolMetaType::kClass || owner == SymbolMetaType::kStruct ||
       owner == SymbolMetaType::kUnion) {
     return CompletionItemKind::kField;
   }
@@ -763,6 +770,8 @@ static CompletionItemKind TypeAliasCompletionKind(
         return CompletionItemKind::kStruct;
       case SymbolMetaType::kClass:
         return CompletionItemKind::kClass;
+      case SymbolMetaType::kInterface:
+        return CompletionItemKind::kInterface;
       case SymbolMetaType::kTypeAlias:
         break;
       default:
@@ -790,14 +799,25 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
       return info.is_type_parameter ? CompletionItemKind::kTypeParameter
                                     : CompletionItemKind::kConstant;
     case SymbolMetaType::kFunction:
+      return CompletionItemKind::kFunction;
     case SymbolMetaType::kTask:
-      return owner == SymbolMetaType::kClass ? CompletionItemKind::kMethod
-                                             : CompletionItemKind::kFunction;
+      return owner == SymbolMetaType::kPackage ? CompletionItemKind::kFunction
+                                               : CompletionItemKind::kMethod;
+    case SymbolMetaType::kEnumType:
+      return CompletionItemKind::kEnum;
+    case SymbolMetaType::kStruct:
+    case SymbolMetaType::kUnion:
+      return CompletionItemKind::kStruct;
+    case SymbolMetaType::kClass:
+      return CompletionItemKind::kClass;
+    case SymbolMetaType::kModule:
+    case SymbolMetaType::kPackage:
     case SymbolMetaType::kClocking:
     case SymbolMetaType::kGenerate:
     case SymbolMetaType::kGenerateLoop:
     case SymbolMetaType::kProceduralBlock:
       return CompletionItemKind::kModule;
+    case SymbolMetaType::kInterface:
     case SymbolMetaType::kModport:
       return CompletionItemKind::kInterface;
     case SymbolMetaType::kProperty:
@@ -812,6 +832,241 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
     default:
       return CompletionItemKind::kText;
   }
+}
+
+static std::string_view CompletionSourceText(const verible::Symbol *syntax) {
+  return syntax ? verible::StringSpanOfSymbol(*syntax) : std::string_view{};
+}
+
+static std::string_view AggregateTypePrefix(const SymbolTableNode *type) {
+  if (!type) return {};
+  const auto *syntax = verible::MaybeNode(type->Value().syntax_origin);
+  if (!syntax ||
+      !syntax->MatchesTagAnyOf(
+          {NodeEnum::kEnumType, NodeEnum::kStructType, NodeEnum::kUnionType})) {
+    return {};
+  }
+  // The last child is the brace group. Keep the keyword, base type, and
+  // qualifiers in the dropdown while showing the body in the declaration.
+  for (size_t i = syntax->size() - 1; i > 0; --i) {
+    if ((*syntax)[i - 1]) {
+      return verible::StringSpanOfSymbol(*syntax->front(), *(*syntax)[i - 1]);
+    }
+  }
+  return {};
+}
+
+static void AppendCompletionComments(const SymbolInfo &info,
+                                     std::string_view declaration,
+                                     std::string *documentation) {
+  const auto *text =
+      info.file_origin ? info.file_origin->GetTextStructure() : nullptr;
+  if (!text || !text->ContainsText(declaration)) return;
+  const auto contents = text->Contents();
+  const auto start = declaration.data() - contents.data();
+  const auto end = start + declaration.size();
+  const auto before = text->TokenRangeSpanningOffsets(0, start);
+  std::vector<std::string_view> leading;
+  size_t next = start;
+  for (const auto &token : verible::const_reversed_view(before)) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind)) continue;
+    if (!IsComment(kind)) break;
+    const auto left = token.left(contents);
+    const auto right = token.right(contents);
+    if (static_cast<size_t>(right) > next) break;
+    const auto gap = contents.substr(right, next - right);
+    if (!absl::StripAsciiWhitespace(gap).empty() ||
+        std::count(gap.begin(), gap.end(), '\n') > 1) {
+      break;
+    }
+    const auto line_start = contents.rfind('\n', left == 0 ? 0 : left - 1);
+    const auto indent_start =
+        line_start == std::string_view::npos ? 0 : line_start + 1;
+    if (indent_start > static_cast<size_t>(left) ||
+        !absl::StripAsciiWhitespace(
+             contents.substr(indent_start, left - indent_start))
+             .empty()) {
+      break;
+    }
+    leading.push_back(verible::StripCommentAndSpacePadding(token.text()));
+    next = left;
+  }
+  for (const auto comment : verible::reversed_view(leading)) {
+    absl::StrAppend(documentation, "\n\n", comment);
+  }
+  const auto following = text->TokenRangeSpanningOffsets(end, contents.size());
+  bool allow_enum_separator = info.metatype == SymbolMetaType::kEnumConstant;
+  for (const auto &token : following) {
+    const auto gap = contents.substr(end, token.left(contents) - end);
+    if (absl::StrContains(gap, '\n')) break;
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (IsWhitespace(kind)) continue;
+    if (allow_enum_separator && kind == ',') {
+      allow_enum_separator = false;
+      continue;
+    }
+    if (IsComment(kind)) {
+      absl::StrAppend(documentation, "\n\n",
+                      verible::StripCommentAndSpacePadding(token.text()));
+    }
+    break;
+  }
+}
+
+static void AddCompletionMetadata(
+    const SymbolTableNode &symbol,
+    SymbolTableHandler::CompletionCapabilities capabilities,
+    verible::lsp::CompletionItem *item) {
+  const auto &info = symbol.Value();
+  const auto *owner = symbol.Parent();
+  const auto &owner_info = owner->Value();
+  std::string_view description = owner_info.defining_typedef;
+  if (description.empty() && owner->Key() && !owner->Key()->starts_with('%')) {
+    description = *owner->Key();
+  }
+  const verible::Symbol *syntax =
+      info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
+  std::string_view declaration;
+  std::string label_detail;
+  const auto &type = info.declared_type;
+  switch (info.metatype) {
+    case SymbolMetaType::kEnumConstant:
+      // Enum constants are nested under the anonymous enum symbol.
+      description = owner_info.defining_typedef;
+      break;
+    case SymbolMetaType::kParameter:
+      description = "parameter";
+      if (info.declaration_syntax) {
+        const auto keyword =
+            CompletionSourceText(info.declaration_syntax->front().get());
+        if (!keyword.empty()) description = keyword;
+      }
+      break;
+    case SymbolMetaType::kDataNetVariableInstance: {
+      auto written_type = CompletionSourceText(type.syntax_origin);
+      if (written_type.empty()) {
+        for (const auto *specification : type.type_specifications) {
+          written_type = CompletionSourceText(specification);
+          if (!written_type.empty()) break;
+        }
+      }
+      const auto *declared_type = LookupDeclaredType(symbol);
+      if (declared_type && declared_type->Key()->starts_with('%')) {
+        const auto prefix = AggregateTypePrefix(declared_type);
+        if (!prefix.empty()) written_type = prefix;
+      }
+      label_detail = written_type;
+      if (const auto dimensions =
+              CompletionSourceText(type.unpacked_dimensions);
+          !dimensions.empty()) {
+        absl::StrAppend(&label_detail, label_detail.empty() ? "" : " ",
+                        dimensions);
+      }
+      if (!type.direction.empty()) {
+        description = type.direction;
+      } else if (info.is_ansi_port || info.is_port_identifier) {
+        description = "port";
+      } else if (owner_info.metatype == SymbolMetaType::kModule &&
+                 item->kind ==
+                     static_cast<int>(CompletionItemKind::kVariable)) {
+        description = "local";
+      }
+      break;
+    }
+    case SymbolMetaType::kTypeAlias: {
+      const auto *declared_type = LookupDeclaredType(symbol);
+      label_detail = declared_type && declared_type->Value().defining_typedef ==
+                                          *symbol.Key()
+                         ? AggregateTypePrefix(declared_type)
+                         : CompletionSourceText(type.syntax_origin);
+      break;
+    }
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask: {
+      const verible::Symbol *ports = nullptr;
+      const auto *node = verible::MaybeNode(syntax);
+      if (node && node->MatchesTagAnyOf({NodeEnum::kFunctionDeclaration,
+                                         NodeEnum::kFunctionPrototype})) {
+        syntax = node->front().get();
+        if (syntax) ports = GetFunctionHeaderFormalPortsGroup(*syntax);
+      } else if (node && node->MatchesTagAnyOf({NodeEnum::kTaskDeclaration,
+                                                NodeEnum::kTaskPrototype})) {
+        syntax = node->front().get();
+        if (syntax) {
+          ports =
+              verible::GetSubtreeAsSymbol(*syntax, NodeEnum::kTaskHeader, 4);
+        }
+      }
+      label_detail = CompletionSourceText(ports);
+      if (!ports && symbol.begin() == symbol.end()) label_detail = "()";
+      if (info.metatype == SymbolMetaType::kTask &&
+          owner_info.metatype != SymbolMetaType::kPackage &&
+          owner_info.metatype != SymbolMetaType::kClass) {
+        description = "task";
+      } else if (description.empty()) {
+        description = SymbolMetaTypeAsString(info.metatype);
+      }
+      break;
+    }
+    case SymbolMetaType::kModule:
+    case SymbolMetaType::kInterface:
+    case SymbolMetaType::kClass:
+      if (const auto *node = verible::MaybeNode(syntax)) {
+        syntax = node->front().get();
+      }
+      if (description.empty()) {
+        description = SymbolMetaTypeAsString(info.metatype);
+      }
+      break;
+    case SymbolMetaType::kPackage:
+      if (const auto *node = verible::MaybeNode(syntax)) {
+        declaration = verible::StringSpanOfSymbol(*node->front(), *(*node)[3]);
+      }
+      description = "package";
+      break;
+    default:
+      break;
+  }
+  if (info.initializer) {
+    label_detail = absl::StrCat("= ", CompletionSourceText(info.initializer));
+  }
+  // VS Code renders the label detail directly after the label.
+  if (!label_detail.empty() && label_detail.front() != '(') {
+    label_detail.insert(0, 1, ' ');
+  }
+  std::replace(label_detail.begin(), label_detail.end(), '\n', ' ');
+  std::replace(label_detail.begin(), label_detail.end(), '\r', ' ');
+  if (capabilities.label_details &&
+      (!label_detail.empty() || !description.empty())) {
+    item->has_labelDetails = true;
+    item->labelDetails.detail = label_detail;
+    item->labelDetails.has_detail = !label_detail.empty();
+    item->labelDetails.description = description;
+    item->labelDetails.has_description = !description.empty();
+  }
+
+  if (declaration.empty()) declaration = CompletionSourceText(syntax);
+  if (declaration.empty()) return;
+  item->detail = declaration;
+  item->has_detail = true;
+  std::string documentation(declaration);
+  if (capabilities.markdown) {
+    std::string fence = "```";
+    while (absl::StrContains(declaration, fence)) fence += '`';
+    documentation =
+        absl::StrCat(fence, "systemverilog\n", declaration, "\n", fence);
+  }
+  AppendCompletionComments(info, declaration, &documentation);
+  if (info.metatype == SymbolMetaType::kEnumConstant && !description.empty()) {
+    absl::StrAppend(&documentation, "\n\nEnum typedef ", description);
+  }
+  item->documentation =
+      capabilities.markdown
+          ? nlohmann::json{{"kind", "markdown"},
+                           {"value", std::move(documentation)}}
+          : nlohmann::json(std::move(documentation));
+  item->has_documentation = true;
 }
 
 // Repair punctuation in a private copy of the statement around the cursor.
@@ -930,7 +1185,8 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
 
 std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
     const verible::lsp::CompletionParams &params,
-    const BufferTrackerContainer &parsed_buffers, bool snippet_support) {
+    const BufferTrackerContainer &parsed_buffers,
+    CompletionCapabilities capabilities) {
   const auto *tracker =
       parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
   if (!curr_project_ || !tracker || !tracker->current()) return {};
@@ -1035,25 +1291,30 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   if (package_import) {
     if (next_kind == TK_StringLiteral) return {};  // DPI import
     Prepare();
+    std::map<std::string, verible::lsp::CompletionItem> packages;
+    CollectImportablePackages(
+        symbol_table_->Root(), text, statement_prefix, prefix,
+        curr_project_.get(), LSPUriToPath(params.textDocument.uri),
+        [&](std::string_view name, const SymbolTableNode &symbol) {
+          auto [entry, inserted] = packages.try_emplace(std::string(name));
+          if (!inserted) return;
+          auto &item = entry->second;
+          item.label = name;
+          item.kind = static_cast<int>(CompletionItemKind::kModule);
+          item.sortText = name;
+          item.textEdit = {.range = RangeFromLineColumn(range),
+                           .newText = std::string(name)};
+          if (name.starts_with('\\') &&
+              (original_member_end == contents.size() ||
+               !IsWhitespace(static_cast<verilog_tokentype>(
+                   text.FindTokenAt(range.end).token_enum())))) {
+            item.textEdit.newText.push_back(' ');
+          }
+          AddCompletionMetadata(symbol, capabilities, &item);
+        });
     std::vector<verible::lsp::CompletionItem> items;
-    for (const auto &name : CollectImportablePackages(
-             symbol_table_->Root(), text, statement_prefix, prefix,
-             curr_project_.get(), LSPUriToPath(params.textDocument.uri))) {
-      std::string insertion(name);
-      if (name.starts_with('\\') &&
-          (original_member_end == contents.size() ||
-           !IsWhitespace(static_cast<verilog_tokentype>(
-               text.FindTokenAt(range.end).token_enum())))) {
-        insertion.push_back(' ');
-      }
-      items.push_back({
-          .label = std::string(name),
-          .kind = static_cast<int>(CompletionItemKind::kModule),
-          .sortText = std::string(name),
-          .textEdit = {.range = RangeFromLineColumn(range),
-                       .newText = std::move(insertion)},
-      });
-    }
+    items.reserve(packages.size());
+    for (auto &entry : packages) items.push_back(std::move(entry.second));
     return items;
   }
   if (!after_dot && !after_scope &&
@@ -1080,6 +1341,9 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
           .textEdit = {.range = RangeFromLineColumn(range),
                        .newText = std::string(name)},
       };
+      if (candidate.declaration) {
+        AddCompletionMetadata(*candidate.declaration, capabilities, &item);
+      }
       if (!after_dot && name.starts_with('\\')) item.textEdit.newText += ' ';
       if (candidate.declaration && candidate.declaration->Value().metatype ==
                                        SymbolMetaType::kGenerateLoop) {
@@ -1088,7 +1352,7 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
         item.has_filterText = true;
         if (next_kind != '[') {
           if (name.starts_with('\\')) item.textEdit.newText += ' ';
-          if (snippet_support) {
+          if (capabilities.snippets) {
             std::string snippet;
             for (const char ch : item.textEdit.newText) {
               if (ch == '\\' || ch == '$' || ch == '}') snippet += '\\';

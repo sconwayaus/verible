@@ -129,9 +129,16 @@ CompletionParams:
   <: TextDocumentPositionParams
   context?: CompletionContext
 
+CompletionItemLabelDetails:
+  detail?: string
+  description?: string
+
 CompletionItem:
   label: string
+  labelDetails?: CompletionItemLabelDetails
   kind: integer  # CompletionItemKind enum
+  detail?: string
+  documentation?: object  # string or MarkupContent
   filterText?: string
   insertTextFormat?: integer  # InsertTextFormat enum
   sortText: string

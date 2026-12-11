@@ -57,10 +57,17 @@ class SymbolTableHandler {
   // Once the project's root is set, a new SymbolTable is created.
   void SetProject(const std::shared_ptr<VerilogProject> &project);
 
+  struct CompletionCapabilities {
+    bool snippets = false;
+    bool label_details = false;
+    bool markdown = false;
+  };
+
   // Completes package imports or member names at the current buffer position.
   std::vector<verible::lsp::CompletionItem> Complete(
       const verible::lsp::CompletionParams &params,
-      const BufferTrackerContainer &parsed_buffers, bool snippet_support);
+      const BufferTrackerContainer &parsed_buffers,
+      CompletionCapabilities capabilities);
 
   std::optional<verible::lsp::SignatureHelp> GetSignatureHelp(
       const verible::lsp::TextDocumentPositionParams &params,
