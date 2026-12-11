@@ -38,6 +38,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stack>
 #include <string>
 #include <string_view>
@@ -79,6 +80,16 @@ struct VerilogPreprocessData {
   // A backup memory that owns the content of the included files.
   std::vector<std::unique_ptr<verible::TextStructure>> included_text_structure;
 
+  struct MacroInvocation {
+    verible::TokenInfo invocation;
+    std::optional<verible::TokenInfo> definition;
+  };
+
+  // Source tokens for navigation, in preprocessing order. Unresolved
+  // invocations have no definition.
+  std::vector<MacroInvocation> macro_invocations;
+  std::vector<verible::TokenInfo> macro_declarations;
+
   // Map of defined macros.
   MacroDefinitionRegistry macro_definitions;
 
@@ -115,6 +126,8 @@ class VerilogPreprocess {
 
     // Expand macro definition bodies, this will relexes the macro body.
     bool expand_macros = false;
+    // Record source bindings for active invocations without expanding them.
+    bool collect_macro_bindings = false;
     // TODO(hzeller): Provide a map of command-line provided +define+'s
   };
 
@@ -153,6 +166,8 @@ class VerilogPreprocess {
   absl::Status HandleMacroIdentifier(TokenStreamView::const_iterator,
                                      const StreamIteratorGenerator &,
                                      bool forward);
+
+  void RecordMacroInvocations(const verible::TokenInfo &token);
 
   absl::Status HandleDefine(TokenStreamView::const_iterator,
                             const StreamIteratorGenerator &);
