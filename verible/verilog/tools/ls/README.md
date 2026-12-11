@@ -51,10 +51,15 @@ Function, task, and built-in method completions insert `()` in call positions
 where the argument list is missing. The server includes the parentheses in
 the completion edit, so this works in editors without snippet support.
 
-Completion uses the latest editor buffer and the same symbol table used for
-Go to Definition. A `verible.filelist` enables lookup in closed project files.
-The completion provider tries small punctuation repairs on a private copy of
-incomplete input. It uses UTF-16 positions, the LSP default.
+Typing a backtick offers same-file macros active at that point. For example,
+`` `BO `` can complete to `` `BOB_MACRO `` after its definition. With
+`--lsp_enable_hover`, hovering over the invocation shows its active
+`` `define `` directive.
+
+Symbol completion uses the latest editor buffer and the same symbol table used
+for Go to Definition. A `verible.filelist` enables lookup in closed project
+files. The completion provider tries small punctuation repairs on a private
+copy of incomplete input. It uses UTF-16 positions, the LSP default.
 
 | Context | Coverage |
 | --- | --- |

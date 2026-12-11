@@ -16,6 +16,7 @@
 #define VERILOG_TOOLS_LS_LS_WRAPPER_H
 
 #include <atomic>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -71,6 +72,11 @@ class VerilogLanguageServer {
   // Returns language server capabilities in textDocument/initialize response
   // format
   verible::lsp::InitializeResult GetCapabilities();
+
+  std::optional<std::vector<verible::lsp::CompletionItem>> CompleteMacros(
+      const verible::lsp::CompletionParams &params) const;
+  std::optional<verible::lsp::Hover> HoverOnMacro(
+      const verible::lsp::HoverParams &params);
 
   // sets up the VerilogProject structure for symbol table, sets listeners for
   // updating VerilogProject views for edited files

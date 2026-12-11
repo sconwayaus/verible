@@ -1046,6 +1046,75 @@ void CheckDefinitionResponseSingleDefinition(const json &response, int id,
   CheckDefinitionEntry(response["result"][0], start, end, file_uri);
 }
 
+TEST_F(VerilogLanguageServerTest, CompleteActiveMacrosInUnsavedSource) {
+  const std::string uri = "file://macro_completion.sv";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define BOB_MACRO 1\n"
+                                       "`define OTHER_MACRO(x) (x)\n"
+                                       "`ifdef MISSING\n"
+                                       "`define BOB_INACTIVE 2\n"
+                                       "`endif\n"
+                                       "`define BOB_REMOVED 3\n"
+                                       "`undef BOB_REMOVED\n"
+                                       "module macro_completion;\n"
+                                       "logic a = `BO_tail;\n"
+                                       "`define BOB_LATER 4\n"
+                                       "logic b = `")));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 8, 13)));
+  const auto partial = json::parse(GetResponse())["result"];
+  ASSERT_EQ(partial.size(), 1);
+  EXPECT_EQ(partial[0]["label"], "BOB_MACRO");
+  EXPECT_EQ(partial[0]["detail"], "1");
+  EXPECT_EQ(partial[0]["textEdit"]["newText"], "BOB_MACRO");
+  EXPECT_EQ(partial[0]["textEdit"]["range"]["start"]["character"], 11);
+  EXPECT_EQ(partial[0]["textEdit"]["range"]["end"]["character"], 18);
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 10, 11)));
+  const auto bare = json::parse(GetResponse())["result"];
+  ASSERT_EQ(bare.size(), 3);
+  EXPECT_EQ(bare[0]["label"], "BOB_LATER");
+  EXPECT_EQ(bare[1]["label"], "BOB_MACRO");
+  EXPECT_EQ(bare[2]["label"], "OTHER_MACRO");
+  EXPECT_EQ(bare[0]["textEdit"]["range"]["start"]["character"], 11);
+  EXPECT_EQ(bare[0]["textEdit"]["range"]["end"]["character"], 11);
+}
+
+TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
+  const std::string uri = "file://macro_hover.sv";
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(uri,
+                                 "`define BOB_MACRO 1\n"
+                                 "module macro_hover;\n"
+                                 "logic a = `BOB_MACRO;\n"
+                                 "`undef BOB_MACRO\n"
+                                 "logic b = `BOB_MACRO;\n"
+                                 "`define BOB_MACRO(value) ((value) + 1)\n"
+                                 "logic c = `BOB_MACRO(0);\n"
+                                 "endmodule\n")));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 2, 2, 10)));
+  const auto object = json::parse(GetResponse())["result"];
+  EXPECT_EQ(object["contents"]["value"],
+            "```systemverilog\n`define BOB_MACRO 1\n```");
+  EXPECT_EQ(object["range"]["start"]["character"], 10);
+  EXPECT_EQ(object["range"]["end"]["character"], 20);
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 3, 4, 12)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"], "");
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 4, 6, 12)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            "```systemverilog\n`define BOB_MACRO(value) ((value) + 1)\n```");
+}
+
 TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
   const std::string uri = "file://macro_order.sv";
   ASSERT_OK(SendRequest(DidOpenRequest(uri,
@@ -3392,7 +3461,7 @@ endmodule
   const json init = json::parse(GetInitializeResponse());
   EXPECT_EQ(
       init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
-      json::array({".", ":", " ", ","}));
+      json::array({".", ":", " ", ",", "`"}));
   EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
 
   ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
