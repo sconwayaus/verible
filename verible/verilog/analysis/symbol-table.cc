@@ -3024,7 +3024,7 @@ const SymbolTableNode *GetEnumConstantDeclaration(
   return nullptr;
 }
 
-std::vector<MemberCandidate> GetPackageCompletionCandidates(
+std::vector<MemberCandidate> GetPackageMemberCandidates(
     const SymbolTableNode &context, const SymbolTableNode *package,
     std::string_view prefix) {
   std::set<std::string_view> names;
@@ -3043,9 +3043,8 @@ std::vector<MemberCandidate> GetPackageCompletionCandidates(
                                          const SymbolTableNode &scope) -> void {
     if (!visited.insert(&scope).second) return;
     for (const auto &[name, member] : scope) {
-      if (package || GetEnumConstantDeclaration(member)) {
-        add_name(name);
-      }
+      // Anonymous enum, struct, and union scopes have synthetic names.
+      if (!name.starts_with('%')) add_name(name);
     }
     for (const auto &item : scope.Value().package_exports) {
       if (item.name != "*") {
@@ -3098,14 +3097,17 @@ std::vector<MemberCandidate> GetPackageCompletionCandidates(
         (*resolved)->Value().has_conflicting_declaration) {
       continue;
     }
-    const auto *constant = GetEnumConstantDeclaration(**resolved);
-    if (constant && !constant->Value().has_conflicting_declaration &&
-        (*resolved)->Parent()->Value().metatype == SymbolMetaType::kPackage &&
-        !(*resolved)->Parent()->Value().has_conflicting_declaration) {
-      candidates.push_back({name, constant});
-    } else if (package && !constant) {
-      candidates.push_back({name, *resolved});
+    const auto *declaration = *resolved;
+    const auto *owner = declaration->Parent();
+    if (!owner || owner->Value().metatype != SymbolMetaType::kPackage ||
+        owner->Value().has_conflicting_declaration) {
+      continue;
     }
+    if (const auto *constant = GetEnumConstantDeclaration(*declaration)) {
+      if (constant->Value().has_conflicting_declaration) continue;
+      declaration = constant;
+    }
+    candidates.push_back({name, declaration});
   }
   return candidates;
 }

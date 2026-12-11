@@ -1,5 +1,7 @@
 # Project tasks
 
+- [x] Complete package members after `package_name::` and through imports.
+
 - [ ] Add a SystemVerilog lint rule that requires each variable to have its own declaration on a separate line.
 
   The rule should flag this declaration.
