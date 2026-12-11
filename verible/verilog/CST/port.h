@@ -66,6 +66,16 @@ const verible::SyntaxTreeLeaf *GetSignalTypeFromPortDeclaration(
 const verible::SyntaxTreeLeaf *GetDataTypePrimitiveFromPortDeclaration(
     const verible::Symbol &symbol);
 
+// Extract the interface name from a port declaration
+// Can return nullptr if the port is not an interface port
+const verible::Symbol *GetInterfaceHeaderNodeFromPortDeclaration(
+    const verible::Symbol &symbol);
+
+// Extract the interface modport name from an interface port declaration
+// Can return nullptr if the port is not an interface and has no modport
+const verible::SyntaxTreeLeaf *GetInterfaceModPortFromInterfaceHeaderNode(
+    const verible::Symbol &);
+
 // Find all individual module port declarations.
 std::vector<verible::TreeSearchMatch> FindAllModulePortDeclarations(
     const verible::Symbol &);
