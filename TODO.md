@@ -199,3 +199,143 @@
       assign a = 1
   endmodule
   ```
+# Project tasks
+
+- [ ] Add a SystemVerilog lint rule that requires each variable to have its own declaration on a separate line.
+
+  The rule should flag this declaration.
+
+  ```systemverilog
+  External_Mem_t ex_mem, executed, request_stage;
+  ```
+
+  The rule should accept these declarations.
+
+  ```systemverilog
+  External_Mem_t ex_mem;
+  External_Mem_t executed;
+  External_Mem_t request_stage;
+  ```
+
+- [ ] Add a SystemVerilog lint rule that requires each signal in an interface modport to be declared on its own line with an explicit direction.
+
+  The rule should flag this modport declaration.
+
+  ```systemverilog
+  modport initiator (
+      output req_valid, req_addr, req_write, req_wdata, req_be,
+      input req_ready, rsp_valid, rsp_rdata, rsp_error
+  );
+  ```
+
+  The equivalent declaration should pass with one signal per line.
+
+  ```systemverilog
+  modport initiator (
+      output req_valid,
+      output req_addr,
+      output req_write,
+      output req_wdata,
+      output req_be,
+      input req_ready,
+      input rsp_valid,
+      input rsp_rdata,
+      input rsp_error
+  );
+  ```
+
+- [ ] Extend `explicit-function-task-parameter-type` to require an explicit direction as well as an explicit type on every parameter in a function or task argument list. Accept valid direction specifiers such as `input`, `output`, `inout`, `ref`, and `const ref`.
+
+  Flag `value` in both examples. The first omits its direction and type. The second specifies its type and omits its direction.
+
+  ```systemverilog
+  task automatic check_trap(input trap_cause_t cause, input word_t pc, value);
+  task automatic check_trap(input trap_cause_t cause, input word_t pc, word_t value);
+  ```
+
+  Accept the declaration with a direction and type for each parameter.
+
+  ```systemverilog
+  task automatic check_trap(input trap_cause_t cause, input word_t pc, input word_t value);
+  ```
+
+- [ ] Add an autofix for missing parameter directions and types when they can be resolved from SystemVerilog's inheritance and default rules without changing the declaration's meaning. Both violations above should produce the accepted declaration. This can be a separate PR.
+
+- [ ] Add an opt-in `verible-verilog-format` style for multiline parameterized module instantiations. Put the instance name and opening port parenthesis on a new, indented line. Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
+
+  Expected output with four-space indentation and an eight-space continuation from the module type line.
+
+  ```systemverilog
+      rv32i_rom #(
+              .BASE_ADDR  (ROM_BASE),
+              .ADDR_BITS  (ROM_ADDR_BITS),
+              .INIT_FILE  (ROM_INIT_FILE))
+          rom (
+              .clk    (clk),
+              .reset  (reset),
+              .imem   (imem));
+  ```
+
+  `--indentation_spaces=4 --wrap_spaces=8` gives both lists the requested indentation with the default `wrap` modes. The named parameter and port `align` modes align the opening parentheses with zero padding after the longest name. The `preserve` modes keep the example's padding when already present, but still move `) rom (` and `);` onto their own lines. `--try_wrap_long_lines` made no difference on this example.
+
+  Start with the instantiation and named-list handling in `verible/verilog/formatting/tree-unwrapper.cc` for line breaks and `verible/verilog/formatting/align.cc` for padding. Add a formatter regression case for this example that checks both the expected output and idempotence.
+
+- [ ] Investigate why `verible-verilog-ls` fails to find references to enum values declared in a package and used in modules that import it.
+
+  Reproduce with a package declaring `typedef enum logic {IDLE, BUSY} state_t;` and a module that uses `import state_pkg::*;` and assigns `IDLE` to a variable of type `state_t`. Check that Go to Definition on the use of `IDLE` reaches the enum member declaration and that Find References on the declaration includes the use in the importing module. Compare wildcard and explicit imports to narrow down where resolution fails.
+
+- [ ] Fix `verible-verilog-format` putting multiple `export` declarations in a SystemVerilog package on one line. Format each declaration on its own line.
+
+  Very low priority. I don't use package exports.
+
+- [ ] Complete symbol-table indexing for SystemVerilog interface members.
+
+  Feature branch `interface_member_indexing` is based on `master`.
+
+  Audit named declarations in interface headers and bodies. Cover ports, nets and variables, parameters and localparams, typedefs and enum literals, functions and tasks, instances and named generate scopes, clocking blocks, properties and sequences, covergroups, and modports. Preserve lexical scope for nested declarations, including function and task arguments and locals.
+
+  In a `verible-verilog-project` repro, `symbol-table-defs` lists interface ports, nets, variables, parameters, typedefs, functions, and tasks, but omits modport names and the clocking block. `symbol-table-refs` resolves a task call through a plain interface instance, but fails to resolve `bus_if.reader` in a module port declaration or subsequent member access through that port.
+
+  Index each modport, including multiple modports in one declaration. Resolve listed signals, alias expressions, clocking blocks, and imported or exported functions and tasks to the appropriate declarations. Preserve modport-local names and keep imported or exported prototypes from creating duplicate interface-level symbols.
+
+  Add symbol-table regression tests for declaration scope and reference resolution within the interface and through instances, typed interface ports with and without a modport, and virtual interface handles. Verify that Go to Definition and Find References work across files for modports and the members exposed through them.
+
+  The four code review follow-ups are very low priority. I don't use these constructs.
+
+  - [ ] Preserve separate scopes for a named generate loop's header and body. Add a regression where the loop bound refers to an interface parameter and a body-local parameter of the same name shadows it only within the body. The named block should still be reachable hierarchically.
+  - [ ] Reuse extern prototype arguments when indexing legacy body-style argument declarations in out-of-line methods. Cover `extern task foo(input int value);` followed by `task C::foo;` with `input int value;` in its body. The body reference should resolve to the prototype argument without a duplicate-symbol diagnostic.
+  - [ ] Resolve a bare modport export to its provider definition. Cover `export receive` with a connected module defining `task bus.receive` and verify that the export resolves without treating the interface port as a class qualifier.
+  - [ ] Preserve the source type of simple modport signal aliases. With `input .message(payload)` and a struct-typed `payload`, resolve `bus.message.ready` to the struct field and keep `bus.message` linked to the modport alias declaration.
+
+- [x] Add SystemVerilog member completion to the language server.
+
+  Feature branch `lsp_member_completion` uses the interface indexing and package re-export branches. The LSP regressions cover member edits and Go to Definition through modports, typedefs, and indexed access with unsaved source across multiple files.
+
+- [x] Add signature help and positional argument inlay hints for SystemVerilog function and task calls. See the [implementation plan](CHANGES.md).
+
+- [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
+
+  Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
+
+- [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
+
+  `SymbolTable` already opens literal `include` targets and visits their syntax trees when they parse independently. Its `EnterIncludeFile` comment points to preprocessing for headers that fail standalone parsing. Assess the existing `VerilogPreprocess` include and macro expansion support as the starting point.
+
+  Apply the project's include paths and macro definitions before parsing the combined token stream. Handle nested includes and conditional branches, and retain original file and token locations so Go to Definition and Find References work across include boundaries. Test a header containing a fragment that only parses at its include site and a guarded header whose declarations are referenced from the including file.
+
+  Verible's developer notes call out directives inside macro expansions and propose a standalone preprocessing test suite. The language server discussion covers file lists as input to project-wide symbol resolution. [SystemVerilog Preprocessor (#183)](https://github.com/chipsalliance/verible/issues/183) · [Language server project configuration (#1188)](https://github.com/chipsalliance/verible/issues/1188) · [Parser design](doc/parser_design.md)
+
+- [x] Preserve the original syntax diagnostic when a macro-expansion retry fails. Feature branch `preserve_syntax_diagnostics` is based on `master`.
+
+  In this example, a preprocessing diagnostic at `` `TEST `` masked the syntax diagnostic at `endmodule`, where the parser encounters the incomplete assignment.
+
+  ```systemverilog
+  `TEST
+  module test ();
+      int a;
+
+      assign a = 1
+  endmodule
+  ```
+
+- [ ] Report the missing semicolon after `assign a = 1` at the insertion point in the example above.

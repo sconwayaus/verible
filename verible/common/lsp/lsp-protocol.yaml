@@ -222,6 +222,18 @@ RenameParams:
 
 # Response: Range[]
 
+# -- textDocument/signatureHelp
+ParameterInformation:
+  label: string
+
+SignatureInformation:
+  label: string
+  parameters+: ParameterInformation
+
+SignatureHelp:
+  signatures+: SignatureInformation
+  activeParameter?: integer
+
 # -- textDocument/inlayHint
 InlayHintParams:
   textDocument: TextDocumentIdentifier
