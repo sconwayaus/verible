@@ -4427,11 +4427,13 @@ endpackage
       const auto entry = non_enum_literals.find(label);
       const bool local_variable =
           label == "x" ||
-          (label == "IDLE" && body.find("int IDLE;") != std::string_view::npos) ||
-          (label == "WIDTH" && body.find("int WIDTH;") != std::string_view::npos);
-      const auto kind = local_variable ? Kind::kVariable
+          (label == "IDLE" &&
+           body.find("int IDLE;") != std::string_view::npos) ||
+          (label == "WIDTH" &&
+           body.find("int WIDTH;") != std::string_view::npos);
+      const auto kind = local_variable                     ? Kind::kVariable
                         : entry == non_enum_literals.end() ? Kind::kEnumMember
-                                                         : entry->second;
+                                                           : entry->second;
       const bool routine = kind == Kind::kFunction || kind == Kind::kMethod;
       expected.push_back(
           {{"label", label},
