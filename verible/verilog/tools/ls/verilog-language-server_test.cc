@@ -3709,7 +3709,7 @@ endmodule
       {"first_caller"});
 }
 
-TEST_F(VerilogLanguageServerSymbolTableTest, PackageEnumCompletion) {
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageMemberCompletion) {
   constexpr std::string_view packages = R"(package state_pkg;
   typedef enum logic [1:0] {IDLE, BUSY, WAITING} state_t;
   localparam int OTHER = 0;
@@ -3725,6 +3725,32 @@ package public_pkg;
   export state_pkg::*;
   localparam int USE = WAITING;
 endpackage
+package members_pkg;
+  typedef struct packed {logic valid;} packet_t;
+  typedef union packed {logic first; logic second;} word_t;
+  typedef int count_t;
+  parameter int WIDTH = 8;
+  localparam int MIN_WIDTH = 1;
+  class cfg;
+    static int max_err;
+  endclass
+  function automatic int classify(input int value);
+    return value;
+  endfunction
+  task automatic clear();
+  endtask
+  int global_count;
+  wire global_net;
+endpackage
+package members_api;
+  import members_pkg::*;
+  export members_pkg::classify, members_pkg::packet_t;
+  export members_pkg::*;
+  localparam int PUBLIC_WIDTH = WIDTH;
+endpackage
+package conflicting_pkg;
+  parameter int WIDTH = 16;
+endpackage
 )";
   const verible::file::testing::ScopedTestFile filelist(
       root_dir, "packages.sv\nconsumer.sv\n", "verible.filelist");
@@ -3738,6 +3764,23 @@ endpackage
   ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
   GetResponse();
 
+  using Kind = CompletionItemKind;
+  const std::map<std::string_view, Kind> non_enum_literals = {
+      {"MIN_WIDTH", Kind::kConstant},
+      {"OTHER", Kind::kConstant},
+      {"USE", Kind::kConstant},
+      {"WIDTH", Kind::kConstant},
+      {"cfg", Kind::kClass},
+      {"classify", Kind::kFunction},
+      {"clear", Kind::kFunction},
+      {"count_t", Kind::kReference},
+      {"global_count", Kind::kVariable},
+      {"global_net", Kind::kVariable},
+      {"other_t", Kind::kEnum},
+      {"packet_t", Kind::kStruct},
+      {"state_t", Kind::kEnum},
+      {"word_t", Kind::kStruct},
+  };
   const auto check = [&](std::string_view body,
                          const std::vector<std::string_view> &labels,
                          int prefix = 0, int suffix = 0) {
@@ -3763,22 +3806,24 @@ endpackage
       return json{{"line", cursor.line}, {"character", column}};
     };
     for (const auto label : labels) {
-      const auto kind =
-          label == "x" || (label == "IDLE" &&
-                           body.find("int IDLE;") != std::string_view::npos)
-              ? CompletionItemKind::kVariable
-          : label == "state_t" ? CompletionItemKind::kEnum
-          : (label == "OTHER" || label == "USE")
-              ? CompletionItemKind::kConstant
-              : CompletionItemKind::kEnumMember;
-      expected.push_back({{"label", label},
-                          {"kind", static_cast<int>(kind)},
-                          {"sortText", absl::StrCat("0", label)},
-                          {"textEdit",
-                           {{"range",
-                             {{"start", position(cursor.column - prefix)},
-                              {"end", position(cursor.column + suffix)}}},
-                            {"newText", label}}}});
+      const auto entry = non_enum_literals.find(label);
+      const bool local_variable =
+          label == "x" ||
+          (label == "IDLE" && body.find("int IDLE;") != std::string_view::npos) ||
+          (label == "WIDTH" && body.find("int WIDTH;") != std::string_view::npos);
+      const auto kind = local_variable ? Kind::kVariable
+                        : entry == non_enum_literals.end() ? Kind::kEnumMember
+                                                         : entry->second;
+      const bool routine = kind == Kind::kFunction || kind == Kind::kMethod;
+      expected.push_back(
+          {{"label", label},
+           {"kind", static_cast<int>(kind)},
+           {"sortText", absl::StrCat("0", label)},
+           {"textEdit",
+            {{"range",
+              {{"start", position(cursor.column - prefix)},
+               {"end", position(cursor.column + suffix)}}},
+             {"newText", absl::StrCat(label, routine ? "()" : "")}}}});
     }
     auto result = json::parse(GetResponse())["result"];
     for (auto &item : result) {
@@ -3813,6 +3858,30 @@ endpackage
   check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {"IDLE"},
         1);
   check("wire x = I@;\nendmodule", {}, 1);
+
+  check("wire x = members_pkg::@",
+        {"MIN_WIDTH", "WIDTH", "cfg", "classify", "clear", "count_t",
+         "global_count", "global_net", "packet_t", "word_t"});
+  check("members_pkg::pa@cket_t packet;\nendmodule", {"packet_t"}, 2, 6);
+  check("members_pkg::wo@ packet;\nendmodule", {"word_t"}, 2);
+  check("members_pkg::cf@ driver;\nendmodule", {"cfg"}, 2);
+  check("import members_pkg::gl@;\nendmodule", {"global_count", "global_net"},
+        2);
+  check("import members_pkg::WIDTH;\nwire x = W@;\nendmodule", {"WIDTH"}, 1);
+  check("import members_pkg::*;\nwire x = gl@;\nendmodule",
+        {"global_count", "global_net"}, 2);
+  check("import members_pkg::*;\npacket_@ packet;\nendmodule", {"packet_t"}, 7);
+  check("import members_pkg::*;\ninitial cl@;\nendmodule",
+        {"classify", "clear"}, 2);
+  check("wire x = members_api::cl@;\nendmodule", {"classify"}, 2);
+  check("wire x = members_api::W@;\nendmodule", {"WIDTH"}, 1);
+  check("wire x = members_api::g@;\nendmodule", {}, 1);
+  check("import members_pkg::*;\nint WIDTH;\nwire x = W@;\nendmodule",
+        {"WIDTH"}, 1);
+  check(
+      "import members_pkg::*;\nimport conflicting_pkg::*;\n"
+      "wire x = W@;\nendmodule",
+      {}, 1);
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {
