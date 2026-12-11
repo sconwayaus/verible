@@ -15,6 +15,7 @@
 
 #include "verible/verilog/tools/ls/verible-lsp-adapter.h"
 
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -214,13 +215,38 @@ std::vector<verible::lsp::CodeAction> GenerateCodeActions(
   const auto current = tracker->current();
   if (!current) return result;
 
-  result = GenerateLinterCodeActions(tracker, p);
+  const auto allows_kind = [&](std::string_view kind) {
+    if (!p.has_context || !p.context.has_only) return true;
+    return std::any_of(
+        p.context.only.begin(), p.context.only.end(),
+        [&](std::string_view requested) {
+          return kind == requested ||
+                 (kind.starts_with(requested) && kind[requested.size()] == '.');
+        });
+  };
 
-  auto auto_expand =
-      GenerateAutoExpandCodeActions(symbol_table_handler, tracker, p);
-  result.insert(result.end(), std::make_move_iterator(auto_expand.begin()),
-                make_move_iterator(auto_expand.end()));
+  if (allows_kind("quickfix")) {
+    result = GenerateLinterCodeActions(tracker, p);
+  }
+  constexpr std::string_view kRewriteKind = "refactor.rewrite";
+  if (allows_kind(kRewriteKind)) {
+    auto auto_expand =
+        GenerateAutoExpandCodeActions(symbol_table_handler, tracker, p);
+    result.insert(result.end(), std::make_move_iterator(auto_expand.begin()),
+                  std::make_move_iterator(auto_expand.end()));
 
+    if (symbol_table_handler && current->parsed_successfully()) {
+      const auto edits = symbol_table_handler->GetPackageQualificationEdits(
+          current->parser().Data(), p.range);
+      if (!edits.empty()) {
+        result.push_back({
+            .title = "Qualify package references",
+            .kind = std::string(kRewriteKind),
+            .edit = {.changes = {{p.textDocument.uri, edits}}},
+        });
+      }
+    }
+  }
   return result;
 }
 

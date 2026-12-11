@@ -1124,6 +1124,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case verilog_tokentype::TK_new:  // constructor name
       case verilog_tokentype::TK_this:
       case verilog_tokentype::TK_super:
+      case verilog_tokentype::EscapedIdentifier:
       case verilog_tokentype::SymbolIdentifier:
         HandleIdentifier(leaf);
         break;
@@ -2736,6 +2737,19 @@ class PackageLookup {
     return FindImports(scope, true);
   }
 
+  bool HasUseDependentExport(const SymbolTableNode &package,
+                             const SymbolTableNode *target) {
+    if (std::none_of(package.Value().package_exports.begin(),
+                     package.Value().package_exports.end(),
+                     [](const auto &item) { return item.name == "*"; })) {
+      return false;
+    }
+    const auto explicit_import = FindImports(package, false);
+    if (!explicit_import.ok() || *explicit_import != nullptr) return false;
+    const auto exported = FindMember(package);
+    return exported.ok() && *exported == target;
+  }
+
   absl::StatusOr<const SymbolTableNode *> FindNamedExport(
       const SymbolTableNode &scope, std::string_view source) {
     if (scope.Find(name_) != scope.end()) return nullptr;
@@ -2863,6 +2877,40 @@ static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
     current_context = current_context->Parent();
   } while (current_context != nullptr);
   return nullptr;  // resolution failed
+}
+
+std::string_view GetPackageQualifier(const ReferenceComponent &reference,
+                                     const SymbolTableNode &context) {
+  const auto *target = reference.resolved_symbol;
+  if (reference.ref_type != ReferenceType::kUnqualified || target == nullptr ||
+      target->Key() == nullptr || *target->Key() != reference.identifier) {
+    return {};
+  }
+
+  // The visible aliases of enum constants are already direct package members.
+  // Class members and other nested declarations need their own qualifiers.
+  const auto *package = target->Parent();
+  if (package == nullptr ||
+      package->Value().metatype != SymbolMetaType::kPackage) {
+    return {};
+  }
+
+  for (const auto *scope = &context; scope != nullptr;
+       scope = scope->Parent()) {
+    if (scope == package) return {};
+    if (scope->Value().metatype == SymbolMetaType::kPackage &&
+        PackageLookup(reference.identifier)
+            .HasUseDependentExport(*scope, target)) {
+      return {};
+    }
+  }
+
+  // A nearer declaration with the package's name can change the meaning of
+  // the newly inserted qualifier.
+  const auto visible_package = LookupSymbolUpwards(context, *package->Key());
+  return visible_package.ok() && *visible_package == package
+             ? *package->Key()
+             : std::string_view{};
 }
 
 const SymbolTableNode *GetEnumConstantDeclaration(

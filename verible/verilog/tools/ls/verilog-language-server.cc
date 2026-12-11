@@ -86,7 +86,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
               {"change", 2},        // Incremental updates
           },
       },
-      {"codeActionProvider", true},               // Autofixes for lint errors
+      {"codeActionProvider", true},               // Autofixes and refactors
       {"documentSymbolProvider", true},           // Symbol-outline of file
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
