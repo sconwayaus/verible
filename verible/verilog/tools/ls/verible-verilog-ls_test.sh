@@ -115,13 +115,27 @@ cat > "${JSON_EXPECTED}" <<EOF
 ]
 EOF
 
-"${LSP_SERVER}" --push_diagnostic_notifications < ${TMP_IN} 2> "${MSG_OUT}" \
+WORKSPACE_DIR=$(mktemp -d "${TEST_TMPDIR:-/tmp}/lsp-workspace.XXXXXX") || exit 1
+SERVER_CWD=$(mktemp -d "${TEST_TMPDIR:-/tmp}/lsp-cwd.XXXXXX") || exit 1
+printf '+incdir+./relative\n+incdir+%s\n' "${WORKSPACE_DIR}/absolute" \
+  > "${WORKSPACE_DIR}/verible.filelist"
+
+(cd "${SERVER_CWD}" &&
+  VERIBLE_LS_PROJECTROOT_OVERRIDE="${WORKSPACE_DIR}" "${LSP_SERVER}" \
+    --push_diagnostic_notifications) < "${TMP_IN}" 2> "${MSG_OUT}" \
   | ${JSON_RPC_EXPECT} ${JSON_EXPECTED}
 
 JSON_RPC_EXIT=$?
 
 echo "-- stderr messages --"
 cat ${MSG_OUT}
+
+if ! diff -u <(printf 'Include search directories:\n  %s\n  %s\n  %s\n  %s\n' \
+    "${WORKSPACE_DIR}" "${SERVER_CWD}" "${SERVER_CWD}/relative" \
+    "${WORKSPACE_DIR}/absolute") \
+    <(grep -A4 '^Include search directories:$' "${MSG_OUT}"); then
+  exit 1
+fi
 
 if [ $JSON_RPC_EXIT -ne 0 ]; then
   # json-rpc-expect outputs the entry, where the mismatch occured, in exit code
