@@ -28,6 +28,7 @@ BRANCHES_TO_UPDATE=(
     "enum_name_declaration_style"
     "default_nettype"
     "preserve_syntax_diagnostics"
+    "lsp_include_path_diagnostics"
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"

@@ -1,5 +1,7 @@
 # Project tasks
 
+- [x] Print the language server's absolute include search directories to stderr at startup. Branch `lsp_include_path_diagnostics` displays paths in lookup order and preserves include resolution.
+
 - [ ] Add an opt-in lint rule for Verilog-2001/2005 compatibility that flags whole unpacked arrays in assignments and module port connections.
 
   Flag the whole-array copy below. Accept assignments that index each array down to an element, including copies written in a loop. For module port connections, accept individual elements or a packed vector assembled from them.

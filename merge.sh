@@ -45,6 +45,7 @@ BRANCHES_TO_MERGE=(
     "origin/clang-json-comparison-check"
     "origin/interface_member_indexing"
     "origin/preserve_syntax_diagnostics"
+    "origin/lsp_include_path_diagnostics"
 
     # fix-package_reexports branches (and includes) fix-package_imports
     # "origin/fix-package_imports"
