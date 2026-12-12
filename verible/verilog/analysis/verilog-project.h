@@ -343,8 +343,6 @@ class VerilogProject {
     }
   }
 
-  const std::vector<std::string> &IncludePaths() const { return include_paths_; }
-
  private:
   absl::StatusOr<VerilogSourceFile *> OpenFile(
       std::string_view referenced_filename, std::string_view resolved_filename,
