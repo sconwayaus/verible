@@ -14,11 +14,15 @@
 //
 
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <vector>
 
+#include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
 #include "verible/common/util/init-command-line.h"
+#include "verible/verilog/analysis/verilog-filelist.h"
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 #ifndef _WIN32
@@ -30,6 +34,8 @@
 // Windows doesn't have Posix read(), but something called _read
 #define read(fd, buf, size) _read(fd, buf, size)
 #endif
+
+ABSL_DECLARE_FLAG(std::vector<std::string>, include_dir_paths);
 
 // If an editor shows the diagnostics multiple times, then this might be
 // because it merges the push notifications with the pull requests it does.
@@ -58,7 +64,23 @@ int main(int argc, char *argv[]) {
   LogCommandline(argc, argv);
 
   // Initialize flags from the command line.
-  verible::InitCommandLine(argv[0], &argc, &argv);
+  const auto args = verible::InitCommandLine(argv[0], &argc, &argv);
+  std::vector<std::string_view> include_args;
+  for (const auto arg : args) {
+    if (arg.substr(0, 8) == "+incdir+") include_args.push_back(arg);
+  }
+  verilog::FileList file_list;
+  const auto include_status =
+      verilog::AppendFileListFromCommandline(include_args, &file_list);
+  if (!include_status.ok()) {
+    std::cerr << include_status << '\n';
+    return 1;
+  }
+  auto include_dirs = absl::GetFlag(FLAGS_include_dir_paths);
+  const auto &positional_dirs = file_list.preprocessing.include_dirs;
+  include_dirs.insert(include_dirs.end(), positional_dirs.begin(),
+                      positional_dirs.end());
+  absl::SetFlag(&FLAGS_include_dir_paths, include_dirs);
 
   // -- Input and output is stdin and stdout.
 

@@ -107,8 +107,9 @@ const verible::SyntaxTreeLeaf *GetFileFromPreprocessorInclude(
   const verible::Symbol *included_filename = verible::GetSubtreeAsSymbol(
       preprocessor_include, NodeEnum::kPreprocessorInclude, 1);
   if (!included_filename) return nullptr;
-  // Terminate if this isn't a string literal.
-  if (included_filename->Tag().tag != verilog_tokentype::TK_StringLiteral) {
+  const auto tag = included_filename->Tag().tag;
+  if (tag != verilog_tokentype::TK_StringLiteral &&
+      tag != verilog_tokentype::TK_AngleBracketInclude) {
     return nullptr;
   }
 

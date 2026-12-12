@@ -99,6 +99,8 @@ class VerilogPreprocess {
  public:
   using FileOpener =
       std::function<absl::StatusOr<std::string_view>(std::string_view)>;
+  using IncludeOpener =
+      std::function<absl::StatusOr<std::string_view>(std::string_view, bool)>;
   struct Config {
     // Filter out non-matching `ifdef and `ifndef branches depending on
     // which defines are set.
@@ -120,11 +122,12 @@ class VerilogPreprocess {
 
   explicit VerilogPreprocess(const Config &config);
   VerilogPreprocess(const Config &config, FileOpener opener);
+  VerilogPreprocess(const Config &config, IncludeOpener opener);
 
   // Initialize preprocessing with safe default options
   // TODO(hzeller): remove this constructor once all places using the
   // preprocessor have been updated to pass a config.
-  VerilogPreprocess() : VerilogPreprocess(Config()) {};
+  VerilogPreprocess() : VerilogPreprocess(Config()){};
 
   // ScanStream reads in a stream of tokens returns the result as a move
   // of preprocessor_data_.  preprocessor_data_ should not be accessed
@@ -253,7 +256,7 @@ class VerilogPreprocess {
 
   // A pointer to a file opener function.
   // This is needed for opening new files while handling includes.
-  const FileOpener file_opener_ = nullptr;
+  const IncludeOpener file_opener_ = nullptr;
 };
 
 }  // namespace verilog

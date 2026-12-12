@@ -26,7 +26,7 @@ progress
   - [x] Find references of a symbol even if in another file (check [Configuring the Language Server for a project](#configuring-the-language-server-for-a-project)).
   - [ ] Find declaration of a symbol even if in another file.
         ([#1189](https://github.com/chipsalliance/verible/issues/1189))
-  - [ ] Provide Document Links (e.g. opening include files)
+  - [x] Open literal include filenames with Go to Definition or document links.
         ([#1190](https://github.com/chipsalliance/verible/issues/1190))
   - [ ] Rename refactor a symbol
 
@@ -49,6 +49,13 @@ find . -name "*.sv" -o -name "*.svh" -o -name "*.v" | sort > verible.filelist
 
 The paths in the `verible.filelist` can be either relative to the location of the file or absolute.
 It is possible to change the default name of the filelist with the `--file_list_path <new-file-name>` flag.
+
+Use `+incdir+path` in the file list or on the command line to configure
+include directories. The language server also accepts comma-separated paths
+through `--include_dir_paths`. Relative include directories are interpreted
+from the server's working directory. Quoted includes search that working
+directory first. Angle-bracket includes search the configured include
+directories, or the source root when none are configured.
 
 ### Project Root
 The Language Server looks for the `verible.filelist` file in the project root.

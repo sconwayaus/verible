@@ -183,6 +183,7 @@ cc_library(
         "//verible/common/util:iterator-adaptors",
         "//verible/common/util:logging",
         "//verible/common/util:range",
+        "//verible/verilog/CST:macro",
         "//verible/verilog/analysis:symbol-table",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/analysis:verilog-filelist",
@@ -267,6 +268,7 @@ cc_binary(
     deps = [
         ":verilog-language-server",
         "//verible/common/util:init-command-line",
+        "//verible/verilog/analysis:verilog-filelist",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/status",
     ],

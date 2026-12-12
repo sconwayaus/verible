@@ -31,7 +31,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
-#include "absl/strings/strip.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/strings/display-utils.h"
@@ -75,12 +74,6 @@ using verible::SyntaxTreeNode;
 using verible::TokenInfo;
 using verible::TreeContextVisitor;
 using verible::ValueSaver;
-
-// Returns string_view of `text` with outermost double-quotes removed.
-// If `text` is not wrapped in quotes, return it as-is.
-static std::string_view StripOuterQuotes(std::string_view text) {
-  return absl::StripSuffix(absl::StripPrefix(text, "\""), "\"");
-}
 
 static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
   static const verible::EnumNameMap<SymbolMetaType> kSymbolMetaTypeNames({
@@ -1741,8 +1734,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
 
     const std::string_view filename_text = included_filename->get().text();
 
-    // Remove the double quotes from the filename.
-    const std::string_view filename_unquoted = StripOuterQuotes(filename_text);
+    // Remove the include delimiters.
+    const std::string_view filename_unquoted =
+        filename_text.substr(1, filename_text.size() - 2);
     VLOG(3) << "got: `include \"" << filename_unquoted << "\"";
 
     // Opening included file requires a VerilogProject.
@@ -1750,7 +1744,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
     VerilogProject *project = symbol_table_->project_;
     if (project == nullptr) return;  // Without project, ignore.
 
-    const auto status_or_file = project->OpenIncludedFile(filename_unquoted);
+    const auto status_or_file = project->OpenIncludedFile(
+        filename_unquoted, filename_text.front() == '<');
     if (!status_or_file.ok()) {
       diagnostics_.push_back(status_or_file.status());
       // Errors can be retrieved later.

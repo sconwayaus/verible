@@ -258,6 +258,7 @@ class VerilogProject {
       : translation_unit_root_(root),
         corpus_(corpus),
         include_paths_(include_paths),
+        standard_include_paths_(include_paths),
         content_index_(provide_lookup_file_origin
                            ? std::make_optional<ContentToFileIndex>()
                            : std::nullopt) {}
@@ -289,7 +290,10 @@ class VerilogProject {
   // Opens a file that was `included.
   // If the file was previously opened, that data is returned.
   absl::StatusOr<VerilogSourceFile *> OpenIncludedFile(
-      std::string_view referenced_filename);
+      std::string_view referenced_filename, bool angle_bracket = false);
+
+  absl::StatusOr<std::string> ResolveIncludePath(
+      std::string_view referenced_filename, bool angle_bracket) const;
 
   // Adds an already opened file by directly passing its content.
   // This is needed in external kythe backends.
@@ -331,7 +335,12 @@ class VerilogProject {
                           const verilog::VerilogAnalyzer *parsed);
 
   // Adds include directory to the project
-  void AddIncludePath(std::string_view includepath) {
+  void AddIncludePath(std::string_view includepath, bool configured = true) {
+    if (configured && std::find(standard_include_paths_.begin(),
+                                standard_include_paths_.end(),
+                                includepath) == standard_include_paths_.end()) {
+      standard_include_paths_.emplace_back(includepath);
+    }
     std::string path = {includepath.begin(), includepath.end()};
     if (std::find(include_paths_.begin(), include_paths_.end(), path) ==
         include_paths_.end()) {
@@ -372,6 +381,7 @@ class VerilogProject {
   // The sequence of directories from which to search for `included files.
   // These can be absolute, or relative to the process's working directory.
   std::vector<std::string> include_paths_;
+  std::vector<std::string> standard_include_paths_;
 
   // Set of opened files, keyed by referenced (not resolved) filename.
   NameToFileMap files_;

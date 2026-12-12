@@ -48,9 +48,17 @@ using verible::container::FindOrNull;
 using verible::container::InsertOrUpdate;
 
 VerilogPreprocess::VerilogPreprocess(const Config &config)
-    : VerilogPreprocess(config, nullptr) {}
+    : VerilogPreprocess(config, IncludeOpener{}) {}
 
 VerilogPreprocess::VerilogPreprocess(const Config &config, FileOpener opener)
+    : VerilogPreprocess(
+          config, opener ? IncludeOpener([opener = std::move(opener)](
+                                             std::string_view name, bool) {
+            return opener(name);
+          })
+                         : IncludeOpener{}) {}
+
+VerilogPreprocess::VerilogPreprocess(const Config &config, IncludeOpener opener)
     : config_(config), file_opener_(std::move(opener)) {
   // To avoid having to check at every place if the stack is empty, we always
   // place a toplevel 'conditional' that is always selected.
@@ -613,9 +621,6 @@ absl::Status VerilogPreprocess::HandleInclude(
   if (!file_opener_) {
     return absl::FailedPreconditionError("file_opener_ is not defined");
   }
-  // TODO(karimtera): Support inclduing <file>,
-  // which should look for files defined by language standard in a compiler
-  // dependent path.
   TokenStreamView::const_iterator token_iter =
       GenerateBypassWhiteSpaces(generator);
   auto file_token_iter = *token_iter;
@@ -632,7 +637,8 @@ absl::Status VerilogPreprocess::HandleInclude(
       std::string(token_text.substr(1, token_text.size() - 2));
 
   // Use the provided FileOpener to open the included file.
-  const auto status_or_file = file_opener_(file_path.string());
+  const auto status_or_file =
+      file_opener_(file_path.string(), token_text.front() == '<');
   if (!status_or_file.ok()) {
     preprocess_data_.errors.emplace_back(
         **token_iter, std::string(status_or_file.status().message()));

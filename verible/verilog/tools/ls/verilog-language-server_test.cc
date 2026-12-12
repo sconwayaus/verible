@@ -718,6 +718,40 @@ std::string DefinitionRequest(std::string_view file, int id, int line,
                                           line, character);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, NavigateLiteralIncludes) {
+  using verible::file::testing::ScopedTestFile;
+  constexpr std::string_view source =
+      "`include \"quoted.inc\"\n`include <standard>\n`include "
+      "\"missing.inc\"\n";
+  const ScopedTestFile quoted(root_dir, "", "quoted.inc");
+  const ScopedTestFile standard(root_dir, "", "standard");
+  const ScopedTestFile document(root_dir, source, "source.sv");
+  const auto uri = PathToLSPUri(document.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();  // Published diagnostics.
+
+  const json request = {{"jsonrpc", "2.0"},
+                        {"id", 2},
+                        {"method", "textDocument/documentLink"},
+                        {"params", {{"textDocument", {{"uri", uri}}}}}};
+  // Quoted includes can also use the directory containing the project file
+  // list.
+  const ScopedTestFile filelist(root_dir, "", "verible.filelist");
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto links = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(links.size(), 2);
+  EXPECT_EQ(links[0]["target"], PathToLSPUri(quoted.filename()));
+  EXPECT_EQ(links[1]["target"], PathToLSPUri(standard.filename()));
+  EXPECT_EQ(links[1]["range"]["start"]["character"], 10);
+  EXPECT_EQ(links[1]["range"]["end"]["character"], 18);
+
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 1, 10)));
+  const auto definitions = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(definitions.size(), 1);
+  EXPECT_EQ(definitions[0]["uri"], PathToLSPUri(standard.filename()));
+}
+
 // Creates a textDocument/references request
 std::string ReferencesRequest(std::string_view file, int id, int line,
                               int character) {

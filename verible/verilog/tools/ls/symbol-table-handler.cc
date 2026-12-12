@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -43,6 +44,7 @@
 #include "verible/common/util/iterator-adaptors.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/range.h"
+#include "verible/verilog/CST/macro.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
 #include "verible/verilog/analysis/verilog-filelist.h"
@@ -188,9 +190,10 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
   // add directory containing filelist to includes
   // TODO (glatosinski): should we do this?
   const std::string_view filelist_dir = verible::file::Dirname(filelist_path_);
-  curr_project_->AddIncludePath(filelist_dir);
+  curr_project_->AddIncludePath(filelist_dir, /*configured=*/false);
   VLOG(1) << "Adding \"" << filelist_dir << "\" to include directories";
   // update include directories in project
+  curr_project_->AddIncludePath(".", /*configured=*/false);
   for (const auto &incdir : filelist.preprocessing.include_dirs) {
     VLOG(1) << "Adding include path:  " << incdir;
     curr_project_->AddIncludePath(incdir);
@@ -362,9 +365,49 @@ SymbolTableHandler::GetLocationFromSymbolName(
   return location;
 }
 
+std::vector<verible::lsp::DocumentLink> SymbolTableHandler::FindIncludeLinks(
+    std::string_view uri, const BufferTrackerContainer &parsed_buffers) {
+  std::vector<verible::lsp::DocumentLink> links;
+  if (!curr_project_) return links;
+  const auto *tracker =
+      parsed_buffers.FindBufferTrackerOrNull(std::string(uri));
+  if (!tracker) return links;
+  const auto buffer = tracker->current();
+  if (!buffer) return links;
+  const auto &text = buffer->parser().Data();
+  if (!text.SyntaxTree()) return links;
+  LoadProjectFileList(curr_project_->TranslationUnitRoot());
+  for (const auto &include : FindAllPreprocessorInclude(*text.SyntaxTree())) {
+    const auto *leaf = GetFileFromPreprocessorInclude(*include.match);
+    if (!leaf) continue;
+    const auto spelling = leaf->get().text();
+    const auto filename = spelling.substr(1, spelling.size() - 2);
+    const auto path =
+        curr_project_->ResolveIncludePath(filename, spelling.front() == '<');
+    if (!path.ok()) continue;
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(*path, error);
+    if (error) continue;
+    links.push_back({RangeFromLineColumn(text.GetRangeForText(filename)),
+                     PathToLSPUri(absolute.string()), true});
+  }
+  return links;
+}
+
 std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
     const verible::lsp::TextDocumentPositionParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
+  if (!curr_project_) return {};
+  for (const auto &link :
+       FindIncludeLinks(params.textDocument.uri, parsed_buffers)) {
+    const auto &start = link.range.start;
+    const auto &end = link.range.end;
+    if (params.position.line == start.line &&
+        params.position.character >= start.character &&
+        params.position.character < end.character) {
+      return {{link.target, {{0, 0}, {0, 0}}}};
+    }
+  }
   // TODO add iterating over multiple definitions
   Prepare();
   const std::string filepath = LSPUriToPath(params.textDocument.uri);
