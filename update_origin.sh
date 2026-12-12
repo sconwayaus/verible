@@ -29,6 +29,7 @@ BRANCHES_TO_UPDATE=(
     "default_nettype"
     "preserve_syntax_diagnostics"
     "lsp_include_path_diagnostics"
+    "lsp_include_navigation"
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"

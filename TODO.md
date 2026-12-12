@@ -1,5 +1,7 @@
 # Project tasks
 
+- [x] Navigate to literal include filenames through Go to Definition and document links on branch `lsp_include_navigation`, based on `master`. Share quoted and angle-bracket lookup across navigation, indexing, and preprocessing. Accept command-line and file-list include directories and arbitrary file extensions.
+
 - [x] Print the language server's absolute include search directories to stderr at startup. Branch `lsp_include_path_diagnostics` displays paths in lookup order and preserves include resolution.
 
 - [ ] Add an opt-in lint rule for Verilog-2001/2005 compatibility that flags whole unpacked arrays in assignments and module port connections.
