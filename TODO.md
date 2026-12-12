@@ -179,6 +179,10 @@
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
 
+- [ ] Show comments surrounding a SystemVerilog macro's `define` in `verible-verilog-ls` hover hints when hovering over the macro definition or an invocation.
+
+- [ ] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Show the macro's formal parameter names as inlay hints beside the corresponding arguments at each invocation.
+
 - [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
 
   `SymbolTable` already opens literal `include` targets and visits their syntax trees when they parse independently. Its `EnterIncludeFile` comment points to preprocessing for headers that fail standalone parsing. Assess the existing `VerilogPreprocess` include and macro expansion support as the starting point.
