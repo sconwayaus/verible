@@ -130,10 +130,15 @@ JSON_RPC_EXIT=$?
 echo "-- stderr messages --"
 cat ${MSG_OUT}
 
+include_directories=$(grep -A4 '^Include search directories:$' "${MSG_OUT}")
+case "$(uname -s)" in
+  MSYS*|MINGW*|CYGWIN*) include_directories=${include_directories//\\/\/} ;;
+esac
+
 if ! diff -u <(printf 'Include search directories:\n  %s\n  %s\n  %s\n  %s\n' \
     "${WORKSPACE_DIR}" "${SERVER_CWD}" "${SERVER_CWD}/relative" \
     "${WORKSPACE_DIR}/absolute") \
-    <(grep -A4 '^Include search directories:$' "${MSG_OUT}"); then
+    <(printf '%s\n' "${include_directories}"); then
   exit 1
 fi
 
