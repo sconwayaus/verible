@@ -1149,6 +1149,40 @@ TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
             "```systemverilog\n`define BOB_MACRO(value) ((value) + 1)\n```");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, MacroHoverShowsHeaderComments) {
+  constexpr std::string_view header =
+      "// Detached comment.\n\n"
+      "/* Width of the field. */\n"
+      "`define WIDTH 8 // Trailing comment.\n";
+  constexpr std::string_view source =
+      "`include \"width.inc\"\n"
+      "module top;\n"
+      "  localparam W = `WIDTH;\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile definition(root_dir, header,
+                                                          "width.inc");
+  const verible::file::testing::ScopedTestFile top(root_dir, source, "top.sv");
+  const auto uri = PathToLSPUri(top.filename());
+  const auto header_uri = PathToLSPUri(definition.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  constexpr std::string_view expected =
+      "```systemverilog\n`define WIDTH 8\n```\n\nWidth of the field.";
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 2, 2, 18)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            expected);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(header_uri, header)));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest("textDocument/hover",
+                                                         header_uri, 3, 3, 9)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            expected);
+}
+
 TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
   const std::string uri = "file://macro_order.sv";
   ASSERT_OK(SendRequest(DidOpenRequest(uri,

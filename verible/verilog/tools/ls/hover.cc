@@ -506,15 +506,8 @@ std::string FormatModuleComments(
   return std::string(absl::StripAsciiWhitespace(markdown));
 }
 
-std::string HoverDocumentation(const SymbolInfo &info) {
-  const auto *declaration =
-      info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
-  if (!declaration) return {};
-  if (info.metatype == SymbolMetaType::kModule) {
-    return FormatModuleComments(GetModuleComments(info, *declaration));
-  }
-  const auto comments = GetLeadingDeclarationComments(
-      info, verible::StringSpanOfSymbol(*declaration));
+std::string FormatLeadingComments(
+    const std::vector<std::string_view> &comments) {
   auto last = comments.end();
   if (last != comments.begin() && IsCommentSeparator(*(last - 1))) --last;
   auto first = last;
@@ -540,6 +533,16 @@ std::string HoverDocumentation(const SymbolInfo &info) {
     }
   }
   return std::string(absl::StripAsciiWhitespace(documentation));
+}
+std::string HoverDocumentation(const SymbolInfo &info) {
+  const auto *declaration =
+      info.declaration_syntax ? info.declaration_syntax : info.syntax_origin;
+  if (!declaration) return {};
+  if (info.metatype == SymbolMetaType::kModule) {
+    return FormatModuleComments(GetModuleComments(info, *declaration));
+  }
+  return FormatLeadingComments(GetLeadingDeclarationComments(
+      info, verible::StringSpanOfSymbol(*declaration)));
 }
 
 // Finds names/labels of named blocks
@@ -684,6 +687,12 @@ class HoverBuilder {
 };
 
 }  // namespace
+
+std::string FormatLeadingHoverDocumentation(
+    const verible::TextStructureView &text, std::string_view declaration) {
+  return FormatLeadingComments(
+      GetLeadingDeclarationComments(text, declaration));
+}
 
 verible::lsp::Hover CreateHoverInformation(
     SymbolTableHandler *symbol_table_handler,
