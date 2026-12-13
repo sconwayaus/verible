@@ -293,6 +293,9 @@ struct DeclarationTypeInfo {
   // holds optional string_view describing direction of the port
   std::string_view direction;
 
+  // The explicit net kind or var keyword before an ANSI port's data type.
+  std::string_view port_kind;
+
   // holds additional type specifications, used mostly in multiline definitions
   // of ports
   std::vector<const verible::Symbol *> type_specifications;

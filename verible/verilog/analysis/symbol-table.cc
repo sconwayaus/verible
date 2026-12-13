@@ -1549,10 +1549,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
 
   // Checks potential multiline declaration of port
   // against correctness
-  void CheckMultilinePortDeclarationCorrectness(SymbolTableNode *existing_node,
-                                                std::string_view name) {
-    DeclarationTypeInfo &new_decl_info =
-        *ABSL_DIE_IF_NULL(declaration_type_info_);
+  void CheckMultilinePortDeclarationCorrectness(
+      SymbolTableNode *existing_node, const DeclarationTypeInfo &new_decl_info,
+      std::string_view name) {
     DeclarationTypeInfo &old_decl_info = existing_node->Value().declared_type;
     // TODO (glatosinski): currently direction is kept separately from
     // kDataTypes, that is why it is handled separately. We may want to
@@ -1578,9 +1577,12 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
     existing_node->Value().supplement_definitions.push_back(name);
     existing_node->Value().declared_type.type_specifications.push_back(
-        declaration_type_info_->syntax_origin);
+        new_decl_info.syntax_origin);
     if (old_decl_info.direction.empty() && !new_decl_info.direction.empty()) {
       old_decl_info.direction = new_decl_info.direction;
+    }
+    if (old_decl_info.unpacked_dimensions == nullptr) {
+      old_decl_info.unpacked_dimensions = new_decl_info.unpacked_dimensions;
     }
   }
 
@@ -1602,7 +1604,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
         } else if (node->MatchesTag(NodeEnum::kVariableDeclarationAssignment)) {
           type.unpacked_dimensions =
               GetUnpackedDimensionFromVariableDeclarationAssign(*node);
+        } else if (node->MatchesTag(NodeEnum::kNetVariable)) {
+          type.unpacked_dimensions = verible::GetSubtreeAsNode(
+              *node, NodeEnum::kNetVariable, 1, NodeEnum::kUnpackedDimensions);
         }
+      } else if (Context().DirectParentsAre(
+                     {NodeEnum::kUnqualifiedId, NodeEnum::kPortDeclaration})) {
+        type.unpacked_dimensions = verible::GetSubtreeAsNode(
+            *Context().NearestParentWithTag(NodeEnum::kPortDeclaration),
+            NodeEnum::kPortDeclaration, 4, NodeEnum::kUnpackedDimensions);
       } else {
         if (const auto *port = Context().NearestParentWithTag(
                 NodeEnum::kDataTypeImplicitBasicIdDimensions)) {
@@ -1686,7 +1696,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
       }
     } else {
       if (kv->second.Value().is_port_identifier) {
-        CheckMultilinePortDeclarationCorrectness(&kv->second, name);
+        CheckMultilinePortDeclarationCorrectness(&kv->second,
+                                                 *declaration_type_info_, name);
       } else {
         DiagnoseSymbolAlreadyExists(name, kv->second);
       }
@@ -1704,19 +1715,22 @@ class SymbolTable::Builder : public TreeContextVisitor {
     VLOG(2) << __FUNCTION__ << ": " << name << " in " << CurrentScopeFullPath();
     VLOG(3) << "  type info: " << *ABSL_DIE_IF_NULL(declaration_type_info_);
     VLOG(3) << "  full text: " << AutoTruncate{StringSpanOfSymbol(element), 40};
+    DeclarationTypeInfo type = *declaration_type_info_;
+    if (const auto *identifier = Context().NearestParentWithTag(
+            NodeEnum::kIdentifierUnpackedDimensions)) {
+      type.unpacked_dimensions = verible::GetSubtreeAsNode(
+          *identifier, NodeEnum::kIdentifierUnpackedDimensions, 1,
+          NodeEnum::kUnpackedDimensions);
+    }
     const auto p = current_scope_->TryEmplace(
-        name, SymbolInfo{
-                  metatype, source_, &element,
-                  // associate this instance with its declared type
-                  *ABSL_DIE_IF_NULL(declaration_type_info_),  // copy
-              });
+        name, SymbolInfo{metatype, source_, &element, type});
     p.first->second.Value().is_port_identifier = true;
     if (p.second) {
       p.first->second.Value().declaration_syntax =
           Context().NearestParentWithTag(NodeEnum::kModulePortDeclaration);
     } else {
       // the symbol was already defined, add it to supplement_definitions
-      CheckMultilinePortDeclarationCorrectness(&p.first->second, name);
+      CheckMultilinePortDeclarationCorrectness(&p.first->second, type, name);
     }
     VLOG(2) << "end of " << __FUNCTION__ << ": " << name;
     return p.first->second;  // scope of the new (or pre-existing symbol)
@@ -2170,6 +2184,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
       const auto *item = verible::MaybeNode(child.get());
       if (item != nullptr && item->MatchesTag(NodeEnum::kPortDeclaration)) {
         type = {};
+        if (const auto *kind = verible::MaybeLeaf((*item)[1].get())) {
+          type.port_kind = kind->get().text();
+        }
         const ValueSaver<DeclarationTypeInfo *> save_type(
             &declaration_type_info_, &type);
         Descend(*item);

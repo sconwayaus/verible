@@ -18,6 +18,7 @@
 #ifndef VERIBLE_VERILOG_CST_TYPE_H_
 #define VERIBLE_VERILOG_CST_TYPE_H_
 
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,9 @@
 #include "verible/verilog/parser/verilog-token-enum.h"
 
 namespace verilog {
+
+// Returns the enum, struct, or union header, excluding the brace group.
+std::string_view GetAggregateTypeHeader(const verible::Symbol *symbol);
 
 template <typename T1, typename T2, typename T3, typename T4>
 verible::SymbolPtr MakeDataType(T1 &&qualifiers, T2 &&type,
