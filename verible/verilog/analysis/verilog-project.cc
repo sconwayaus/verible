@@ -319,7 +319,7 @@ absl::StatusOr<std::string> VerilogProject::ResolveIncludePath(
   const auto exists = [this](const std::string &path) {
     const auto opened = FindOpenedFile(path);
     return (opened && opened->ok() &&
-            opened->value()->ResolvedPath() == path) ||
+            std::filesystem::path(opened->value()->ResolvedPath()) == path) ||
            verible::file::FileExists(path).ok();
   };
   if (!angle_bracket) {
@@ -346,13 +346,15 @@ absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenIncludedFile(
     std::string_view referenced_filename, bool angle_bracket) {
   auto resolved = ResolveIncludePath(referenced_filename, angle_bracket);
   if (!resolved.ok()) return resolved.status();
+  const std::filesystem::path resolved_path(*resolved);
   if (const auto file = files_.find(*resolved);
-      file != files_.end() && file->second->ResolvedPath() == *resolved) {
+      file != files_.end() && file->second->ResolvedPath() == resolved_path) {
     return *FindOpenedFile(*resolved);
   }
-  if (const auto file = files_.find(referenced_filename); file != files_.end()) {
+  if (const auto file = files_.find(referenced_filename);
+      file != files_.end()) {
     // Reuse the registered file's status even when it failed to parse.
-    if (file->second->ResolvedPath() == *resolved) {
+    if (file->second->ResolvedPath() == resolved_path) {
       return *FindOpenedFile(referenced_filename);
     }
     // The same spelling can denote different files for quoted and bracketed
