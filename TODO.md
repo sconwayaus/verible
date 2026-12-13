@@ -183,7 +183,7 @@
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
 
-- [ ] Show comments surrounding a SystemVerilog macro's `define` in `verible-verilog-ls` hover hints when hovering over the macro definition or an invocation.
+- [x] Show the active SystemVerilog macro definition and its leading comments in `verible-verilog-ls` hover hints at the definition or an invocation, including definitions from headers. Branch `lsp_macro_hover` reuses function hover comment formatting.
 
 - [ ] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Show the macro's formal parameter names as inlay hints beside the corresponding arguments at each invocation.
 
