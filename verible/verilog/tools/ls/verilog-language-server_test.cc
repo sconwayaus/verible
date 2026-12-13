@@ -1134,7 +1134,7 @@ TEST_F(VerilogLanguageServerSymbolTableTest, MacroHoverShowsHeaderComments) {
   ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
   GetResponse();
 
-  constexpr std::string_view expected =
+  const json expected =
       "```systemverilog\n`define WIDTH 8\n```\n\nWidth of the field.";
   ASSERT_OK(SendRequest(
       TextDocumentPositionBasedRequest("textDocument/hover", uri, 2, 2, 18)));
