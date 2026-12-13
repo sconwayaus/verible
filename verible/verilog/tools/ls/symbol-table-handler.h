@@ -91,6 +91,9 @@ class SymbolTableHandler {
   std::vector<verible::lsp::TextEdit> GetPackageQualificationEdits(
       const verible::TextStructureView &text, const verible::lsp::Range &range);
 
+  std::vector<verible::lsp::DocumentLink> FindIncludeLinks(
+      std::string_view uri, const BufferTrackerContainer &parsed_buffers);
+
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.
   // Provides a list of locations with symbol's definitions.

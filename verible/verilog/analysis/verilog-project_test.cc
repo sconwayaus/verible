@@ -635,6 +635,49 @@ TEST(VerilogProjectTest, TranslationUnitNotFound) {
   }
 }
 
+TEST(VerilogProjectTest, ResolveQuotedAndAngleBracketIncludes) {
+  const auto tempdir = ::testing::TempDir();
+  const auto root = JoinPath(tempdir, "include-source-root");
+  const auto configured = JoinPath(tempdir, "include-configured-root");
+  ASSERT_TRUE(CreateDir(root).ok());
+  ASSERT_TRUE(CreateDir(configured).ok());
+  const ScopedTestFile root_header(root, "root", "standard");
+  const ScopedTestFile user_header(configured, "configured", "standard");
+
+  VerilogProject fallback(root, {});
+  EXPECT_EQ(fallback.ResolveIncludePath("standard", true).value(),
+            root_header.filename());
+
+  // Once explicitly configured, angle-bracket lookup uses that directory.
+  // Opening the quoted spelling first must not affect which file is selected.
+  VerilogProject project(root, {configured});
+  auto quoted = project.OpenIncludedFile(root_header.filename());
+  ASSERT_TRUE(quoted.ok()) << quoted.status();
+  auto angle = project.OpenIncludedFile("standard", true);
+  ASSERT_TRUE(angle.ok()) << angle.status();
+  EXPECT_EQ((*angle)->ResolvedPath(), user_header.filename());
+  EXPECT_FALSE(project.ResolveIncludePath(root_header.filename(), true).ok());
+}
+
+TEST(VerilogProjectTest, IncludeDelimiterSearchOrder) {
+  const auto tempdir = ::testing::TempDir();
+  const auto configured = JoinPath(tempdir, "delimiter-include-root");
+  ASSERT_TRUE(CreateDir(configured).ok());
+  const ScopedTestFile local(".", "local");
+  const auto name = Basename(local.filename());
+  const ScopedTestFile standard(configured, "standard", name);
+  VerilogProject project(tempdir, {configured});
+
+  auto quoted = project.OpenIncludedFile(name);
+  ASSERT_TRUE(quoted.ok()) << quoted.status();
+  EXPECT_EQ((*quoted)->GetContent(), "local");
+  auto angle = project.OpenIncludedFile(name, true);
+  ASSERT_TRUE(angle.ok()) << angle.status();
+  EXPECT_EQ((*angle)->GetContent(), "standard");
+  EXPECT_EQ(*project.OpenIncludedFile(name), *quoted);
+  EXPECT_EQ(*project.OpenIncludedFile(name, true), *angle);
+}
+
 TEST(VerilogProjectTest, IncludeFileNotFound) {
   const auto tempdir = ::testing::TempDir();
   const std::string sources_dir = JoinPath(tempdir, "srcs");

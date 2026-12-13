@@ -36,8 +36,6 @@ absl::Status AppendFileListFromContent(std::string_view file_list_path,
                                        FileList *append_to) {
   constexpr std::string_view kIncludeDirPrefix = "+incdir+";
   constexpr std::string_view kDefineMacroPrefix = "+define+";
-  append_to->preprocessing.include_dirs.emplace_back(
-      ".");  // Should we do that?
   std::string file_path;
   std::istringstream stream(file_list_content);
   while (std::getline(stream, file_path)) {
@@ -50,10 +48,11 @@ absl::Status AppendFileListFromContent(std::string_view file_list_path,
     if (absl::StartsWith(file_path, "//")) continue;
 
     if (absl::StartsWith(file_path, kIncludeDirPrefix)) {
-      // Handle includes
-      // TODO(karimtera): split directories by comma, to allow multiple dirs.
-      append_to->preprocessing.include_dirs.emplace_back(
-          absl::StripPrefix(file_path, kIncludeDirPrefix));
+      for (const std::string_view directory :
+           absl::StrSplit(absl::StripPrefix(file_path, kIncludeDirPrefix), '+',
+                          absl::SkipEmpty())) {
+        append_to->preprocessing.include_dirs.emplace_back(directory);
+      }
       continue;
     }
 

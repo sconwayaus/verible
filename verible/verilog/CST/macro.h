@@ -74,8 +74,8 @@ const verible::SyntaxTreeLeaf *GetMacroName(const verible::Symbol &);
 const verible::SyntaxTreeLeaf *GetMacroArgName(const verible::Symbol &);
 
 // Returns the leaf node containing the filename from the node tagged with
-// kPreprocessorInclude or nullptr if the argument is not a simple
-// string-literal.
+// kPreprocessorInclude, or nullptr for an argument other than a quoted or
+// angle-bracket filename.
 const verible::SyntaxTreeLeaf *GetFileFromPreprocessorInclude(
     const verible::Symbol &);
 
