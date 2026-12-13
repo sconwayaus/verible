@@ -1115,6 +1115,40 @@ TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
             "```systemverilog\n`define BOB_MACRO(value) ((value) + 1)\n```");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, MacroHoverShowsHeaderComments) {
+  constexpr std::string_view header =
+      "// Detached comment.\n\n"
+      "/* Width of the field. */\n"
+      "`define WIDTH 8 // Trailing comment.\n";
+  constexpr std::string_view source =
+      "`include \"width.inc\"\n"
+      "module top;\n"
+      "  localparam W = `WIDTH;\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile definition(root_dir, header,
+                                                          "width.inc");
+  const verible::file::testing::ScopedTestFile top(root_dir, source, "top.sv");
+  const auto uri = PathToLSPUri(top.filename());
+  const auto header_uri = PathToLSPUri(definition.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  constexpr std::string_view expected =
+      "```systemverilog\n`define WIDTH 8\n```\n\nWidth of the field.";
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 2, 2, 18)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            expected);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(header_uri, header)));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest("textDocument/hover",
+                                                         header_uri, 3, 3, 9)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            expected);
+}
+
 TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
   const std::string uri = "file://macro_order.sv";
   ASSERT_OK(SendRequest(DidOpenRequest(uri,
@@ -4051,12 +4085,14 @@ TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
       "end\nendmodule\n",
       "executed", "bit", Kind::kVariable, 4);
   complete(
-      "module probe; logic executed; typedef logic exec_type;\n"
-      "always_comb begin\n"
-      "  exec@\n"
-      "  decoded = '0;\n"
-      "end\nendmodule\n",
-      "exec_type", "typedef logic exec_type;", Kind::kText, 4);
+      "module probe(input logic executed, output logic result);\n"
+      "  typedef logic exec_type;\n"
+      "  always_comb begin\n"
+      "    exec@\n"
+      "      decoded = executed;\n"
+      "    result = decoded;\n"
+      "  end\nendmodule\n",
+      "exec_type", "typedef logic exec_type;", Kind::kReference, 4);
   complete(
       "module probe; logic [15:0] count_total; int value;\n"
       "initial value = cou@BAD; endmodule\n",

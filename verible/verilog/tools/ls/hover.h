@@ -16,11 +16,18 @@
 #ifndef VERILOG_TOOLS_LS_HOVER_H_INCLUDED
 #define VERILOG_TOOLS_LS_HOVER_H_INCLUDED
 
+#include <string>
+#include <string_view>
+
 #include "verible/common/lsp/lsp-protocol.h"
+#include "verible/common/text/text-structure.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
 namespace verilog {
+std::string FormatLeadingHoverDocumentation(
+    const verible::TextStructureView &text, std::string_view declaration);
+
 // Provides hover information for given location
 verible::lsp::Hover CreateHoverInformation(
     SymbolTableHandler *symbol_table_handler,

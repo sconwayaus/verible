@@ -50,6 +50,8 @@ const verible::SyntaxTreeNode *GetSubroutineHeader(
 // Returns the raw comments directly above a declaration, in source order.
 std::vector<std::string_view> GetLeadingDeclarationComments(
     const SymbolInfo &info, std::string_view declaration);
+std::vector<std::string_view> GetLeadingDeclarationComments(
+    const verible::TextStructureView &text, std::string_view declaration);
 
 // A class interfacing the SymbolTable with the LSP messages.
 // It manages the SymbolTable and its necessary components,
