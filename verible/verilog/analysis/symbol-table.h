@@ -348,6 +348,20 @@ struct SymbolInfo {
   // text in VerilogProject (StringSpanOfSymbol(*syntax_origin)).
   const VerilogSourceFile *file_origin = nullptr;
 
+  struct IncludeSite {
+    const char *includer_buffer;
+    size_t offset;
+  };
+
+  struct CompilationUnitSource {
+    const VerilogSourceFile *file;
+    std::vector<IncludeSite> include_sites;
+  };
+
+  // Populated on the root only, keyed by the start of each source buffer.
+  // Include sites give header declarations a position in each including unit.
+  std::map<const char *, CompilationUnitSource> compilation_unit_sources;
+
   // Pointer to the syntax tree origin.
   // An easy way to view this text is StringSpanOfSymbol(*syntax_origin).
   // Reminder: Parts of the syntax tree may originate from included files.
