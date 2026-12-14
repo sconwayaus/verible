@@ -292,6 +292,7 @@ TEST(FindAllPreprocessorInclude, IncludedFileName) {
       {"interface m;\nendinterface"},
       {"module m;\nendmodule"},
       {"`include ", {kTag, "\"file.sv\""}},
+      {"`include ", {kTag, "<file.inc>"}},
       {"`include `d"},
   };
 

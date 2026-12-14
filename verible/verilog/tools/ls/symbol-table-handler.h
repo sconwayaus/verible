@@ -68,6 +68,9 @@ class SymbolTableHandler {
   // Once the project's root is set, a new SymbolTable is created.
   void SetProject(const std::shared_ptr<VerilogProject> &project);
 
+  std::vector<verible::lsp::DocumentLink> FindIncludeLinks(
+      std::string_view uri, const BufferTrackerContainer &parsed_buffers);
+
   struct CompletionCapabilities {
     bool snippets = false;
     bool label_details = false;

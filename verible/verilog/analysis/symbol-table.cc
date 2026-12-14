@@ -34,7 +34,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
-#include "absl/strings/strip.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "verible/common/strings/display-utils.h"
@@ -78,12 +77,6 @@ using verible::SyntaxTreeNode;
 using verible::TokenInfo;
 using verible::TreeContextVisitor;
 using verible::ValueSaver;
-
-// Returns string_view of `text` with outermost double-quotes removed.
-// If `text` is not wrapped in quotes, return it as-is.
-static std::string_view StripOuterQuotes(std::string_view text) {
-  return absl::StripSuffix(absl::StripPrefix(text, "\""), "\"");
-}
 
 static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
   static const verible::EnumNameMap<SymbolMetaType> kSymbolMetaTypeNames({
@@ -250,6 +243,19 @@ class SymbolTable::Builder : public TreeContextVisitor {
         token_context_(MakeTokenContext()),
         symbol_table_(symbol_table),
         current_scope_(&symbol_table_->MutableRoot()) {}
+
+  void Build(const verible::Symbol &syntax_tree) {
+    auto &sources = current_scope_->Value().compilation_unit_sources;
+    if (!sources
+             .try_emplace(source_->GetTextStructure()->Contents().data(),
+                          SymbolInfo::CompilationUnitSource{source_, {}})
+             .second) {
+      return;
+    }
+    active_include_files_.push_back(source_);
+    syntax_tree.Accept(this);
+    active_include_files_.pop_back();
+  }
 
   std::vector<absl::Status> TakeDiagnostics() {
     return std::move(diagnostics_);
@@ -2491,8 +2497,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
 
     const std::string_view filename_text = included_filename->get().text();
 
-    // Remove the double quotes from the filename.
-    const std::string_view filename_unquoted = StripOuterQuotes(filename_text);
+    // Remove the include delimiters.
+    const std::string_view filename_unquoted =
+        filename_text.substr(1, filename_text.size() - 2);
     VLOG(3) << "got: `include \"" << filename_unquoted << "\"";
 
     // Opening included file requires a VerilogProject.
@@ -2500,7 +2507,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
     VerilogProject *project = symbol_table_->project_;
     if (project == nullptr) return;  // Without project, ignore.
 
-    const auto status_or_file = project->OpenIncludedFile(filename_unquoted);
+    const auto status_or_file = project->OpenIncludedFile(
+        filename_unquoted, filename_text.front() == '<');
     if (!status_or_file.ok()) {
       diagnostics_.push_back(status_or_file.status());
       // Errors can be retrieved later.
@@ -2519,16 +2527,33 @@ class SymbolTable::Builder : public TreeContextVisitor {
       return;
     }
 
-    // Depending on application, one may wish to avoid re-processing the same
-    // included file.  If desired, add logic to return early here.
-
-    {  // Traverse included file's syntax tree.
-      const ValueSaver<const VerilogSourceFile *> includer(&source_,
-                                                           included_file);
-      const ValueSaver<TokenInfo::Context> save_context_text(
-          &token_context_, MakeTokenContext());
-      included_file->GetTextStructure()->SyntaxTree()->Accept(this);
+    if (std::find(active_include_files_.begin(), active_include_files_.end(),
+                  included_file) != active_include_files_.end()) {
+      return;
     }
+
+    if (current_scope_ == &symbol_table_->MutableRoot()) {
+      // The syntax is shared, but each includer gives the declarations a
+      // different position in its compilation unit.
+      auto &sources = current_scope_->Value().compilation_unit_sources;
+      const auto &text = *included_file->GetTextStructure();
+      auto [source, inserted] = sources.try_emplace(
+          text.Contents().data(),
+          SymbolInfo::CompilationUnitSource{included_file, {}});
+      const auto includer = source_->GetTextStructure()->Contents();
+      source->second.include_sites.push_back(
+          {includer.data(),
+           static_cast<size_t>(filename_text.data() - includer.data())});
+      if (!inserted) return;
+    }
+
+    active_include_files_.push_back(included_file);
+    const ValueSaver<const VerilogSourceFile *> includer(&source_,
+                                                         included_file);
+    const ValueSaver<TokenInfo::Context> save_context_text(&token_context_,
+                                                           MakeTokenContext());
+    included_file->GetTextStructure()->SyntaxTree()->Accept(this);
+    active_include_files_.pop_back();
   }
 
   std::string CurrentScopeFullPath() const {
@@ -2550,6 +2575,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
   // This changes when opening preprocess-included files.
   // TODO(fangism): maintain a vector/stack of these for richer diagnostics
   const VerilogSourceFile *source_;
+  std::vector<const VerilogSourceFile *> active_include_files_;
 
   // For human-readable debugging.
   // This should be constructed using MakeTokenContext(), after setting
@@ -2832,6 +2858,52 @@ static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
 
 // Resolve one name through package imports and exports. Re-export lookup
 // uses the completed symbol table rather than the order references are bound.
+// An offset path follows the nested include sites from the compilation unit
+// to the original token. Paths in a shared unit compare in expansion order.
+using CompilationUnitPosition = std::pair<const char *, std::vector<size_t>>;
+
+static std::vector<CompilationUnitPosition> GetCompilationUnitPositions(
+    const SymbolInfo &root, std::string_view token) {
+  const auto &sources = root.compilation_unit_sources;
+  auto source = sources.upper_bound(token.data());
+  if (source == sources.begin()) return {};
+  --source;
+  if (!source->second.file->GetTextStructure()->ContainsText(token)) return {};
+
+  std::vector<CompilationUnitPosition> positions;
+  std::vector<size_t> offsets;
+  const auto collect = [&](const auto &visit, const char *buffer,
+                           size_t offset) -> void {
+    offsets.push_back(offset);
+    positions.emplace_back(
+        buffer, std::vector<size_t>(offsets.rbegin(), offsets.rend()));
+    for (const auto &site : sources.at(buffer).include_sites) {
+      visit(visit, site.includer_buffer, site.offset);
+    }
+    offsets.pop_back();
+  };
+  collect(collect, source->first, token.data() - source->first);
+  return positions;
+}
+
+static bool IsVisibleThroughInclude(const SymbolInfo &root,
+                                    std::string_view declaration,
+                                    std::string_view use,
+                                    bool allow_forward_reference = false) {
+  const auto declarations = GetCompilationUnitPositions(root, declaration);
+  if (declarations.empty()) return false;
+  const auto uses = GetCompilationUnitPositions(root, use);
+  for (const auto &[unit, declaration_offsets] : declarations) {
+    for (const auto &[use_unit, use_offsets] : uses) {
+      if (unit == use_unit &&
+          (allow_forward_reference || declaration_offsets < use_offsets)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 class PackageLookup {
  public:
   explicit PackageLookup(std::string_view name) : name_(name) {}
@@ -2921,7 +2993,9 @@ class PackageLookup {
                 import->Value().identifier.data() >= use.data()) {
               continue;
             }
-          } else if (scope.Value().metatype == SymbolMetaType::kRoot) {
+          } else if (scope.Value().metatype == SymbolMetaType::kRoot &&
+                     !IsVisibleThroughInclude(
+                         scope.Value(), import->Value().identifier, use)) {
             continue;
           }
         }
@@ -3027,13 +3101,18 @@ static bool DeclaredBeforeUse(const SymbolTableNode &declaration,
           info.metatype == SymbolMetaType::kPackage) {
         return true;
       }
-      if (!same_file) return false;
       // Keep forward references in the compilation unit for callable
       // declarations and class types.
-      if (info.metatype == SymbolMetaType::kFunction ||
-          info.metatype == SymbolMetaType::kTask ||
-          info.metatype == SymbolMetaType::kClass) {
-        return true;
+      {
+        const bool allow_forward_reference =
+            info.metatype == SymbolMetaType::kFunction ||
+            info.metatype == SymbolMetaType::kTask ||
+            info.metatype == SymbolMetaType::kClass;
+        if (!same_file) {
+          return IsVisibleThroughInclude(scope.Value(), *declaration.Key(), use,
+                                         allow_forward_reference);
+        }
+        if (allow_forward_reference) return true;
       }
       break;
     case SymbolMetaType::kProceduralBlock:
@@ -4386,7 +4465,7 @@ std::vector<absl::Status> BuildSymbolTable(const VerilogSourceFile &source,
   if (syntax_tree == nullptr) return std::vector<absl::Status>();
 
   SymbolTable::Builder builder(source, symbol_table, project);
-  syntax_tree->Accept(&builder);
+  builder.Build(*syntax_tree);
   return builder.TakeDiagnostics();  // move
 }
 

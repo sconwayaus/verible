@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -309,46 +310,58 @@ absl::Status VerilogProject::IncludeFileNotFoundError(
                    include_paths_.size(), " include paths"));
 }
 
+absl::StatusOr<std::string> VerilogProject::ResolveIncludePath(
+    std::string_view referenced_filename, bool angle_bracket) const {
+  const std::filesystem::path name(referenced_filename);
+  if (name.empty() || (angle_bracket && name.has_root_path())) {
+    return IncludeFileNotFoundError(referenced_filename);
+  }
+  const auto exists = [this](const std::string &path) {
+    const auto opened = FindOpenedFile(path);
+    return (opened && opened->ok() &&
+            opened->value()->ResolvedPath() == path) ||
+           verible::file::FileExists(path).ok();
+  };
+  if (!angle_bracket) {
+    const auto local = verible::file::JoinPath(".", referenced_filename);
+    if (exists(local)) return local;
+    if (name.is_absolute())
+      return IncludeFileNotFoundError(referenced_filename);
+  }
+  const auto &paths = angle_bracket ? standard_include_paths_ : include_paths_;
+  for (const auto &directory : paths) {
+    const auto candidate =
+        verible::file::JoinPath(directory, referenced_filename);
+    if (exists(candidate)) return candidate;
+  }
+  if (angle_bracket && paths.empty()) {
+    const auto candidate =
+        verible::file::JoinPath(TranslationUnitRoot(), referenced_filename);
+    if (exists(candidate)) return candidate;
+  }
+  return IncludeFileNotFoundError(referenced_filename);
+}
+
 absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenIncludedFile(
-    std::string_view referenced_filename) {
-  VLOG(2) << __FUNCTION__ << ", referenced: " << referenced_filename;
-  // Check for a pre-existing entry to avoid duplicate files.
-  {
-    const auto opened_file = FindOpenedFile(referenced_filename);
-    if (opened_file) {
-      return *opened_file;
-    }
+    std::string_view referenced_filename, bool angle_bracket) {
+  auto resolved = ResolveIncludePath(referenced_filename, angle_bracket);
+  if (!resolved.ok()) return resolved.status();
+  if (const auto opened = FindOpenedFile(*resolved);
+      opened && opened->ok() && opened->value()->ResolvedPath() == *resolved) {
+    return *opened;
   }
-
-  // Check if this is already opened include file
-  for (const auto &include_path : include_paths_) {
-    const std::string resolved_filename =
-        verible::file::JoinPath(include_path, referenced_filename);
-    const auto opened_file = FindOpenedFile(resolved_filename);
-    if (opened_file) {
-      return *opened_file;
-    }
+  if (const auto opened = FindOpenedFile(referenced_filename)) {
+    if (opened->ok() && opened->value()->ResolvedPath() == *resolved)
+      return *opened;
+    // The same spelling can denote different files for quoted and bracketed
+    // includes. Keep the original entry and give the other file a full key.
+    std::error_code error;
+    const auto key = std::filesystem::absolute(*resolved, error).string();
+    if (error) return absl::UnavailableError(error.message());
+    if (const auto existing = FindOpenedFile(key)) return *existing;
+    return OpenFile(key, *resolved, Corpus());
   }
-
-  // Locate the file among the base paths.
-  for (const auto &include_path : include_paths_) {
-    const std::string resolved =
-        verible::file::JoinPath(include_path, referenced_filename);
-    if (verible::file::FileExists(resolved).ok()) {
-      VLOG(2) << referenced_filename << " in incdir '" << resolved << "'";
-      return OpenFile(referenced_filename, resolved, Corpus());
-    }
-    VLOG(2) << referenced_filename << " not in incdir '" << resolved << "'";
-  }
-
-  VLOG(1) << __FUNCTION__ << "': '" << referenced_filename << "' not found";
-  // Not found in any path.  Cache this status.
-  const auto inserted = files_.emplace(
-      referenced_filename,
-      std::make_unique<VerilogSourceFile>(
-          referenced_filename, IncludeFileNotFoundError(referenced_filename)));
-  CHECK(inserted.second) << "Not-found file should have been recorded as such.";
-  return inserted.first->second->Status();
+  return OpenFile(referenced_filename, *resolved, Corpus());
 }
 
 void VerilogProject::AddVirtualFile(std::string_view resolved_filename,
