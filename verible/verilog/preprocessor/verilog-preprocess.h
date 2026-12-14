@@ -90,6 +90,11 @@ struct VerilogPreprocessData {
   std::vector<MacroInvocation> macro_invocations;
   std::vector<verible::TokenInfo> macro_declarations;
 
+  // Keep the formals of the definitions used by calls even if the macro is
+  // redefined or undefined later in the source. Keys are definition tokens.
+  std::map<const char *, std::vector<verible::MacroParameterInfo>>
+      macro_call_parameters;
+
   struct MacroIncludeSource {
     std::string path;
     std::unique_ptr<verible::TextStructure> text;

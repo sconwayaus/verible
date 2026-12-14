@@ -36,6 +36,7 @@
 #include "absl/status/status.h"
 #include "nlohmann/json.hpp"
 #include "verible/common/lsp/lsp-file-utils.h"
+#include "verible/common/lsp/lsp-protocol-operators.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/init-command-line.h"
@@ -192,6 +193,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       "textDocument/signatureHelp",
       [this](
           const verible::lsp::TextDocumentPositionParams &p) -> nlohmann::json {
+        if (auto help = GetMacroSignatureHelp(p)) return *help;
         const auto help =
             symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
         if (help) return *help;
@@ -199,7 +201,13 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/inlayHint", [this](const verible::lsp::InlayHintParams &p) {
-        return symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+        auto hints = symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+        AppendMacroInlayHints(p, &hints);
+        std::stable_sort(hints.begin(), hints.end(),
+                         [](const auto &left, const auto &right) {
+                           return left.position < right.position;
+                         });
+        return hints;
       });
   dispatcher_.AddRequestHandler(
       "textDocument/documentLink",

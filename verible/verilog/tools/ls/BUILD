@@ -269,6 +269,7 @@ cc_library(
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/analysis:verilog-project",
         "//verible/verilog/parser:verilog-lexer",
+        "//verible/verilog/parser:verilog-token-classifications",
         "//verible/verilog/parser:verilog-token-enum",
         "//verible/verilog/preprocessor:verilog-preprocess",
         "@abseil-cpp//absl/flags:flag",
