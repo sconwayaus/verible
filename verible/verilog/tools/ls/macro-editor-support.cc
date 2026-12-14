@@ -44,9 +44,9 @@ namespace verilog {
 namespace {
 
 std::optional<verible::TokenInfo> MacroTokenAt(std::string_view text,
-                                             std::size_t offset,
-                                             bool include_end,
-                                             bool allow_declaration = false) {
+                                               std::size_t offset,
+                                               bool include_end,
+                                               bool allow_declaration = false) {
   VerilogLexer lexer(text);
   for (auto token = lexer.DoNextToken(); !token.isEOF();
        token = lexer.DoNextToken()) {
