@@ -6,6 +6,12 @@
 - Use [TODO.md](TODO.md) to track project tasks.
 - Keeping changes focused on the task, ask instead of guessing when requirements are unclear.
 
+## MSVC-compatible JSON comparisons
+
+- Convert `std::string_view` explicitly before comparing it with `nlohmann::json`. This applies to `==`, `!=`, and GoogleTest assertions such as `EXPECT_EQ` and `EXPECT_NE`. MSVC can report C2666 for the mixed types even when Linux builds pass.
+- For example, use `EXPECT_EQ(hint["label"], std::string(label));` when `label` is a string view. You can also extract the JSON string with `.get<std::string>()` before comparing.
+- After generating `compile_flags.txt`, run `.github/bin/check-json-comparisons.sh path/to/changed_file.cc` for affected files. The checker uses `clang-query-18`. If the feature branch lacks the checker, run it on the integrated changes in `my_master`.
+
 ## Branch workflow
 
 - Keep `master` as a mirror of upstream Verible. Base new feature branches on `master` by default. If a feature depends on another feature branch, use that branch as its base.
