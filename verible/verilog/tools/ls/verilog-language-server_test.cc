@@ -3485,7 +3485,7 @@ endmodule
   ASSERT_EQ(hints.size(), expected.size()) << hints;
   for (size_t i = 0; i < expected.size(); ++i) {
     const auto &[label, actual] = expected[i];
-    EXPECT_EQ(hints[i]["label"], label);
+    EXPECT_EQ(hints[i]["label"], std::string(label));
     const auto anchor = position(actual);
     EXPECT_EQ(hints[i]["position"]["line"], anchor.line);
     EXPECT_EQ(hints[i]["position"]["character"], anchor.column);
