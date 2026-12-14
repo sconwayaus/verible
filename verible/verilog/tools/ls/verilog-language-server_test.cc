@@ -1117,6 +1117,64 @@ TEST_F(VerilogLanguageServerTest, CompleteActiveMacrosInUnsavedSource) {
   EXPECT_EQ(bare[0]["textEdit"]["range"]["end"]["character"], 11);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       CompleteMacrosFromIncludedHeaders) {
+  const std::string incdir = verible::file::JoinPath(root_dir, "src");
+  ASSERT_OK(verible::file::CreateDir(incdir));
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "+incdir+src/\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      incdir, "`include \"test.svh\"\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile header(
+      incdir,
+      "// A simple test macro that lives in an include file\n"
+      "`define TEST b = 1;\n"
+      "`ifdef MISSING\n"
+      "`define TEST_INACTIVE b = 2;\n"
+      "`endif\n",
+      "test.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "module top;\n"
+                                       "`TE\n"
+                                       "`include \"outer.svh\"\n"
+                                       "`TE\n"
+                                       "`undef TEST\n"
+                                       "`TE\n"
+                                       "endmodule\n")));
+  GetResponse();
+
+  const auto complete = [&](int line) -> json {
+    EXPECT_TRUE(
+        SendRequest(TextDocumentPositionBasedRequest("textDocument/completion",
+                                                     uri, line + 2, line, 3))
+            .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  EXPECT_TRUE(complete(1).empty());
+  const auto included = complete(3);
+  ASSERT_EQ(included.size(), 1);
+  EXPECT_EQ(included[0]["label"], "TEST");
+  EXPECT_EQ(included[0]["detail"], "b = 1;");
+  EXPECT_EQ(included[0]["textEdit"]["newText"], "TEST");
+  EXPECT_EQ(included[0]["textEdit"]["range"]["start"]["character"], 1);
+  EXPECT_EQ(included[0]["textEdit"]["range"]["end"]["character"], 3);
+  EXPECT_TRUE(complete(5).empty());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(PathToLSPUri(header.filename()),
+                                       "`define TEST_EDITED b = 3;\n")));
+  GetResponse();
+  const auto edited = complete(3);
+  ASSERT_EQ(edited.size(), 1);
+  EXPECT_EQ(edited[0]["label"], "TEST_EDITED");
+  EXPECT_EQ(edited[0]["detail"], "b = 3;");
+
+  ASSERT_TRUE(std::filesystem::remove(header.filename()));
+  ASSERT_TRUE(std::filesystem::remove(outer.filename()));
+  ASSERT_TRUE(std::filesystem::remove(incdir));
+}
+
 TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
   const std::string uri = "file://macro_hover.sv";
   ASSERT_OK(
@@ -4393,6 +4451,67 @@ endmodule
       "module editing; logic first_caller; child dut(.first_port(first_@)); "
       "endmodule\n",
       {"first_caller"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       CompleteTopLevelDeclarationsFromIncludes) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "first.sv\nsecond.sv\nunrelated.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      root_dir, "`include \"types.svh\"\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "typedef logic header_type;\n", "types.svh");
+  constexpr std::string_view first_source =
+      "module before_include;\n"
+      "  header_typ value;\n"
+      "endmodule\n"
+      "`include \"outer.svh\"\n"
+      "module after_include;\n"
+      "  header_typ value;\n"
+      "  header_type declared_value;\n"
+      "endmodule\n";
+  constexpr std::string_view second_source =
+      "`include \"types.svh\"\n"
+      "module second;\n"
+      "  header_typ value;\n"
+      "endmodule\n";
+  constexpr std::string_view unrelated_source =
+      "module unrelated;\n"
+      "  header_typ value;\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile first(root_dir, first_source,
+                                                     "first.sv");
+  const verible::file::testing::ScopedTestFile second(root_dir, second_source,
+                                                      "second.sv");
+  const verible::file::testing::ScopedTestFile unrelated(
+      root_dir, unrelated_source, "unrelated.sv");
+  const std::string first_uri = PathToLSPUri(first.filename());
+  const std::string second_uri = PathToLSPUri(second.filename());
+  const std::string unrelated_uri = PathToLSPUri(unrelated.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(first_uri, first_source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(second_uri, second_source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(unrelated_uri, unrelated_source)));
+  GetResponse();
+
+  const auto complete = [&](const std::string &uri, int line) -> json {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/completion", uri, 2, line, 12))
+                    .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  EXPECT_TRUE(complete(first_uri, 1).empty());
+  EXPECT_TRUE(complete(unrelated_uri, 1).empty());
+  for (const auto &items : {complete(first_uri, 5), complete(second_uri, 2)}) {
+    ASSERT_EQ(items.size(), 1);
+    EXPECT_EQ(items[0]["label"], "header_type");
+  }
+
+  ASSERT_OK(SendRequest(DefinitionRequest(first_uri, 3, 6, 6)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3,
+                                          {0, 14}, {0, 25},
+                                          PathToLSPUri(header.filename()));
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, PackageMemberCompletion) {

@@ -32,6 +32,8 @@
 
 namespace verilog {
 
+struct VerilogPreprocessData;
+
 // TODO add support for changing workspace
 // TODO reset symbol table on workspace change?
 
@@ -58,6 +60,8 @@ class VerilogLanguageServer {
   bool include_variables = true;
 
  private:
+  VerilogPreprocessData ScanMacros(const std::string &uri,
+                                   std::string_view source);
   MacroNavigation ScanMacroNavigation(const std::string &uri);
   std::vector<verible::lsp::Location> FindReferences(
       const verible::lsp::ReferenceParams &params);
@@ -74,7 +78,7 @@ class VerilogLanguageServer {
   verible::lsp::InitializeResult GetCapabilities();
 
   std::optional<std::vector<verible::lsp::CompletionItem>> CompleteMacros(
-      const verible::lsp::CompletionParams &params) const;
+      const verible::lsp::CompletionParams &params);
   std::optional<verible::lsp::Hover> HoverOnMacro(
       const verible::lsp::HoverParams &params);
 
