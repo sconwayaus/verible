@@ -3273,6 +3273,132 @@ INSTANTIATE_TEST_SUITE_P(ClientCapabilities,
                          VerilogLanguageServerMemberCompletionTest,
                          testing::Bool());
 
+TEST_P(VerilogLanguageServerMemberCompletionTest, CompleteFunctionLikeMacro) {
+  constexpr std::string_view source =
+      "`include \"add.svh\"\n"
+      "module top;\n"
+      "  int result = `A_PL;\n"
+      "  int existing = `A_PL(1, 2);\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "`define A_PLUS_B(a, b = 10) a + b\n", "add.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 2, 20)));
+  const auto items = json::parse(GetResponse())["result"];
+  ASSERT_EQ(items.size(), 1);
+  EXPECT_EQ(items[0]["label"], "A_PLUS_B");
+  EXPECT_EQ(items[0]["detail"], "`A_PLUS_B(a, b = 10) a + b");
+  EXPECT_EQ(items[0]["kind"], static_cast<int>(CompletionItemKind::kFunction));
+  EXPECT_EQ(items[0]["textEdit"]["range"]["start"]["character"], 16);
+  EXPECT_EQ(items[0]["textEdit"]["newText"],
+            GetParam() ? "A_PLUS_B(${1:a}, ${2:b})" : "A_PLUS_B()");
+  if (GetParam()) {
+    EXPECT_EQ(items[0]["insertTextFormat"], 2);
+  } else {
+    EXPECT_FALSE(items[0].contains("insertTextFormat"));
+  }
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 3, 22)));
+  const auto existing = json::parse(GetResponse())["result"];
+  ASSERT_EQ(existing.size(), 1);
+  EXPECT_EQ(existing[0]["textEdit"]["newText"], "A_PLUS_B");
+  EXPECT_FALSE(existing[0].contains("insertTextFormat"));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, MacroSignatureHelpAndInlayHints) {
+  constexpr std::string_view source = R"(`include "add.svh"
+module top;
+  int before = `A_PLUS_B({1, 2}, /* second */ 3);
+  int partial = `A_PLUS_B(4,
+    5);
+`undef A_PLUS_B
+  int undefined_call = `A_PLUS_B(6, 7);
+`define A_PLUS_B(left, right) left + right
+  int after = `A_PLUS_B(left, `A_PLUS_B(8, 9));
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "`define A_PLUS_B(a, b = 10) a + b\n", "add.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto position = [&](std::string_view value) {
+    return verible::LineColumnMap(source).GetLineColAtOffset(
+        source, source.find(value));
+  };
+  const auto signature_at = [&](std::string_view value) {
+    const auto cursor = position(value);
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                cursor.line, cursor.column))
+                    .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  const auto before = signature_at("3);");
+  EXPECT_EQ(before["signatures"][0]["label"], "`A_PLUS_B(a, b = 10)");
+  EXPECT_EQ(before["signatures"][0]["parameters"][1]["label"], "b = 10");
+  EXPECT_EQ(before["activeParameter"], 1);
+  EXPECT_EQ(signature_at("5);")["activeParameter"], 1);
+  EXPECT_TRUE(signature_at("6, 7").is_null());
+  const auto nested = signature_at("8, 9");
+  EXPECT_EQ(nested["signatures"][0]["label"], "`A_PLUS_B(left, right)");
+  EXPECT_EQ(nested["activeParameter"], 0);
+
+  const json request = {{"jsonrpc", "2.0"},
+                        {"id", 3},
+                        {"method", "textDocument/inlayHint"},
+                        {"params",
+                         {{"textDocument", {{"uri", uri}}},
+                          {"range",
+                           {{"start", {{"line", 0}, {"character", 0}}},
+                            {"end", {{"line", 9}, {"character", 0}}}}}}}};
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto hints = json::parse(GetResponse())["result"];
+  const std::vector<std::pair<std::string_view, std::string_view>> expected = {
+      {"a:", "{1, 2}"},
+      {"b:", "3);"},
+      {"a:", "4,"},
+      {"b:", "5);"},
+      {"right:", "`A_PLUS_B(8"},
+      {"left:", "8, 9"},
+      {"right:", "9))"}};
+  ASSERT_EQ(hints.size(), expected.size()) << hints;
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const auto &[label, actual] = expected[i];
+    EXPECT_EQ(hints[i]["label"], label);
+    const auto anchor = position(actual);
+    EXPECT_EQ(hints[i]["position"]["line"], anchor.line);
+    EXPECT_EQ(hints[i]["position"]["character"], anchor.column);
+    EXPECT_EQ(hints[i]["kind"], 2);
+    EXPECT_EQ(hints[i]["paddingRight"], true);
+  }
+
+  constexpr std::string_view unfinished =
+      "`include \"add.svh\"\nmodule edit; int value = `A_PLUS_B(1, ";
+  const auto edit_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "edit.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(edit_uri, unfinished)));
+  GetResponse();
+  const auto end = verible::LineColumnMap(unfinished)
+                       .GetLineColAtOffset(unfinished, unfinished.size());
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/signatureHelp", edit_uri, 4, end.line, end.column)));
+  const auto help = json::parse(GetResponse())["result"];
+  EXPECT_EQ(help["activeParameter"], 1);
+}
+
 TEST_P(VerilogLanguageServerMemberCompletionTest, CompletionMetadata) {
   constexpr std::string_view source = R"(package control_pkg;
   typedef enum logic [1:0] {
