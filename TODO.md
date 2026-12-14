@@ -337,6 +337,8 @@
   Complete local and imported names in a conditional expression while its
   false branch is missing.
   Insert parentheses when completing a function, task, or built-in method call.
+  Add editable placeholders for function and task arguments in editors with
+  snippet support.
 
 - [x] Add SystemVerilog member completion to the language server.
 

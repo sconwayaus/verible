@@ -392,6 +392,38 @@ std::optional<SubroutineSignature> GetSubroutineSignature(
   return signature;
 }
 
+std::string EscapeSnippetText(std::string_view text) {
+  std::string escaped;
+  for (const char ch : text) {
+    if (ch == '\\' || ch == '$' || ch == '}') escaped += '\\';
+    escaped += ch;
+  }
+  return escaped;
+}
+
+void AppendCallCompletion(const SymbolTableNode *definition, bool snippets,
+                          verible::lsp::CompletionItem &item) {
+  const auto signature =
+      snippets ? GetSubroutineSignature(definition) : std::nullopt;
+  if (!signature || signature->parameters.empty()) {
+    item.textEdit.newText += "()";
+    return;
+  }
+
+  std::string snippet = EscapeSnippetText(item.textEdit.newText) + '(';
+  for (size_t i = 0; i < signature->parameters.size(); ++i) {
+    if (i > 0) snippet += ", ";
+    const auto name = signature->parameters[i].name;
+    absl::StrAppend(&snippet, "${", i + 1, ":", EscapeSnippetText(name));
+    if (name.starts_with('\\')) snippet += ' ';
+    snippet += '}';
+  }
+  item.textEdit.newText = snippet + ")$0";
+  item.insertTextFormat =
+      static_cast<int>(verible::lsp::InsertTextFormat::kSnippet);
+  item.has_insertTextFormat = true;
+}
+
 struct CallArgument {
   size_t slot = 0;
   const verible::TokenInfo *separator = nullptr;
@@ -1513,19 +1545,18 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
           (needs_escape_terminator || append_call || append_index)) {
         item.textEdit.newText += ' ';
       }
-      if (append_call) item.textEdit.newText += "()";
+      if (append_call) {
+        AppendCallCompletion(candidate.declaration, capabilities.snippets,
+                             item);
+      }
       if (indexed_scope) {
         item.label += "[]";
         item.filterText = name;
         item.has_filterText = true;
         if (append_index) {
           if (capabilities.snippets) {
-            std::string snippet;
-            for (const char ch : item.textEdit.newText) {
-              if (ch == '\\' || ch == '$' || ch == '}') snippet += '\\';
-              snippet += ch;
-            }
-            item.textEdit.newText = snippet + "[$1]$0";
+            item.textEdit.newText =
+                EscapeSnippetText(item.textEdit.newText) + "[$1]$0";
             item.insertTextFormat =
                 static_cast<int>(verible::lsp::InsertTextFormat::kSnippet);
             item.has_insertTextFormat = true;

@@ -3507,6 +3507,59 @@ endmodule
   EXPECT_EQ(help["activeParameter"], 1);
 }
 
+TEST_P(VerilogLanguageServerMemberCompletionTest, SubroutineCallCompletion) {
+  constexpr std::string_view source = R"(module probe;
+  typedef logic [31:0] word_t;
+  typedef logic Decode_t;
+  function automatic Decode_t decode_instruction(input word_t instruction);
+    return instruction[0];
+  endfunction
+  task \submit$raw (input int address, input int \value$raw} ); endtask
+  task reset_all(); endtask
+  wire decoded = decode_i;
+  wire existing = decode_i(0);
+  initial begin
+    \submit$ ;
+    reset_a;
+  end
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "calls.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto complete = [&](std::string_view context, std::string_view prefix,
+                            std::string_view plain, std::string_view snippet) {
+    const size_t start = source.find(context);
+    ASSERT_NE(start, std::string_view::npos);
+    const size_t offset = source.find(prefix, start);
+    ASSERT_NE(offset, std::string_view::npos);
+    const auto cursor = verible::LineColumnMap(source).GetLineColAtOffset(
+        source, offset + prefix.size());
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    ASSERT_EQ(items.size(), 1) << items;
+    const auto &item = items.front();
+    const bool use_snippet = SupportsCompletionSnippets() && !snippet.empty();
+    EXPECT_EQ(item["textEdit"]["newText"], json(use_snippet ? snippet : plain));
+    if (use_snippet) {
+      EXPECT_EQ(item["insertTextFormat"],
+                static_cast<int>(verible::lsp::InsertTextFormat::kSnippet));
+    } else {
+      EXPECT_FALSE(item.contains("insertTextFormat"));
+    }
+  };
+
+  complete("wire decoded", "decode_i", "decode_instruction()",
+           "decode_instruction(${1:instruction})$0");
+  complete("wire existing", "decode_i", "decode_instruction", "");
+  complete("initial begin", R"(\submit$)", R"(\submit$raw ())",
+           R"(\\submit\$raw (${1:address}, ${2:\\value\$raw\} })$0)");
+  complete("initial begin", "reset_a", "reset_all()", "");
+}
+
 TEST_P(VerilogLanguageServerMemberCompletionTest, CompletionMetadata) {
   constexpr std::string_view source = R"(package control_pkg;
   typedef enum logic [1:0] {
@@ -3642,7 +3695,8 @@ endmodule
   check("control_pkg::controller", CompletionItemKind::kClass, "",
         "control_pkg");
   check("control_pkg::calculate_crc", CompletionItemKind::kFunction,
-        "(logic [31:0] data)", "control_pkg", "", "", "()");
+        "(logic [31:0] data)", "control_pkg", "", "",
+        SupportsCompletionSnippets() ? "(${1:data})$0" : "()");
   check("dut.clk_in", CompletionItemKind::kProperty, " logic", "input");
   check("dut.data_out", CompletionItemKind::kProperty, " logic [31:0]",
         "output");
