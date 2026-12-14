@@ -185,6 +185,14 @@
 
 - [x] Show the active SystemVerilog macro definition and its leading comments in `verible-verilog-ls` hover hints at the definition or an invocation, including definitions from headers. Branch `lsp_macro_hover` reuses function hover comment formatting.
 
+- [x] Complete active macros defined in SystemVerilog include files.
+
+  Branch `lsp_macro_completion` follows nested includes before the cursor using the same macro scan as Go to Definition. It reads unsaved headers and honors conditional directives and `undef`.
+
+- [x] Complete declarations from separately parseable top-level SystemVerilog includes.
+
+  Branch `lsp_scope_completion` tracks include sites for compilation-unit visibility and keeps definition locations in their original headers.
+
 - [ ] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Show the macro's formal parameter names as inlay hints beside the corresponding arguments at each invocation.
 
 - [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
