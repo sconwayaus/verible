@@ -46,6 +46,10 @@
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 #include "verible/verilog/tools/ls/verible-lsp-adapter.h"
 
+ABSL_FLAG(
+    std::vector<std::string>, include_dir_paths, {},
+    "Comma-separated include directories, searched before file-list entries.");
+
 ABSL_FLAG(bool, variables_in_outline, true,
           "Variables should be included into the symbol outline");
 
@@ -104,6 +108,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
        {{"triggerCharacters", {".", ":", " ", ",", "`"}}}},
       {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
       {"inlayHintProvider", true},
+      {"documentLinkProvider", {{"resolveProvider", false}}},
       {"definitionProvider", true},  // Provide going to definition
       {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
@@ -195,6 +200,12 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(
       "textDocument/inlayHint", [this](const verible::lsp::InlayHintParams &p) {
         return symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/documentLink",
+      [this](const verible::lsp::DocumentLinkParams &p) {
+        return symbol_table_handler_.FindIncludeLinks(p.textDocument.uri,
+                                                      parsed_buffers_);
       });
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",
@@ -437,7 +448,7 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
   proj_root =
       std::filesystem::absolute({proj_root.begin(), proj_root.end()}).string();
   std::shared_ptr<VerilogProject> proj = std::make_shared<VerilogProject>(
-      proj_root, std::vector<std::string>(), "");
+      proj_root, absl::GetFlag(FLAGS_include_dir_paths), "");
   symbol_table_handler_.SetProject(proj);
 
   // Whenever an updated buffer in editor is available, update symbol table.

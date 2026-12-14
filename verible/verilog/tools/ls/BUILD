@@ -192,6 +192,7 @@ cc_library(
         "//verible/common/util:logging",
         "//verible/common/util:range",
         "//verible/verilog/CST:functions",
+        "//verible/verilog/CST:macro",
         "//verible/verilog/CST:port",
         "//verible/verilog/CST:tasks",
         "//verible/verilog/CST:verilog-nonterminals",
@@ -305,6 +306,7 @@ cc_binary(
     deps = [
         ":verilog-language-server",
         "//verible/common/util:init-command-line",
+        "//verible/verilog/analysis:verilog-filelist",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/status",
     ],

@@ -24,7 +24,6 @@
 #include "absl/log/die_if_null.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/strip.h"
 #include "verible/common/analysis/syntax-tree-search.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/token-info.h"
@@ -1788,12 +1787,6 @@ void IndexingFactsTreeExtractor::ExtractForInitialization(
   if (expression) Visit(*expression);
 }
 
-// Returns string_view of `text` with outermost double-quotes removed.
-// If `text` is not wrapped in quotes, return it as-is.
-static std::string_view StripOuterQuotes(std::string_view text) {
-  return absl::StripSuffix(absl::StripPrefix(text, "\""), "\"");
-}
-
 void IndexingFactsTreeExtractor::ExtractInclude(
     const SyntaxTreeNode &preprocessor_include) {
   VLOG(1) << __FUNCTION__;
@@ -1805,14 +1798,16 @@ void IndexingFactsTreeExtractor::ExtractInclude(
 
   const std::string_view filename_text = included_filename->get().text();
 
-  // Remove the double quotes from the filesname.
-  const std::string_view filename_unquoted = StripOuterQuotes(filename_text);
+  // Remove the include delimiters.
+  const std::string_view filename_unquoted =
+      filename_text.substr(1, filename_text.size() - 2);
   VLOG(1) << "got: `include \"" << filename_unquoted << "\"";
 
   VerilogProject *const project = extraction_state_->project;
 
   // Open this file (could be first time, or previously opened).
-  const auto status_or_file = project->OpenIncludedFile(filename_unquoted);
+  const auto status_or_file = project->OpenIncludedFile(
+      filename_unquoted, filename_text.front() == '<');
   if (!status_or_file.ok()) {
     if (errors_ != nullptr) {
       errors_->push_back(status_or_file.status());

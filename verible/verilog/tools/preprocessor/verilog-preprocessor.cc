@@ -37,7 +37,7 @@
 
 using verible::SubcommandArgsRange;
 using verible::SubcommandEntry;
-using FileOpener = verilog::VerilogPreprocess::FileOpener;
+using IncludeOpener = verilog::VerilogPreprocess::IncludeOpener;
 
 // TODO(karimtera): Add a boolean flag to configure the macro expansion.
 ABSL_FLAG(int, limit_variants, 20, "Maximum number of variants printed");
@@ -101,10 +101,10 @@ static absl::Status PreprocessSingleFile(
 
   verilog::VerilogProject project(".", preprocessing_info.include_dirs);
 
-  FileOpener file_opener =
-      [&project](
-          std::string_view filename) -> absl::StatusOr<std::string_view> {
-    auto result = project.OpenIncludedFile(filename);
+  IncludeOpener file_opener =
+      [&project](std::string_view filename,
+                 bool angle_bracket) -> absl::StatusOr<std::string_view> {
+    auto result = project.OpenIncludedFile(filename, angle_bracket);
     if (!result.status().ok()) return result.status();
     return (*result)->GetContent();
   };
@@ -150,10 +150,6 @@ static absl::Status MultipleCU(const SubcommandArgsRange &args, std::istream &,
       verilog::AppendFileListFromCommandline(cmdline_args, &file_list));
   const auto &files = file_list.file_paths;
   auto &preprocessing_info = file_list.preprocessing;
-
-  // TODO(karimtera): allow including files with absolute paths.
-  // This is a hacky solution for now.
-  preprocessing_info.include_dirs.emplace_back("/");
 
   if (files.empty()) {
     return absl::InvalidArgumentError("ERROR: Missing file argument.");
