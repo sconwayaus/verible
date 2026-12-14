@@ -193,7 +193,7 @@
 
   Branch `lsp_scope_completion` tracks include sites for compilation-unit visibility and keeps definition locations in their original headers.
 
-- [ ] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Show the macro's formal parameter names as inlay hints beside the corresponding arguments at each invocation.
+- [x] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Branch `lsp_macro_completion` also provides signature help and inlay hints using the active definition at the invocation.
 
 - [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
 

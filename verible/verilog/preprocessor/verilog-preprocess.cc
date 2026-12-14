@@ -747,6 +747,11 @@ void VerilogPreprocess::RecordMacroInvocations(
       preprocess_data_.macro_invocations.push_back(
           {token, definition ? std::make_optional(definition->NameToken())
                              : std::nullopt});
+      if (token.token_enum() == MacroCallId && definition &&
+          definition->IsCallable()) {
+        preprocess_data_.macro_call_parameters.try_emplace(
+            definition->Name().data(), definition->Parameters());
+      }
       break;
     }
     case MacroArg:

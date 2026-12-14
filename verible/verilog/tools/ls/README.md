@@ -52,7 +52,12 @@ where the argument list is missing. The server includes the parentheses in
 the completion edit, so this works in editors without snippet support.
 
 Typing a backtick offers macros active at that point, including definitions
-from headers reached through configured include paths. For example,
+from headers reached through configured include paths. Function-like macros
+complete with parentheses and editable formal parameter names in clients that
+support snippets. Signature help shows the formal list and the active
+parameter while you type. Inlay hints label positional macro arguments.
+
+For example,
 `` `BO `` can complete to `` `BOB_MACRO `` after its definition. With
 `--lsp_enable_hover`, hovering over the invocation shows its active
 `` `define `` directive.

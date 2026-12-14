@@ -79,6 +79,10 @@ class VerilogLanguageServer {
 
   std::optional<std::vector<verible::lsp::CompletionItem>> CompleteMacros(
       const verible::lsp::CompletionParams &params);
+  std::optional<verible::lsp::SignatureHelp> GetMacroSignatureHelp(
+      const verible::lsp::TextDocumentPositionParams &params);
+  void AppendMacroInlayHints(const verible::lsp::InlayHintParams &params,
+                             std::vector<verible::lsp::InlayHint> *hints);
   std::optional<verible::lsp::Hover> HoverOnMacro(
       const verible::lsp::HoverParams &params);
 
