@@ -1,5 +1,9 @@
 # Project tasks
 
+- [x] Navigate to literal include filenames through Go to Definition and document links on branch `lsp_include_navigation`, based on `master`. Share quoted and angle-bracket lookup across navigation, indexing, and preprocessing. Accept command-line and file-list include directories and arbitrary file extensions.
+
+- [x] Print the language server's absolute include search directories to stderr at startup. Branch `lsp_include_path_diagnostics` displays paths in lookup order and preserves include resolution.
+
 - [ ] Add an opt-in lint rule for Verilog-2001/2005 compatibility that flags whole unpacked arrays in assignments and module port connections.
 
   Flag the whole-array copy below. Accept assignments that index each array down to an element, including copies written in a loop. For module port connections, accept individual elements or a packed vector assembled from them.
@@ -178,6 +182,18 @@
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
+
+- [x] Show the active SystemVerilog macro definition and its leading comments in `verible-verilog-ls` hover hints at the definition or an invocation, including definitions from headers. Branch `lsp_macro_hover` reuses function hover comment formatting.
+
+- [x] Complete active macros defined in SystemVerilog include files.
+
+  Branch `lsp_macro_completion` follows nested includes before the cursor using the same macro scan as Go to Definition. It reads unsaved headers and honors conditional directives and `undef`.
+
+- [x] Complete declarations from separately parseable top-level SystemVerilog includes.
+
+  Branch `lsp_scope_completion` tracks include sites for compilation-unit visibility and keeps definition locations in their original headers.
+
+- [ ] Complete function-like SystemVerilog macros in `verible-verilog-ls` with parentheses and argument placeholders. Show the macro's formal parameter names as inlay hints beside the corresponding arguments at each invocation.
 
 - [ ] Index symbols from SystemVerilog include files in the including compilation unit's preprocessing context. This is a larger change to project indexing.
 

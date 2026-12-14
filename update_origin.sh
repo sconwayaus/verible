@@ -28,6 +28,8 @@ BRANCHES_TO_UPDATE=(
     "enum_name_declaration_style"
     "default_nettype"
     "preserve_syntax_diagnostics"
+    "lsp_include_path_diagnostics"
+    "lsp_include_navigation"
     "vscode_gen_project_file"
     "forbid_port_type"
     "port_name_style_rule"
@@ -44,7 +46,8 @@ BRANCHES_TO_UPDATE=(
     "lsp_macro_definition"
     "lsp_macro_header_definition lsp_macro_definition"
     "lsp_macro_references lsp_macro_definition"
-    "lsp_macro_completion lsp_scope_completion lsp_macro_definition"
+    "lsp_macro_completion lsp_scope_completion lsp_macro_header_definition lsp_include_navigation"
+    "lsp_macro_hover lsp_macro_completion lsp_macro_header_definition lsp_hover_details"
     "clang-json-comparison-check"
 )
 
