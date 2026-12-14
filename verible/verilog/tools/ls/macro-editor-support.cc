@@ -28,7 +28,6 @@
 #include "verible/common/text/macro-definition.h"
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
-#include "verible/common/text/token-stream-view.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
 #include "verible/verilog/parser/verilog-lexer.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
@@ -123,7 +122,7 @@ std::string_view MacroDeclarationText(const verible::TextStructureView &text,
 
 std::optional<std::vector<verible::lsp::CompletionItem>>
 VerilogLanguageServer::CompleteMacros(
-    const verible::lsp::CompletionParams &params) const {
+    const verible::lsp::CompletionParams &params) {
   if (completion_error_ && completion_error_->load() != 0) {
     return std::vector<verible::lsp::CompletionItem>{};
   }
@@ -149,16 +148,8 @@ VerilogLanguageServer::CompleteMacros(
 
   // Use the active definition table just before the edited token. The latest
   // buffer may have parser errors or contain a redefinition after the cursor.
-  VerilogLexer lexer(source.substr(0, start));
-  verible::TokenSequence tokens;
-  do {
-    tokens.push_back(lexer.DoNextToken());
-  } while (!tokens.back().isEOF());
-  verible::TokenStreamView stream;
-  verible::InitTokenStreamView(tokens, &stream);
-  VerilogPreprocess scanner(
-      {.filter_branches = true, .collect_macro_bindings = true});
-  const auto data = scanner.ScanStream(stream);
+  const auto data =
+      ScanMacros(params.textDocument.uri, source.substr(0, start));
 
   std::vector<verible::lsp::CompletionItem> items;
   for (const auto &[name, definition] : data.macro_definitions) {

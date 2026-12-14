@@ -51,7 +51,8 @@ Function, task, and built-in method completions insert `()` in call positions
 where the argument list is missing. The server includes the parentheses in
 the completion edit, so this works in editors without snippet support.
 
-Typing a backtick offers same-file macros active at that point. For example,
+Typing a backtick offers macros active at that point, including definitions
+from headers reached through configured include paths. For example,
 `` `BO `` can complete to `` `BOB_MACRO `` after its definition. With
 `--lsp_enable_hover`, hovering over the invocation shows its active
 `` `define `` directive.
@@ -69,7 +70,7 @@ copy of incomplete input. It uses UTF-16 positions, the LSP default.
 | Packages and classes after `::` | Package names in imports and qualified package members were already supported. Unqualified lookup now uses the same explicit and wildcard import and export resolver for all supported declaration kinds. Ambiguous imports are omitted. Class qualifiers offer accessible static members and nested types. Parameter specialization remains limited to the resolver's underlying declaration model. |
 | Members and hierarchy after `.` | Existing resolver-backed support includes structs, unions, classes, inheritance, `this` and `super`, interfaces, indexed chains, clocking blocks, modports, and named hierarchy such as generate blocks. The provider also has built-in string, enum, array, associative array, queue, and covergroup methods. Unresolved receiver types and generic interface ports without a known view remain unresolved. |
 | Named associations | Suggest ports or overridable parameters from the instantiated declaration and omit names already named in that list. Expressions inside an association use the caller's scope. Recovery needs enough enclosing instance syntax to identify the design and list. |
-| Macros and system routines | The lexer recognizes macros and system task/function identifiers. The provider has no active macro namespace or system-routine catalogue. |
+| Macros and system routines | The lexer recognizes macros and system task/function identifiers. Backtick completion follows active macro definitions through includes. System routines have no completion catalogue. |
 | Assertions, clocking and coverage | Ordinary visible symbols, indexed properties and sequences, and existing member completion apply. Dedicated grammar-aware suggestions for assertion, sequence, clocking and coverage constructs depend on more specific context and resolver information. |
 | Includes and conditional compilation | The index follows project include paths for separately parseable includes. It lacks a compilation-unit preprocessing pass that consistently applies file-list defines, expands include fragments, and identifies the active branch at the cursor. |
 | Incomplete or ambiguous input | Recovery handles a partial identifier, missing statement punctuation, and unfinished member or scope expressions when the parser can recover the surrounding construct. Overloads that the index represents as conflicting declarations are omitted. The server dispatches edits in order, ignores older document versions, and discards cancelled or superseded completion requests. Cancellation is checked between stages of parsing and index work. |

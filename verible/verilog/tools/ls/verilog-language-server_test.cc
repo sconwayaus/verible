@@ -1083,6 +1083,64 @@ TEST_F(VerilogLanguageServerTest, CompleteActiveMacrosInUnsavedSource) {
   EXPECT_EQ(bare[0]["textEdit"]["range"]["end"]["character"], 11);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       CompleteMacrosFromIncludedHeaders) {
+  const std::string incdir = verible::file::JoinPath(root_dir, "src");
+  ASSERT_OK(verible::file::CreateDir(incdir));
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "+incdir+src/\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      incdir, "`include \"test.svh\"\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile header(
+      incdir,
+      "// A simple test macro that lives in an include file\n"
+      "`define TEST b = 1;\n"
+      "`ifdef MISSING\n"
+      "`define TEST_INACTIVE b = 2;\n"
+      "`endif\n",
+      "test.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "module top;\n"
+                                       "`TE\n"
+                                       "`include \"outer.svh\"\n"
+                                       "`TE\n"
+                                       "`undef TEST\n"
+                                       "`TE\n"
+                                       "endmodule\n")));
+  GetResponse();
+
+  const auto complete = [&](int line) -> json {
+    EXPECT_TRUE(
+        SendRequest(TextDocumentPositionBasedRequest("textDocument/completion",
+                                                     uri, line + 2, line, 3))
+            .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  EXPECT_TRUE(complete(1).empty());
+  const auto included = complete(3);
+  ASSERT_EQ(included.size(), 1);
+  EXPECT_EQ(included[0]["label"], "TEST");
+  EXPECT_EQ(included[0]["detail"], "b = 1;");
+  EXPECT_EQ(included[0]["textEdit"]["newText"], "TEST");
+  EXPECT_EQ(included[0]["textEdit"]["range"]["start"]["character"], 1);
+  EXPECT_EQ(included[0]["textEdit"]["range"]["end"]["character"], 3);
+  EXPECT_TRUE(complete(5).empty());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(PathToLSPUri(header.filename()),
+                                       "`define TEST_EDITED b = 3;\n")));
+  GetResponse();
+  const auto edited = complete(3);
+  ASSERT_EQ(edited.size(), 1);
+  EXPECT_EQ(edited[0]["label"], "TEST_EDITED");
+  EXPECT_EQ(edited[0]["detail"], "b = 3;");
+
+  ASSERT_TRUE(std::filesystem::remove(header.filename()));
+  ASSERT_TRUE(std::filesystem::remove(outer.filename()));
+  ASSERT_TRUE(std::filesystem::remove(incdir));
+}
+
 TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
   const std::string uri = "file://macro_hover.sv";
   ASSERT_OK(
