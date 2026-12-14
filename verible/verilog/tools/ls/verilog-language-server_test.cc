@@ -1241,6 +1241,79 @@ TEST_F(VerilogLanguageServerSymbolTableTest, MacroHoverShowsHeaderComments) {
             expected);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       MacroHoverShowsDocumentedHeaderMacrosAtCallSites) {
+  constexpr std::string_view header =
+      R"(// -------------------------------------------------------
+// -- TEST
+// -------------------------------------------------------
+// A simple test macro that lives in an include file
+// -------------------------------------------------------
+`define TEST b = 1;
+
+// -------------------------------------------------------
+// -- A_PLUS_B
+// -------------------------------------------------------
+// Performs a simple integer math function called addition. Takes two numbers (integers in fact) and adds them together
+// and returns the result.
+//
+// @param a the first value to add
+// @param b the second value to add
+// @return a + b
+// -------------------------------------------------------
+`define A_PLUS_B(a, b) a + b;
+)";
+  constexpr std::string_view source = R"(`include "macros.svh"
+module top;
+  int b;
+  initial begin
+    `TEST
+    b = `A_PLUS_B(1, 2);
+  end
+endmodule
+)";
+  const std::string src = verible::file::JoinPath(root_dir, "src");
+  ASSERT_OK(verible::file::CreateDir(src));
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "+incdir+src/\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile definition(src, header,
+                                                          "macros.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto hover_at = [&](int line, int column) -> json {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/hover", uri, 2, line, column))
+                    .ok());
+    return json::parse(GetResponse())["result"]["contents"]["value"];
+  };
+  EXPECT_EQ(hover_at(4, 6),
+            "```systemverilog\n`define TEST b = 1;\n```\n\n"
+            "A simple test macro that lives in an include file");
+  EXPECT_EQ(hover_at(5, 11),
+            "```systemverilog\n`define A_PLUS_B(a, b) a + b;\n```\n\n"
+            "Performs a simple integer math function called addition. "
+            "Takes two numbers (integers in fact) and adds them together\n"
+            "and returns the result.\n\n"
+            "@param a the first value to add\n\n"
+            "@param b the second value to add\n\n"
+            "@return a + b");
+
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(definition.filename()),
+                     "// Sum two values from the unsaved header.\n"
+                     "`define A_PLUS_B(left, right) left + right;\n")));
+  GetResponse();
+  EXPECT_EQ(hover_at(5, 11),
+            "```systemverilog\n`define A_PLUS_B(left, right) left + right;\n"
+            "```\n\nSum two values from the unsaved header.");
+
+  ASSERT_TRUE(std::filesystem::remove(definition.filename()));
+  ASSERT_TRUE(std::filesystem::remove(src));
+}
+
 TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
   const std::string uri = "file://macro_order.sv";
   ASSERT_OK(SendRequest(DidOpenRequest(uri,
