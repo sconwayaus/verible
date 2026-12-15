@@ -1,5 +1,36 @@
 # Project tasks
 
+- [x] Implement the opt-in `always-ff-single-clock` lint rule on branch `always_ff_rule`, based on `master`.
+
+  Inspect the leading event control of each `always_ff` with multiple sensitivity-list entries. Count each distinct signal once, even when both edges appear. Exclude signals read in procedural control conditions anywhere in the body, including nested `if` conditions and `case` selectors. Reads used only as data, such as assignment right-hand sides or standalone call arguments, and writes alone do not exclude a signal. Match references syntactically and skip lists containing expressions that cannot be identified as direct signal references.
+
+  Exactly one candidate clock must remain. For zero or multiple candidates, report one violation spanning the entire `@(...)`. Give the candidate count and list any remaining names in source order. Do not offer an autofix because either the event list or the body may need correction.
+
+  ```systemverilog
+  // Flag the whole event control. Neither clk nor n_areset is read.
+  always_ff @(posedge clk or negedge n_areset) begin
+      a <= b;
+  end
+
+  // Accept. Only clk remains after checking the reset condition.
+  always_ff @(posedge clk or negedge n_areset) begin
+      if (!n_areset) a <= '0;
+      else a <= b;
+  end
+
+  // Flag. Both signals appear in the condition, leaving no candidate.
+  always_ff @(posedge clk or negedge n_areset)
+      if (clk && n_areset) a <= b;
+
+  // Flag. Reading n_areset as data leaves two candidates.
+  always_ff @(posedge clk or negedge n_areset) a <= n_areset;
+
+  // Accept. Both edges refer to the same signal.
+  always_ff @(posedge clk or negedge clk) a <= b;
+  ```
+
+  Unit tests cover the diagnostic range across multiple lines, both list separators, single statements and nested blocks, a single clock, multiple asynchronous controls, and ordinary `always` blocks.
+
 - [x] Add the opt-in `instance-name-differs-from-type` lint rule on branch `instance_name_differs_from_type`, based on `master`. Flag exact, case-sensitive module and interface instance names that match their type, including in comma-separated declarations.
 
 - [x] Navigate to literal include filenames through Go to Definition and document links on branch `lsp_include_navigation`, based on `master`. Share quoted and angle-bracket lookup across navigation, indexing, and preprocessing. Accept command-line and file-list include directories and arbitrary file extensions.
