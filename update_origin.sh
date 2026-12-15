@@ -12,11 +12,11 @@ BRANCHES_TO_UPDATE=(
     # Future feature
     "module_name_style_rule"
     "file-header-rule"
-    "always_ff_rule"
     "interface_member_indexing"
     
     # Implemented Features
     "always_block_rule_2"
+    "always_ff_rule"
     "my_master_merge_script"
     "interface_name_style_regex"
     "literal-digit-separator"
