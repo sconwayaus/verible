@@ -1,5 +1,7 @@
 # Project tasks
 
+- [x] Add the opt-in `instance-name-differs-from-type` lint rule on branch `instance_name_differs_from_type`, based on `master`. Flag exact, case-sensitive module and interface instance names that match their type, including in comma-separated declarations.
+
 - [x] Navigate to literal include filenames through Go to Definition and document links on branch `lsp_include_navigation`, based on `master`. Share quoted and angle-bracket lookup across navigation, indexing, and preprocessing. Accept command-line and file-list include directories and arbitrary file extensions.
 
 - [x] Print the language server's absolute include search directories to stderr at startup. Branch `lsp_include_path_diagnostics` displays paths in lookup order and preserves include resolution.
