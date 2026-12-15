@@ -28,7 +28,6 @@
 #include "verible/common/text/token-info.h"
 #include "verible/common/text/tree-compare.h"
 #include "verible/common/text/tree-utils.h"
-#include "verible/verilog/CST/statement.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/descriptions.h"
 #include "verible/verilog/analysis/lint-rule-registry.h"
@@ -142,21 +141,28 @@ const LintRuleDescriptor &AlwaysFFSingleClockRule::GetDescriptor() {
 
 void AlwaysFFSingleClockRule::HandleNode(
     const SyntaxTreeNode &node, const verible::SyntaxTreeContext &context) {
+  if (!node.MatchesTag(NodeEnum::kAlwaysStatement)) return;
   const auto *keyword =
       verible::GetSubtreeAsLeaf(node, NodeEnum::kAlwaysStatement, 0);
   if (!keyword || keyword->get().token_enum() != TK_always_ff) return;
 
-  const auto *timing = GetProceduralTimingControlFromAlways(node);
-  if (!timing) return;
-  const Symbol *event_control =
-      GetEventControlFromProceduralTimingControl(*timing);
-  if (!event_control) return;
-  const auto *group = verible::GetSubtreeAsNode(
-      *event_control, NodeEnum::kEventControl, 1, NodeEnum::kParenGroup);
-  if (!group) return;
-  const auto *events = verible::GetSubtreeAsNode(
-      *group, NodeEnum::kParenGroup, 1, NodeEnum::kEventExpressionList);
-  if (!events || events->size() <= 1) return;
+  const auto *timing =
+      verible::GetSubtreeAsNode(node, NodeEnum::kAlwaysStatement, 1);
+  if (!timing ||
+      !timing->MatchesTag(NodeEnum::kProceduralTimingControlStatement))
+    return;
+  const auto *event_control = verible::GetSubtreeAsNode(
+      *timing, NodeEnum::kProceduralTimingControlStatement, 0);
+  if (!event_control || !event_control->MatchesTag(NodeEnum::kEventControl))
+    return;
+  const auto *group =
+      verible::GetSubtreeAsNode(*event_control, NodeEnum::kEventControl, 1);
+  if (!group || !group->MatchesTag(NodeEnum::kParenGroup)) return;
+  const auto *events =
+      verible::GetSubtreeAsNode(*group, NodeEnum::kParenGroup, 1);
+  if (!events || !events->MatchesTag(NodeEnum::kEventExpressionList) ||
+      events->size() <= 1)
+    return;
 
   std::vector<const Symbol *> candidates;
   for (const auto &child : events->children()) {
