@@ -27,6 +27,7 @@ BRANCHES_TO_MERGE=(
     "origin/parameter_type_name_style_regex"
     "origin/struct_union_name_style_regex"
     "origin/unpacked_arrays_rule"
+    "origin/instance_name_differs_from_type"
     "origin/enum_name_declaration_style"
     "origin/default_nettype"
     # Completion merges interface indexing and package re-exports together.

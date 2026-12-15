@@ -25,6 +25,7 @@ BRANCHES_TO_UPDATE=(
     "parameter_type_name_style_regex"
     "struct_union_name_style_regex"
     "unpacked_arrays_rule"
+    "instance_name_differs_from_type"
     "enum_name_declaration_style"
     "default_nettype"
     "preserve_syntax_diagnostics"
