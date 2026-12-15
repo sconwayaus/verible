@@ -73,6 +73,17 @@ const LintRuleDescriptor &ModulePortRule::GetDescriptor() {
   return d;
 }
 
+const LintRuleDescriptor &InstanceNameDiffersFromTypeRule::GetDescriptor() {
+  static const LintRuleDescriptor d{
+      .name = "instance-name-differs-from-type",
+      .topic = "module-instantiation",
+      .desc =
+          "Checks that each module or interface instance has a name different "
+          "from its type name.",
+  };
+  return d;
+}
+
 // Matches against a gate instance with a port list and bind that port list
 // to "list".
 // For example:
@@ -107,6 +118,13 @@ static bool IsAnyPort(const verible::Symbol *symbol) {
            node->MatchesTag(NodeEnum::kActualPositionalPort);
   }
   return false;
+}
+
+static std::string_view IdentifierName(const verible::TokenInfo &token) {
+  std::string_view name = token.text();
+  // The backslash in an escaped identifier is not part of its name.
+  if (name.starts_with('\\')) name.remove_prefix(1);
+  return name;
 }
 
 //
@@ -209,24 +227,9 @@ verible::LintRuleStatus ModulePortRule::Report() const {
   return verible::LintRuleStatus(violations_, GetDescriptor());
 }
 
-const LintRuleDescriptor &InstanceNameDiffersFromTypeRule::GetDescriptor() {
-  static const LintRuleDescriptor d{
-      .name = "instance-name-differs-from-type",
-      .topic = "module-instantiation",
-      .desc =
-          "Checks that each module or interface instance has a name different "
-          "from its type name. Names are compared case-sensitively.",
-  };
-  return d;
-}
-
-static std::string_view IdentifierName(const verible::TokenInfo &token) {
-  std::string_view name = token.text();
-  // The backslash in an escaped identifier is not part of its name.
-  if (name.starts_with('\\')) name.remove_prefix(1);
-  return name;
-}
-
+//
+// InstanceNameDiffersFromTypeRule Implementation
+//
 void InstanceNameDiffersFromTypeRule::HandleSymbol(
     const verible::Symbol &symbol, const verible::SyntaxTreeContext &context) {
   const auto *node = verible::MaybeNode(&symbol);
