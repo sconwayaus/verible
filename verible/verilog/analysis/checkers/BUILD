@@ -508,6 +508,8 @@ cc_library(
         "//verible/common/text:tree-utils",
         "//verible/common/util:casts",
         "//verible/verilog/CST:context-functions",
+        "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:identifier",
         "//verible/verilog/CST:verilog-matchers",
         "//verible/verilog/CST:verilog-nonterminals",
         "//verible/verilog/analysis:descriptions",

@@ -29,6 +29,43 @@ namespace {
 using verible::LintTestCase;
 using verible::RunLintTestCases;
 
+TEST(ModuleInstantiationTests, InstanceNamesDifferFromType) {
+  const std::initializer_list<LintTestCase> kTestCases = {
+      {"module top; rv32i_ram #(.ADDR_BITS(10)) ",
+       {SymbolIdentifier, "rv32i_ram"},
+       " (.clk(clk)); endmodule"},
+      {"interface bus_if; endinterface\nmodule top; bus_if ",
+       {SymbolIdentifier, "bus_if"},
+       " (); endmodule"},
+      {"module top; rv32i_ram ram0 (), ",
+       {SymbolIdentifier, "rv32i_ram"},
+       " (), ram2 (); endmodule"},
+      {"module top; rv32i_ram ",
+       {SymbolIdentifier, "rv32i_ram"},
+       " (), ram1 (); endmodule"},
+      {"module top; rv32i_ram ram0 (), RAM1 (); endmodule"},
+      {"module top; rv32i_ram RV32I_RAM (); endmodule"},
+      {"module top; if (1) begin : gen bus_if ",
+       {SymbolIdentifier, "bus_if"},
+       " [1:0] (); end endmodule"},
+      {"module top; endmodule\nbind top monitor_t monitor0 (), ",
+       {SymbolIdentifier, "monitor_t"},
+       " ();"},
+      {"module top; rv32i_ram ",
+       {EscapedIdentifier, "\\rv32i_ram"},
+       " (); endmodule"},
+      {"module top; \\rv32i_ram ",
+       {SymbolIdentifier, "rv32i_ram"},
+       " (); endmodule"},
+      {"module top; rv32i_ram rv32i_ram; endmodule"},
+      {"module top; foo foo = new(); endmodule"},
+      {"module top; and \\and  (out, in1, in2); endmodule"},
+  };
+
+  RunLintTestCases<VerilogAnalyzer, InstanceNameDiffersFromTypeRule>(
+      kTestCases);
+}
+
 TEST(ModuleInstantiationTests, Parameters) {
   const std::initializer_list<LintTestCase> kTestCases = {
       // Test incorrect code
