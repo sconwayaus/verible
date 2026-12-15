@@ -112,6 +112,18 @@ TEST(OneVariablePerDeclarationRuleTest, SplitDeclarationAutofixes) {
   });
 }
 
+TEST(OneVariablePerDeclarationRuleTest, KeepCommentWithFirstDeclaration) {
+  RunApplyFixCases<VerilogAnalyzer, OneVariablePerDeclarationRule>({
+      {"int a, b; // some comment", "int a; // some comment\nint b;"},
+      {"module m;\r\n  wire a,\r\n  b; // retained\r\nendmodule\r\n",
+       "module m;\r\n  wire a; // retained\r\n  wire b;\r\nendmodule\r\n"},
+      {"int a, /* between */ b; // trailing\n",
+       "int a; /* between */ // trailing\nint b;\n"},
+      {"int a, // first\n    b; // second\n",
+       "int a; // first\n    int b; // second\n"},
+  });
+}
+
 TEST(OneVariablePerDeclarationRuleTest, AnonymousTypeIsDiagnosedWithoutFix) {
   constexpr char kSource[] = "module m; enum {A, B} a, b; endmodule";
   VerilogAnalyzer analyzer(kSource, "test.sv");

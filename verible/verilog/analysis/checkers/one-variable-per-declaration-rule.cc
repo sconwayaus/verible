@@ -118,12 +118,15 @@ class DeclarationChecker {
     return text_.GetLineColAtOffset(Offset(token.text())).line;
   }
   const TokenInfo &AttributedStart(const TokenInfo &token) const;
+  std::string_view RemainderOfLine(const TokenInfo &token) const;
   std::string Indent(const TokenInfo &token) const;
   ReplacementEdit InsertBefore(const TokenInfo &token, std::string_view prefix,
                                const std::string &indent, bool new_line) const;
   void ContinueDeclaration(const TokenInfo &id, const TokenInfo &previous,
                            std::string_view prefix, const std::string &indent,
-                           bool separate_line, const TokenInfo *semicolon);
+                           bool separate_line,
+                           const TokenInfo *comma_to_replace,
+                           std::string_view trailing_comment = {});
   DeclarationEnd CheckStatement(const SyntaxTreeNode &node);
   void CheckPortList(const SyntaxTreeNode &list);
   void CheckArguments(const SyntaxTreeNode &list);
@@ -161,6 +164,13 @@ const TokenInfo &DeclarationChecker::AttributedStart(
     }
   }
   return *start;
+}
+
+std::string_view DeclarationChecker::RemainderOfLine(
+    const TokenInfo &token) const {
+  const auto after =
+      text_.Contents().substr(Offset(token.text()) + token.text().size());
+  return after.substr(0, after.find_first_of("\r\n"));
 }
 
 std::string DeclarationChecker::Indent(const TokenInfo &token) const {
@@ -201,15 +211,31 @@ ReplacementEdit DeclarationChecker::InsertBefore(const TokenInfo &token,
 void DeclarationChecker::ContinueDeclaration(
     const TokenInfo &id, const TokenInfo &previous, std::string_view prefix,
     const std::string &indent, bool separate_line,
-    const TokenInfo *comma_to_replace) {
+    const TokenInfo *comma_to_replace, std::string_view trailing_comment) {
   std::vector<AutoFix> fixes;
   if (CanRepeatPrefix(prefix) &&
       (separate_line || prefix.find('\n') == prefix.npos)) {
-    AutoFix fix("Repeat the declaration prefix",
-                InsertBefore(id, prefix, indent,
-                             separate_line && Line(id) == Line(previous)));
+    const bool insert_newline = separate_line && Line(id) == Line(previous);
+    auto declaration = InsertBefore(id, prefix, indent, insert_newline);
+    std::string separator = ";";
+    if (!trailing_comment.empty()) {
+      // Reuse the end of the first declaration's line. If that line already
+      // contains a comment after the comma, leave both comments in place.
+      if (insert_newline) {
+        declaration.replacement.insert(0, trailing_comment);
+      } else if (RemainderOfLine(previous).find_first_not_of(" \t") ==
+                 std::string_view::npos) {
+        separator += trailing_comment;
+      } else {
+        trailing_comment = {};
+      }
+    }
+    AutoFix fix("Repeat the declaration prefix", declaration);
     if (comma_to_replace) {
-      fix.AddEdits({ReplacementEdit(*comma_to_replace, ";")});
+      fix.AddEdits({ReplacementEdit(*comma_to_replace, separator)});
+    }
+    if (!trailing_comment.empty()) {
+      fix.AddEdits({ReplacementEdit(trailing_comment, "")});
     }
     fixes.push_back(fix);
   }
@@ -280,6 +306,15 @@ DeclarationEnd DeclarationChecker::CheckStatement(const SyntaxTreeNode &node) {
         ContainsConditionalDirective(verible::StringSpanOfSymbol(node))
             ? std::string_view()
             : DeclarationPrefix(*start, *first_id);
+    std::string_view trailing_comment;
+    if (separate_line) {
+      const auto remainder = RemainderOfLine(end->get());
+      const auto nonspace = remainder.find_first_not_of(" \t");
+      if (nonspace != remainder.npos &&
+          remainder.substr(nonspace).starts_with("//")) {
+        trailing_comment = remainder;
+      }
+    }
     const TokenInfo *comma = first_outside_list ? first_comma : nullptr;
     for (size_t index = first_outside_list ? 0 : 1; index < list->size();
          ++index) {
@@ -289,7 +324,8 @@ DeclarationEnd DeclarationChecker::CheckStatement(const SyntaxTreeNode &node) {
         comma = token;
       } else if (comma) {
         ContinueDeclaration(*token, *comma, prefix, indent, separate_line,
-                            comma);
+                            comma, trailing_comment);
+        trailing_comment = {};
         comma = nullptr;
       }
     }
