@@ -19,6 +19,7 @@ cc_library(
         ":always-comb-blocking-rule",
         ":always-comb-rule",
         ":always-ff-non-blocking-rule",
+        ":always-ff-single-clock-rule",
         ":banned-declared-name-patterns-rule",
         ":case-missing-default-rule",
         ":constraint-name-style-rule",
@@ -1222,6 +1223,43 @@ cc_test(
         "//verible/common/analysis:syntax-tree-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "always-ff-single-clock-rule",
+    srcs = ["always-ff-single-clock-rule.cc"],
+    hdrs = ["always-ff-single-clock-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:syntax-tree-lint-rule",
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:symbol",
+        "//verible/common/text:syntax-tree-context",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-compare",
+        "//verible/common/text:tree-utils",
+        "//verible/verilog/CST:statement",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/strings",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "always-ff-single-clock-rule_test",
+    srcs = ["always-ff-single-clock-rule_test.cc"],
+    deps = [
+        ":always-ff-single-clock-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
