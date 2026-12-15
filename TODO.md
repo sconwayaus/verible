@@ -23,7 +23,7 @@
 
   Start with direct assignments between signals with explicit, constant widths. For example, flag `assign dst = src;` when `src` is 8 bits and `dst` is 4 bits. Accept equal-width assignments and explicit slices that match the destination width. Defer arithmetic and other complex expressions until their widths can be evaluated reliably.
 
-- [ ] Add a SystemVerilog lint rule that requires each variable to have its own declaration on a separate line.
+- [x] Add the opt-in `one-variable-per-declaration` lint rule on branch `one_variable_per_declaration`, based on `master`. Require separate declarations on separate lines for variables, nets, ports, and struct and union members. Require explicit declarations for subroutine arguments and for-loop initializer variables while preserving their existing line layout. Provide autofixes where the declaration prefix can be repeated safely.
 
   The rule should flag this declaration.
 
