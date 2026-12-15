@@ -1385,7 +1385,6 @@ cc_library(
         "//verible/common/text:token-info",
         "//verible/common/text:tree-compare",
         "//verible/common/text:tree-utils",
-        "//verible/verilog/CST:statement",
         "//verible/verilog/CST:verilog-nonterminals",
         "//verible/verilog/analysis:descriptions",
         "//verible/verilog/analysis:lint-rule-registry",

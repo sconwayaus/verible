@@ -25,6 +25,8 @@ namespace {
 
 TEST(AlwaysFFSingleClockRuleTest, AcceptsOneCandidate) {
   verible::RunLintTestCases<VerilogAnalyzer, AlwaysFFSingleClockRule>({
+      {"module m; always_ff begin a <= b; end endmodule"},
+      {"module m; always_ff @clk a <= b; endmodule"},
       {"module m; always_ff @(posedge clk) a <= b; endmodule"},
       {"module m; always_ff @(posedge clk or negedge clk) a <= b; endmodule"},
       {"module m; always_ff @(posedge clk or negedge rst_n) "
