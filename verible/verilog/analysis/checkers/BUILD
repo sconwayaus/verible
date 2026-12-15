@@ -57,6 +57,7 @@ cc_library(
         ":no-trailing-spaces-rule",
         ":numeric-format-string-style-rule",
         ":one-module-per-file-rule",
+        ":one-variable-per-declaration-rule",
         ":package-filename-rule",
         ":packed-dimensions-rule",
         ":parameter-name-style-rule",
@@ -447,6 +448,43 @@ cc_test(
     srcs = ["module-filename-rule_test.cc"],
     deps = [
         ":module-filename-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:text-structure-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "one-variable-per-declaration-rule",
+    srcs = ["one-variable-per-declaration-rule.cc"],
+    hdrs = ["one-variable-per-declaration-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:text-structure-lint-rule",
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:symbol",
+        "//verible/common/text:text-structure",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-utils",
+        "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:port",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "//verible/verilog/parser:verilog-token-enum",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "one-variable-per-declaration-rule_test",
+    srcs = ["one-variable-per-declaration-rule_test.cc"],
+    deps = [
+        ":one-variable-per-declaration-rule",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:text-structure-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
