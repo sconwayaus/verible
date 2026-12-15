@@ -1,4 +1,5 @@
 // All structs should be typedef'd
 struct {
-    int x,y;
+    int x;
+    int y;
 } point;
