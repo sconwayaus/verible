@@ -37,6 +37,14 @@
 
 - [x] Print the language server's absolute include search directories to stderr at startup. Branch `lsp_include_path_diagnostics` displays paths in lookup order and preserves include resolution.
 
+- [x] Add project-wide module instantiation checks on `check-instantiations`, based on `master`.
+
+  - [x] Compare resolved cross-file instances with their declarations. Verify value and type parameter defaults, empty overrides, omitted and explicitly empty ports, direction settings, extra arguments, localparams, lexical shorthand and wildcard matching, and ambiguous targets.
+  - [x] Add `verible-verilog-project check-instantiations`. Verify the existing project input options, diagnostic ranges and codes, human and JSON output, and exit status.
+  - [x] Publish the same findings in the language server. Verify that an unsaved child declaration edit updates the open caller and that connecting the port, disabling checks, or losing the declaration clears the finding.
+  - [ ] Extend project preprocessing and elaboration for macro-generated or conditional signatures, generate branch selection, and external library binding. Verify that only active declarations and instances contribute findings before enabling comparisons for these cases.
+  - [ ] Add driver analysis for input ports connected to undriven signals. Verify connectivity through assignments and instance outputs independently of omitted and explicitly empty connections.
+
 - [ ] Add an opt-in lint rule for Verilog-2001/2005 compatibility that flags whole unpacked arrays in assignments and module port connections.
 
   Flag the whole-array copy below. Accept assignments that index each array down to an element, including copies written in a loop. For module port connections, accept individual elements or a packed vector assembled from them.
