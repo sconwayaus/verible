@@ -510,6 +510,7 @@ cc_test(
         "//verible/common/strings:line-column-map",
         "//verible/common/util:file-util",
         "@abseil-cpp//absl/status",
+        "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
 )
