@@ -28,6 +28,7 @@
 #include "verible/common/text/token-info.h"
 #include "verible/common/text/tree-compare.h"
 #include "verible/common/text/tree-utils.h"
+#include "verible/verilog/CST/expression.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/descriptions.h"
 #include "verible/verilog/analysis/lint-rule-registry.h"
@@ -68,6 +69,8 @@ const Symbol *GetEventReference(const SyntaxTreeNode &event) {
 
 const Symbol *GetControlCondition(const SyntaxTreeNode &node) {
   switch (static_cast<NodeEnum>(node.Tag().tag)) {
+    case NodeEnum::kConditionExpression:
+      return GetConditionExpressionPredicate(node);
     case NodeEnum::kIfHeader:
     case NodeEnum::kCaseStatement:
     case NodeEnum::kWhileLoopStatement:
@@ -133,9 +136,9 @@ const LintRuleDescriptor &AlwaysFFSingleClockRule::GetDescriptor() {
       .topic = "always-ff",
       .desc =
           "Checks multi-entry always_ff sensitivity lists for exactly one "
-          "distinct signal that is absent from the body's procedural control "
-          "conditions. Skips lists containing event expressions other than "
-          "direct signal references."};
+          "distinct signal that is absent from the body's control conditions, "
+          "including ternary predicates. Skips lists containing event "
+          "expressions other than direct signal references."};
   return descriptor;
 }
 

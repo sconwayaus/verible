@@ -71,6 +71,24 @@ TEST(AlwaysFFSingleClockRuleTest, FlagsWholeList) {
   });
 }
 
+TEST(AlwaysFFSingleClockRuleTest, TernaryPredicates) {
+  verible::RunLintTestCases<VerilogAnalyzer, AlwaysFFSingleClockRule>({
+      {"module m; always_ff @(posedge clk or negedge rst_n) "
+       "a <= rst_n ? b : '0; endmodule"},
+      {"module m; always_ff @(posedge clk or negedge rst_n or negedge set_n) "
+       "a <= !rst_n ? '0 : !set_n ? '1 : b; endmodule"},
+      {"module m; always_ff ",
+       {'@', "@(posedge clk or negedge rst_n)"},
+       " a <= enable ? rst_n : b; endmodule"},
+      {"module m; always_ff ",
+       {'@', "@(posedge clk or negedge rst_n)"},
+       " a <= enable ? b : rst_n; endmodule"},
+      {"module m; always_ff ",
+       {'@', "@(posedge clk or negedge rst_n)"},
+       " a <= clk && rst_n ? b : '0; endmodule"},
+  });
+}
+
 }  // namespace
 }  // namespace analysis
 }  // namespace verilog
