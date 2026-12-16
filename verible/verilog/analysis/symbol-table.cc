@@ -1266,7 +1266,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   bool IsConditionallyCompiled() const {
-    return Context().IsInside(NodeEnum::kPreprocessorBalancedDescriptionItems) ||
+    return Context().IsInside(
+               NodeEnum::kPreprocessorBalancedDescriptionItems) ||
            Context().IsInside(NodeEnum::kPreprocessorBalancedModuleItems) ||
            Context().IsInside(NodeEnum::kPreprocessorBalancedGenerateItems);
   }
@@ -1274,9 +1275,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void DeclareModule(const SyntaxTreeNode &module) {
     const SyntaxTreeLeaf *module_name = GetModuleName(module);
     if (!module_name) return;
-    auto *definition =
-        DeclareScopedElementAndDescend(module, module_name->get().text(),
-                                      SymbolMetaType::kModule);
+    auto *definition = DeclareScopedElementAndDescend(
+        module, module_name->get().text(), SymbolMetaType::kModule);
     definition->Value().is_conditionally_compiled |= IsConditionallyCompiled();
   }
 
