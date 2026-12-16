@@ -472,6 +472,48 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "module-instantiation",
+    srcs = ["module-instantiation.cc"],
+    hdrs = ["module-instantiation.h"],
+    deps = [
+        ":symbol-table",
+        ":verilog-project",
+        "//verible/common/strings:line-column-map",
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:symbol",
+        "//verible/common/text:text-structure",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-utils",
+        "//verible/common/util:map-tree",
+        "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:module",
+        "//verible/verilog/CST:parameters",
+        "//verible/verilog/CST:port",
+        "//verible/verilog/CST:type",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "module-instantiation_test",
+    srcs = ["module-instantiation_test.cc"],
+    deps = [
+        ":module-instantiation",
+        ":symbol-table",
+        ":verilog-project",
+        "//verible/common/strings:line-column-map",
+        "//verible/common/util:file-util",
+        "@abseil-cpp//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_test(
     name = "symbol-table_test",
     srcs = ["symbol-table_test.cc"],

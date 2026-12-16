@@ -186,7 +186,8 @@ static absl::Status DiagnoseMemberSymbolResolutionFailure(
 }
 
 static const SymbolTableNode *LookupSymbolUpwards(
-    const SymbolTableNode &context, std::string_view symbol);
+    const SymbolTableNode &context, std::string_view symbol,
+    std::string_view use_location = {});
 
 class SymbolTable::Builder : public TreeContextVisitor {
  public:
@@ -1264,11 +1265,19 @@ class SymbolTable::Builder : public TreeContextVisitor {
     return enter_scope;
   }
 
+  bool IsConditionallyCompiled() const {
+    return Context().IsInside(NodeEnum::kPreprocessorBalancedDescriptionItems) ||
+           Context().IsInside(NodeEnum::kPreprocessorBalancedModuleItems) ||
+           Context().IsInside(NodeEnum::kPreprocessorBalancedGenerateItems);
+  }
+
   void DeclareModule(const SyntaxTreeNode &module) {
     const SyntaxTreeLeaf *module_name = GetModuleName(module);
     if (!module_name) return;
-    DeclareScopedElementAndDescend(module, module_name->get().text(),
-                                   SymbolMetaType::kModule);
+    auto *definition =
+        DeclareScopedElementAndDescend(module, module_name->get().text(),
+                                      SymbolMetaType::kModule);
+    definition->Value().is_conditionally_compiled |= IsConditionallyCompiled();
   }
 
   void DeclareGenerateIf(const SyntaxTreeNode &generate_if) {
@@ -1560,8 +1569,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
         GetModuleInstanceNameTokenInfoFromGateInstance(instance);
     if (!instance_name_token) return;
     const std::string_view instance_name(instance_name_token->text());
-    const SymbolTableNode &new_instance(EmplaceTypedElementInCurrentScope(
+    SymbolTableNode &new_instance(EmplaceTypedElementInCurrentScope(
         instance, instance_name, SymbolMetaType::kDataNetVariableInstance));
+    new_instance.Value().is_conditionally_compiled |= IsConditionallyCompiled();
 
     // Also create a DependentReferences chain starting with this named instance
     // so that named port references are direct children of this reference root.
@@ -1617,7 +1627,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
   }
 
   void DiagnoseSymbolAlreadyExists(std::string_view name,
-                                   const SymbolTableNode &previous_symbol) {
+                                   SymbolTableNode &previous_symbol) {
+    if (name.data() != previous_symbol.Key()->data()) {
+      previous_symbol.Value().has_conflicting_declaration = true;
+    }
     std::ostringstream here_print;
     here_print << source_->GetTextStructure()->GetRangeForText(name);
 
@@ -2026,7 +2039,8 @@ static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
 
 // Search up-scope, stopping at the first symbol found in the nearest scope.
 static const SymbolTableNode *LookupSymbolUpwards(
-    const SymbolTableNode &context, std::string_view symbol) {
+    const SymbolTableNode &context, std::string_view symbol,
+    std::string_view /*use_location*/) {
   const SymbolTableNode *current_context = &context;
   do {
     const SymbolTableNode *found =
@@ -2504,6 +2518,14 @@ std::vector<absl::Status> BuildSymbolTable(const VerilogSourceFile &source,
   SymbolTable::Builder builder(source, symbol_table, project);
   syntax_tree->Accept(&builder);
   return builder.TakeDiagnostics();  // move
+}
+
+const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,
+                                           std::string_view name,
+                                           std::string_view use_location) {
+  const absl::StatusOr<const SymbolTableNode *> found =
+      LookupSymbolUpwards(context, name, use_location);
+  return found.value_or(nullptr);
 }
 
 }  // namespace verilog

@@ -140,6 +140,10 @@ class BufferTrackerContainer {
     change_listeners_.push_back(ABSL_DIE_IF_NULL(cb));
   }
 
+  void ForEachOpenBuffer(const ChangeCallback &callback) const {
+    for (const auto &[uri, tracker] : buffers_) callback(uri, tracker.get());
+  }
+
   // Given the URI, find the associated parse buffer if it exists.
   const BufferTracker *FindBufferTrackerOrNull(const std::string &uri) const;
 

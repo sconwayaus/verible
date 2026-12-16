@@ -433,4 +433,66 @@ EOF
 diff --strip-trailing-cr -u "$MY_EXPECT_FILE" "$MY_OUTPUT_FILE" || { exit 1; }
 
 ################################################################################
+echo "=== Check instantiations across files"
+
+cat > "${TEST_TMPDIR}/child.sv" <<EOF
+module child(input required, output result);
+endmodule
+EOF
+cat > "${TEST_TMPDIR}/caller.sv" <<EOF
+module caller;
+  wire result;
+  child u(.result(result));
+endmodule
+EOF
+printf '%s\n' caller.sv child.sv > "$MY_INPUT_FILE"
+check_args=(check-instantiations --file_list_root "$TEST_TMPDIR" --file_list_path "$MY_INPUT_FILE")
+
+status=0
+"$project_tool" "${check_args[@]}" > "$MY_OUTPUT_FILE" 2>&1 || status="$?"
+[[ $status == 1 ]] && grep -q "caller.sv:3:9.*instantiation-omitted-port" "$MY_OUTPUT_FILE" || {
+  cat "$MY_OUTPUT_FILE"
+  exit 1
+}
+
+status=0
+"$project_tool" "${check_args[@]}" --output_format=json > "$MY_OUTPUT_FILE" 2>"${MY_OUTPUT_FILE}.err" || status="$?"
+cat > "$MY_EXPECT_FILE" <<EOF
+[
+  {
+    "code": "instantiation-omitted-port",
+    "message": "Omitted input port 'required' for module 'child'",
+    "path": "${TEST_TMPDIR}/caller.sv",
+    "range": {
+      "end": {
+        "column": 9,
+        "line": 2
+      },
+      "start": {
+        "column": 8,
+        "line": 2
+      }
+    }
+  }
+]
+EOF
+# The C++ tool can use native path separators on Windows.
+sed -i 's/\\\\/\//g' "$MY_OUTPUT_FILE"
+[[ $status == 1 ]] && diff --strip-trailing-cr -u "$MY_EXPECT_FILE" "$MY_OUTPUT_FILE" || exit 1
+
+"$project_tool" "${check_args[@]}" --noinstantiation_omitted_input --output_format=json > "$MY_OUTPUT_FILE" || exit 1
+grep -Fxq '[]' "$MY_OUTPUT_FILE" || exit 1
+
+cat > "${TEST_TMPDIR}/caller.sv" <<EOF
+module caller;
+  child u(.unknown(1), .required(1), .result());
+  external_module skipped(.unknown(1));
+endmodule
+EOF
+status=0
+"$project_tool" "${check_args[@]}" > "$MY_OUTPUT_FILE" 2>&1 || status="$?"
+[[ $status == 1 && $(grep -c 'instantiation-extra-port' "$MY_OUTPUT_FILE") == 1 ]] ||
+  { cat "$MY_OUTPUT_FILE"; exit 1; }
+
+################################################################################
 echo "PASS"

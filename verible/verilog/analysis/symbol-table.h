@@ -309,11 +309,17 @@ struct SymbolInfo {
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
 
+  // Multiple declarations of the same name in this scope.
+  bool has_conflicting_declaration = false;
+
   // What is the type associated with this symbol?
   // Only applicable to typed elements: variables, nets, instances,
   // typedefs, etc.
   // This is only set after resolving type references.
   DeclarationTypeInfo declared_type;
+
+  // Module definitions and instances inside an unevaluated preprocessor branch.
+  bool is_conditionally_compiled = false;
 
   // Collection of generated scope names that exists for the sake of persistent
   // string memory storage (since all other symbol table node keys rely on
@@ -537,6 +543,12 @@ class SymbolTable {
   // All macro definitions/references interact through this global namespace.
   MacroSymbolMap macro_symbols_;
 };
+
+// Look up a name with the same lexical scoping as an unqualified reference.
+// Use location identifies the source where the lookup takes place.
+const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,
+                                           std::string_view name,
+                                           std::string_view use_location);
 
 // Construct a partial symbol table and bindings locations from a single source
 // file.  This does not actually resolve symbol references, there is an

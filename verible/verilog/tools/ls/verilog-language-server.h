@@ -17,12 +17,15 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "verible/common/lsp/json-rpc-dispatcher.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/lsp/lsp-text-buffer.h"
 #include "verible/common/lsp/message-stream-splitter.h"
+#include "verible/verilog/analysis/module-instantiation.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
@@ -71,9 +74,20 @@ class VerilogLanguageServer {
   // or directory containing verible.filelist
   void ConfigureProject(std::string_view project_root);
 
-  // Publish a diagnostic sent to the server.
-  void SendDiagnostics(const std::string &uri,
-                       const verilog::BufferTracker &buffer_tracker);
+  using InstantiationFindings =
+      std::unordered_map<std::string,
+                         std::vector<ModuleInstantiationDiagnostic>>;
+
+  void RefreshDiagnostics(std::string_view changed_uri = {});
+  void AppendInstantiationDiagnostics(
+      std::string_view uri, int limit,
+      std::vector<verible::lsp::Diagnostic> &diagnostics) const;
+  void SendDiagnostics(const std::string &uri, const BufferTracker *tracker);
+
+  const bool push_diagnostics_;
+  bool instantiation_checks_enabled_;
+  ModuleInstantiationOptions instantiation_options_;
+  InstantiationFindings instantiation_findings_;
 
   // Stream splitter splits the input stream into messages (header/body).
   verible::lsp::MessageStreamSplitter stream_splitter_;
