@@ -68,7 +68,7 @@ Available options:
 )");
 
 ABSL_FLAG(bool, instantiation_omitted_input, true,
-          "Report omitted input ports in check-instantiations.");
+          "Report omitted input and interface ports in check-instantiations.");
 ABSL_FLAG(bool, instantiation_omitted_output, false,
           "Report omitted output ports in check-instantiations.");
 ABSL_FLAG(bool, instantiation_omitted_inout, false,

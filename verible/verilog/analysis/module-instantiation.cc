@@ -72,6 +72,7 @@ bool IsUsable(const SymbolInfo &info) {
 struct Port {
   std::string_view name;
   std::string_view direction;
+  std::string interface_type;
 };
 
 struct Parameter {
@@ -85,6 +86,39 @@ struct Signature {
   absl::flat_hash_set<std::string_view> local_parameters;
 };
 
+const SymbolTableNode *ResolvedInterface(const DeclarationTypeInfo &type) {
+  const auto *reference = type.user_defined_type;
+  const auto *resolved =
+      reference ? reference->Value().resolved_symbol : nullptr;
+  if (resolved && resolved->Value().metatype == SymbolMetaType::kInterface) {
+    return resolved;
+  }
+  return nullptr;
+}
+
+std::string ReadInterfaceType(const Symbol *data_type,
+                              const SymbolTableNode *member) {
+  if (AsNode(data_type, NodeEnum::kDataType)) {
+    const auto *header = AsNode(GetBaseTypeFromDataType(*data_type),
+                                NodeEnum::kInterfacePortHeader);
+    if (header) {
+      const auto name = StringSpanOfSymbol(*(*header)[0]);
+      if (header->size() == 1) return std::string(name);  // interface
+      // Some qualified types with :: also use kInterfacePortHeader.
+      if ((*header)[1]->Tag() == verible::LeafTag('.')) {
+        return absl::StrCat(name, ".", StringSpanOfSymbol(*(*header)[2]));
+      }
+    }
+  }
+  if (member) {
+    if (const auto *resolved =
+            ResolvedInterface(member->Value().declared_type)) {
+      return std::string(*resolved->Key());
+    }
+  }
+  return {};
+}
+
 std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
   const auto *list =
       GetModulePortDeclarationList(*module.Value().syntax_origin);
@@ -93,6 +127,7 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
 
   // An ANSI declaration with no initial direction defaults to inout.
   std::string_view direction = "inout";
+  std::string interface_type;
   bool ansi = false;
   for (const auto &child : list->children()) {
     if (!child || IsComma(*child)) continue;
@@ -103,7 +138,11 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
       }
       const auto *name = GetIdentifierFromPortDeclaration(*child);
       if (!name) return std::nullopt;
-      ports.push_back({name->get().text(), direction});
+      const auto member = module.Find(name->get().text());
+      interface_type = ReadInterfaceType(
+          GetSubtreeAsSymbol(*child, NodeEnum::kPortDeclaration, 2),
+          member == module.end() ? nullptr : &member->second);
+      ports.push_back({name->get().text(), direction, interface_type});
       continue;
     }
 
@@ -113,12 +152,18 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
     if (!reference || (*reference)[1]) return std::nullopt;
     const auto *name = GetIdentifierFromPortReference(*reference);
     if (!name) return std::nullopt;
-    const auto member = module.Find(name->get().text());
-    std::string_view body_direction;
-    if (member != module.end()) {
-      body_direction = member->second.Value().declared_type.direction;
+    if (ansi) {
+      ports.push_back({name->get().text(), direction, interface_type});
+    } else {
+      const auto member = module.Find(name->get().text());
+      if (member == module.end()) {
+        ports.push_back({name->get().text(), {}, {}});
+        continue;
+      }
+      const auto &type = member->second.Value().declared_type;
+      ports.push_back({name->get().text(), type.direction,
+                       ReadInterfaceType(type.syntax_origin, &member->second)});
     }
-    ports.push_back({name->get().text(), ansi ? direction : body_direction});
   }
   return ports;
 }
@@ -316,10 +361,7 @@ bool HasImplicitConnection(const SymbolTableNode &instance,
   // with the same name is a hierarchical scope rather than a signal.
   if (!AsNode(signal->Value().syntax_origin, NodeEnum::kGateInstance))
     return true;
-  const auto *type = signal->Value().declared_type.user_defined_type;
-  return type && type->Value().resolved_symbol &&
-         type->Value().resolved_symbol->Value().metatype ==
-             SymbolMetaType::kInterface;
+  return ResolvedInterface(signal->Value().declared_type) != nullptr;
 }
 
 bool CheckOmission(std::string_view direction,
@@ -387,9 +429,15 @@ class InstanceCheck {
         continue;
       }
       present[index] = true;
-      if (arg.empty && ports[index].direction == "input") {
+      const auto &port = ports[index];
+      if (arg.empty && !port.interface_type.empty()) {
+        Report(
+            arg.span, "instantiation-unconnected-interface",
+            absl::StrCat("Interface port '", port.name, "' (",
+                         port.interface_type, ") is explicitly unconnected"));
+      } else if (arg.empty && port.direction == "input") {
         Report(arg.span, "instantiation-unconnected-input",
-               absl::StrCat("Input port '", ports[index].name,
+               absl::StrCat("Input port '", port.name,
                             "' is explicitly unconnected"));
       }
       if (arg.implicit && !HasImplicitConnection(instance_, arg.name)) {
@@ -401,12 +449,19 @@ class InstanceCheck {
 
     for (size_t i = 0; i < ports.size(); ++i) {
       const auto &port = ports[i];
-      if (!present[i] && CheckOmission(port.direction, options) &&
-          !(wildcard && HasImplicitConnection(instance_, port.name))) {
-        Report(*instance_.Key(), "instantiation-omitted-port",
-               absl::StrCat("Omitted ", port.direction, " port '", port.name,
-                            "'"));
+      const bool is_interface = !port.interface_type.empty();
+      const bool check_omission = is_interface
+                                      ? options.omitted_input
+                                      : CheckOmission(port.direction, options);
+      if (present[i] || !check_omission ||
+          (wildcard && HasImplicitConnection(instance_, port.name))) {
+        continue;
       }
+      Report(*instance_.Key(), "instantiation-omitted-port",
+             is_interface ? absl::StrCat("Omitted interface port '", port.name,
+                                         "' (", port.interface_type, ")")
+                          : absl::StrCat("Omitted ", port.direction, " port '",
+                                         port.name, "'"));
     }
   }
 
