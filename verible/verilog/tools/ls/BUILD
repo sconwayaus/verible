@@ -295,6 +295,7 @@ cc_library(
         "//verible/common/util:file-util",
         "//verible/common/util:init-command-line",
         "//verible/common/util:logging",
+        "//verible/verilog/analysis:module-instantiation",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/analysis:verilog-project",
         "//verible/verilog/parser:verilog-lexer",

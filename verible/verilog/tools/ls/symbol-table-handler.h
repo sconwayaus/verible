@@ -140,6 +140,13 @@ class SymbolTableHandler {
   // Creates a symbol table for entire project (public: needed in unit-test)
   std::vector<absl::Status> BuildProjectSymbolTable();
 
+  // Bring project sources and editor overlays up to date before reading
+  // symbols.
+  const SymbolTable *GetResolvedSymbolTable();
+
+  // Reload a project file after a watched-file notification.
+  bool ReloadDiskFile(std::string_view path);
+
   // Provide new parsed content for the given path. If "content" is nullptr,
   // opens the given file instead.
   void UpdateFileContent(std::string_view path,

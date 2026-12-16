@@ -134,6 +134,7 @@ std::string FindFileList(std::string_view current_dir) {
 void SymbolTableHandler::SetProject(
     const std::shared_ptr<VerilogProject> &project) {
   curr_project_ = project;
+  files_dirty_ = true;
   ResetSymbolTable();
   if (curr_project_) LoadProjectFileList(curr_project_->TranslationUnitRoot());
 }
@@ -190,10 +191,14 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
     filelist_path_ = projectpath;
   }
 
-  if (!last_filelist_update_) {
-    last_filelist_update_ = std::filesystem::last_write_time(filelist_path_);
-  } else if (*last_filelist_update_ ==
-             std::filesystem::last_write_time(filelist_path_)) {
+  std::error_code error;
+  const auto modified = std::filesystem::last_write_time(filelist_path_, error);
+  if (error) {
+    filelist_path_.clear();
+    last_filelist_update_.reset();
+    return false;
+  }
+  if (last_filelist_update_ == modified) {
     // filelist file is unchanged, keeping it
     return true;
   }
@@ -230,8 +235,13 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
   for (const auto &file_in_project : filelist.file_paths) {
     const std::string canonicalized =
         std::filesystem::path(file_in_project).lexically_normal().string();
+    // Use the same project-relative key as UpdateFileContents(), even for
+    // absolute file-list entries, so an editor overlay replaces the disk file.
+    const std::string path = verible::file::JoinPath(
+        curr_project_->TranslationUnitRoot(), canonicalized);
     absl::StatusOr<VerilogSourceFile *> source =
-        curr_project_->OpenTranslationUnit(canonicalized);
+        curr_project_->OpenTranslationUnit(
+            curr_project_->GetRelativePathToSource(path));
     if (!source.ok()) source = curr_project_->OpenIncludedFile(canonicalized);
     if (!source.ok()) {
       VLOG(1) << "File included in " << filelist_path_
@@ -245,6 +255,7 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
   // setting files_dirty_ here might overstate it. However, good conservative
   // estimate.
   files_dirty_ |= (actually_opened > 0);
+  last_filelist_update_ = modified;
 
   VLOG(1) << "Successfully opened " << actually_opened
           << " files from file-list: " << (absl::Now() - start);
@@ -2132,6 +2143,23 @@ void SymbolTableHandler::CollectReferences(
   }
 }
 
+const SymbolTable *SymbolTableHandler::GetResolvedSymbolTable() {
+  if (!curr_project_) return nullptr;
+  Prepare();
+  return symbol_table_.get();
+}
+
+bool SymbolTableHandler::ReloadDiskFile(std::string_view path) {
+  if (!curr_project_ || path.empty()) return false;
+  const auto key = curr_project_->GetRelativePathToSource(path);
+  if (std::none_of(curr_project_->begin(), curr_project_->end(),
+                   [&](const auto &file) { return file.first == key; })) {
+    return false;
+  }
+  UpdateFileContent(path, nullptr);
+  return true;
+}
+
 void SymbolTableHandler::UpdateFileContent(
     std::string_view path, const verilog::VerilogAnalyzer *parsed) {
   files_dirty_ = true;
@@ -2142,6 +2170,7 @@ BufferTrackerContainer::ChangeCallback
 SymbolTableHandler::CreateBufferTrackerListener() {
   return [this](const std::string &uri,
                 const verilog::BufferTracker *buffer_tracker) {
+    if (!curr_project_) return;
     const std::string path = verible::lsp::LSPUriToPath(uri);
     if (path.empty()) {
       LOG(ERROR) << "Could not convert LS URI to path:  " << uri;

@@ -1754,11 +1754,19 @@ class SymbolTable::Builder : public TreeContextVisitor {
     return enter_scope;
   }
 
+  bool IsConditionallyCompiled() const {
+    return Context().IsInside(NodeEnum::kPreprocessorBalancedDescriptionItems) ||
+           Context().IsInside(NodeEnum::kPreprocessorBalancedModuleItems) ||
+           Context().IsInside(NodeEnum::kPreprocessorBalancedGenerateItems);
+  }
+
   void DeclareModule(const SyntaxTreeNode &module) {
     const SyntaxTreeLeaf *module_name = GetModuleName(module);
     if (!module_name) return;
-    DeclareScopedElementAndDescend(module, module_name->get().text(),
-                                   SymbolMetaType::kModule);
+    auto *definition =
+        DeclareScopedElementAndDescend(module, module_name->get().text(),
+                                      SymbolMetaType::kModule);
+    definition->Value().is_conditionally_compiled |= IsConditionallyCompiled();
   }
 
   void DeclareGenerateIf(const SyntaxTreeNode &generate_if) {
@@ -2313,8 +2321,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
         GetModuleInstanceNameTokenInfoFromGateInstance(instance);
     if (!instance_name_token) return;
     const std::string_view instance_name(instance_name_token->text());
-    const SymbolTableNode &new_instance(EmplaceTypedElementInCurrentScope(
+    SymbolTableNode &new_instance(EmplaceTypedElementInCurrentScope(
         instance, instance_name, SymbolMetaType::kDataNetVariableInstance));
+    new_instance.Value().is_conditionally_compiled |= IsConditionallyCompiled();
 
     // Also create a DependentReferences chain starting with this named instance
     // so that named port references are direct children of this reference root.
@@ -4467,6 +4476,14 @@ std::vector<absl::Status> BuildSymbolTable(const VerilogSourceFile &source,
   SymbolTable::Builder builder(source, symbol_table, project);
   builder.Build(*syntax_tree);
   return builder.TakeDiagnostics();  // move
+}
+
+const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,
+                                           std::string_view name,
+                                           std::string_view use_location) {
+  const absl::StatusOr<const SymbolTableNode *> found =
+      LookupSymbolUpwards(context, name, use_location);
+  return found.value_or(nullptr);
 }
 
 }  // namespace verilog
