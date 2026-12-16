@@ -2,7 +2,7 @@
 
 - [x] Implement the opt-in `always-ff-single-clock` lint rule on branch `always_ff_rule`, based on `master`.
 
-  Inspect the leading event control of each `always_ff` with multiple sensitivity-list entries. Count each distinct signal once, even when both edges appear. Exclude signals read in procedural control conditions anywhere in the body, including nested `if` conditions and `case` selectors. Reads used only as data, such as assignment right-hand sides or standalone call arguments, and writes alone do not exclude a signal. Match references syntactically and skip lists containing expressions that cannot be identified as direct signal references.
+  Inspect the leading event control of each `always_ff` with multiple sensitivity-list entries. Count each distinct signal once, even when both edges appear. Exclude signals read in control conditions anywhere in the body, including nested `if` conditions, `case` selectors, and ternary predicates. Reads used only as data, such as ternary result expressions or standalone call arguments, and writes alone do not exclude a signal. Match references syntactically and skip lists containing expressions that cannot be identified as direct signal references.
 
   Exactly one candidate clock must remain. For zero or multiple candidates, report one violation spanning the entire `@(...)`. Give the candidate count and list any remaining names in source order. Do not offer an autofix because either the event list or the body may need correction.
 
