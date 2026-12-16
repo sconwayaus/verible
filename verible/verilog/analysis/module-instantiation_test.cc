@@ -132,6 +132,58 @@ endmodule
   EXPECT_THAT(inouts[3].message, HasSubstr("inout port 'd'"));
 }
 
+TEST_F(InstantiationTest, OmittedAndExplicitlyUnconnectedInterfacePorts) {
+  ScopedTestFile caller(testing::TempDir(), R"(
+module parent;
+  link_if bus();
+  child omitted(.clk(1), .alternate(bus), .plain(bus));
+  child named_empty(.clk(), .bus(), .alternate(bus), .plain(bus));
+  child positional_empty(1, bus, , bus);
+  child wildcard_inst(.clk(1), .alternate(bus), .plain(bus), .*);
+  child plain_empty(.clk(1), .bus, .alternate(bus), .plain());
+endmodule
+)");
+  ScopedTestFile definitions(testing::TempDir(), R"(
+interface link_if;
+  logic data;
+  modport sink(input data);
+endinterface
+module child(input clk, link_if . sink bus, alternate, link_if plain);
+endmodule
+)");
+  AddFile(caller);
+  AddFile(definitions);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+
+  const auto findings = CheckModuleInstantiations(symbols_);
+  ASSERT_THAT(Codes(findings),
+              ElementsAre("instantiation-omitted-port",
+                          "instantiation-unconnected-input",
+                          "instantiation-unconnected-interface",
+                          "instantiation-unconnected-interface",
+                          "instantiation-unconnected-interface"));
+  EXPECT_EQ(findings[0].message,
+            "Omitted interface port 'bus' (link_if.sink) for module 'child'");
+  EXPECT_EQ(findings[1].message,
+            "Input port 'clk' is explicitly unconnected for module 'child'");
+  EXPECT_EQ(findings[2].message,
+            "Interface port 'bus' (link_if.sink) is explicitly unconnected for "
+            "module 'child'");
+  EXPECT_EQ(findings[3].message,
+            "Interface port 'alternate' (link_if.sink) is explicitly "
+            "unconnected for module 'child'");
+  EXPECT_EQ(findings[4].message,
+            "Interface port 'plain' (link_if) is explicitly unconnected for "
+            "module 'child'");
+  EXPECT_THAT(
+      Codes(CheckModuleInstantiations(symbols_, {.omitted_input = false})),
+      ElementsAre("instantiation-unconnected-input",
+                  "instantiation-unconnected-interface",
+                  "instantiation-unconnected-interface",
+                  "instantiation-unconnected-interface"));
+}
+
 TEST_F(InstantiationTest,
        ImplicitConnectionsInGenerateScopeAndLegacyPortOrder) {
   ScopedTestFile file(testing::TempDir(), R"(

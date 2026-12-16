@@ -78,18 +78,20 @@ settings also apply to ports with declared defaults.
 
 | Flag | Default | Reports |
 | --- | --- | --- |
-| `--instantiation_omitted_input` | `true` | Omitted input ports |
+| `--instantiation_omitted_input` | `true` | Omitted input and interface ports |
 | `--instantiation_omitted_output` | `false` | Omitted output ports |
 | `--instantiation_omitted_inout` | `false` | Omitted inout ports |
 
-Use `--noinstantiation_omitted_input` to suppress input omissions. Explicitly
-empty input connections are reported independently of these settings.
+Use `--noinstantiation_omitted_input` to suppress input and interface omissions.
+Explicitly empty input and interface connections are reported independently of
+these settings.
 
 | Diagnostic code | Meaning |
 | --- | --- |
 | `instantiation-missing-parameter` | A value or type parameter has no default and no override. An empty named override requests the default. |
-| `instantiation-omitted-port` | The instance omits a port of an enabled direction. |
+| `instantiation-omitted-port` | The instance omits a port for which omission reporting is enabled. |
 | `instantiation-unconnected-input` | The instance specifies an input using `.port()` or an empty positional slot. |
+| `instantiation-unconnected-interface` | The instance specifies an interface port using `.port()` or an empty positional slot. |
 | `instantiation-extra-port` | An unknown port name or extra positional port argument. |
 | `instantiation-extra-parameter` | An unknown parameter name or extra positional parameter argument. |
 | `instantiation-localparam-override` | A named override targets a local parameter. |

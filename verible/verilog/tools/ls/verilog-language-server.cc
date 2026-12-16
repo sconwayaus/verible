@@ -50,7 +50,8 @@ ABSL_FLAG(bool, lsp_enable_hover, false,
 ABSL_FLAG(bool, lsp_check_instantiations, true,
           "Publish module instantiation diagnostics.");
 ABSL_FLAG(bool, instantiation_omitted_input, true,
-          "Report omitted input ports in module instantiation diagnostics.");
+          "Report omitted input and interface ports in module instantiation "
+          "diagnostics.");
 ABSL_FLAG(bool, instantiation_omitted_output, false,
           "Report omitted output ports in module instantiation diagnostics.");
 ABSL_FLAG(bool, instantiation_omitted_inout, false,
