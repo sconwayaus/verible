@@ -51,6 +51,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_macro_completion lsp_scope_completion lsp_macro_header_definition lsp_include_navigation"
     "lsp_macro_hover lsp_macro_completion lsp_macro_header_definition lsp_hover_details"
     "clang-json-comparison-check"
+    "check-instantiations"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
