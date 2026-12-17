@@ -59,6 +59,7 @@ BRANCHES_TO_MERGE=(
     # There will be a conflict with these two
     "origin/forbid_port_type"
     "origin/port_name_style_rule"
+    "origin/lsp_project_tracking"
     "origin/check-instantiations"
 )
 
