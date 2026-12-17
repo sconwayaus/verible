@@ -72,12 +72,39 @@ python3 benchmarks/lsp/run.py \
   --repetitions 20 --typing-edits 40
 ```
 
-Repeat with `--server-arg=--lsp_check_instantiations=false` and omit
-`--expect-instantiation` to measure the same branch with the feature
-disabled. Upstream binaries need no instantiation flag. Repeat for
-`my_master` and the remaining project sizes, using distinct output paths.
-Record the exact branch commit and build configuration in the label or
-alongside the JSON results.
+The Stage 0 builds disable instantiation diagnostics by default. Repeat
+with `--expect-no-instantiation` and omit the enable flag to measure and
+verify that default. You can also pass
+`--server-arg=--lsp_check_instantiations=false` to compare older binaries
+that default to enabled. Upstream binaries need no instantiation flag.
+
+Use the following matrix to run all generated projects with both fork
+branches in their default and explicitly enabled modes. Set the three
+binary variables to the paths of your optimized builds and record their
+source revisions and build configuration alongside the results.
+
+```bash
+for size in 10000 100000 500000 1000000; do
+  for mode in master check-off check-on integrated-off integrated-on; do
+    case "$mode" in
+      master) server="$MASTER_LS"; flags=() ;;
+      check-off) server="$CHECK_LS"; flags=(--expect-no-instantiation) ;;
+      check-on) server="$CHECK_LS"; flags=(--server-arg=--lsp_check_instantiations=true --expect-instantiation) ;;
+      integrated-off) server="$INTEGRATED_LS"; flags=(--expect-no-instantiation) ;;
+      integrated-on) server="$INTEGRATED_LS"; flags=(--server-arg=--lsp_check_instantiations=true --expect-instantiation) ;;
+    esac
+    python3 benchmarks/lsp/run.py --server "$server" --label "$mode-opt" \
+      --project "/tmp/verible-lsp-projects/sv_$size" \
+      --output "/tmp/verible-lsp-results/$mode-$size.json" \
+      --repetitions 20 --typing-edits 40 --timeout 300 "${flags[@]}"
+  done
+done
+```
+
+Repeat the matrix with `--phase-timings` and a new output directory to
+enable Verible's internal timing logs and include their measurements in
+the JSON output. Keep these runs separate from uninstrumented end-to-end
+measurements because verbose logging adds overhead.
 
 Use `--typing-interval` to change the interval between queued incremental
 edits (default 0.05 seconds), and `--timeout` to increase the request
@@ -104,18 +131,23 @@ the polling interval. The source changes occur only in editor buffers.
 The generated files remain unchanged.
 
 Each result contains raw latency samples, median, p95, p99 and maximum,
-project size, options, server-reported version, correctness checks, and
-Linux peak resident memory (from `/proc/<pid>/status`). Server stderr is saved
-next to the JSON for diagnosis and any build/resolve/parse timings emitted
-by the binary. Internal phase timings require a build that enables the
-corresponding instrumentation. For credible p99 comparisons use at least
-100 samples across repeated runs, without running competing workloads.
-Initialisation and first-open are single observations per invocation.
+project size, options, server-reported version, executable SHA-256,
+correctness checks, and Linux peak resident memory (from
+`/proc/<pid>/status`). Server stderr is saved next to the JSON.
 
-The full Stage 0 baseline still requires running the optimised branch
-matrix and collecting separate internal parsing, symbol-building, resolution
-and checker timings. These tools provide the reproducible project and
-end-to-end workload for comparing implementations.
+With `--phase-timings` the runner enables `VERIBLE_VLOG_DETAIL=1` and
+extracts durations for parsing previously unparsed project files,
+symbol-table building, symbol resolution and instantiation checking.
+The parse file counts distinguish the initial project parse from later
+rebuilds using already-parsed files. The build and resolve samples also
+include temporary tables built by supported editor features. The checker
+timing is available with the Stage 0 `check-instantiations` change.
+Without this option the runner sets the verbosity to zero.
+For credible p99 comparisons use at least 100 samples across repeated
+runs, without running competing workloads. Initialisation and first-open
+are single observations per invocation.
+
+The Stage 0 baseline is recorded in [results/stage0](results/stage0/README.md).
 
 To check the original design with the standalone project tool, run from
 the generated project's directory:

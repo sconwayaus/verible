@@ -16,10 +16,13 @@
 """Measure LSP request latency against a generated benchmark project."""
 
 import argparse
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import queue
+import re
 import statistics
 import subprocess
 import threading
@@ -37,10 +40,12 @@ def position(text, marker, offset=0):
 class Client:
     """JSON-RPC over stdio with independently timestamped responses."""
 
-    def __init__(self, binary, server_args, project, log, timeout):
+    def __init__(self, binary, server_args, project, log, timeout, phase_timings):
+        environment = dict(os.environ, VERIBLE_VLOG_DETAIL="1" if phase_timings else "0",
+                           VERIBLE_LOGTHRESHOLD="0")
         self.process = subprocess.Popen(
             [str(binary), *server_args], cwd=project,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=environment,
         )
         self.timeout = timeout
         self.responses = queue.Queue()
@@ -182,6 +187,42 @@ def summarise(samples):
     }
 
 
+# Abseil formats durations with mixed units, for example 1m2.3s or 430us.
+def duration_ms(value):
+    if value == "0":
+        return 0.0
+    units = {"h": 3600000, "m": 60000, "s": 1000, "ms": 1,
+             "us": 0.001, "ns": 0.000001}
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|us|ns|h|m|s)", value)
+    if "".join(number + unit for number, unit in parts) != value:
+        raise ValueError(f"unrecognized duration: {value}")
+    return sum(float(number) * units[unit] for number, unit in parts)
+
+
+def read_phases(log_path):
+    patterns = {
+        "project_parse": r"VerilogSourceFile::Parse\(\) for (\d+) files: (\S+)",
+        "symbol_build": r"SymbolTable::Build\(\) took (\S+)",
+        "symbol_resolve": r"SymbolTable::Resolve took (\S+)",
+        "instantiation_check": r"CheckModuleInstantiations took (\S+)",
+    }
+    samples = {name: [] for name in patterns}
+    parsed_file_counts = []
+    with log_path.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            for name, pattern in patterns.items():
+                match = re.search(pattern, line)
+                if match:
+                    samples[name].append(duration_ms(match.groups()[-1]))
+                    if name == "project_parse":
+                        parsed_file_counts.append(int(match[1]))
+    return {
+        "measurements": {name: summarise(values) for name, values in samples.items()
+                         if values},
+        "project_parse_file_counts": parsed_file_counts,
+    }
+
+
 def benchmark(client, project, manifest, args):
     uri = (project / manifest["probe_file"]).as_uri()
     contents = (project / manifest["probe_file"]).read_text()
@@ -235,15 +276,17 @@ def benchmark(client, project, manifest, args):
 
     def go_to_definition(name):
         locations, elapsed = client.request("textDocument/definition", definition_params)
-        if not isinstance(locations, list) or not any(
-            location.get("uri") == target.as_uri()
-            and location.get("range", {}).get("start") == expected_location
-            for location in locations
+        expected_end = {**expected_location, "character":
+                        expected_location["character"] + len(definition["target_name"])}
+        if not isinstance(locations, list) or len(locations) != 1 or (
+            locations[0].get("uri") != target.as_uri()
+            or locations[0].get("range") != {"start": expected_location, "end": expected_end}
         ):
             raise RuntimeError(f"definition result did not reach {target}: {locations}")
         record(name, elapsed)
 
     go_to_definition("first_definition")
+    checks["definition"] = "passed"
     for _ in range(args.repetitions):
         go_to_definition("cached_definition")
 
@@ -337,7 +380,18 @@ def benchmark(client, project, manifest, args):
     else:
         checks["completion"] = "unsupported"
 
-    if args.expect_instantiation:
+    if args.expect_no_instantiation:
+        finding = manifest["instantiation"]
+        broken = contents.replace(finding["replace"], finding["with"], 1)
+        change(broken)
+        report, _ = client.request("textDocument/diagnostic", document)
+        if any(item.get("source") == "verible-instantiation"
+               for item in report.get("items", [])):
+            raise RuntimeError("instantiation diagnostics unexpectedly enabled")
+        change(contents)
+        barrier()
+        checks["instantiation"] = "disabled"
+    elif args.expect_instantiation:
         finding = manifest["instantiation"]
         broken = contents.replace(finding["replace"], finding["with"], 1)
         def wait_for_finding(expected, port, update):
@@ -422,7 +476,12 @@ def main():
     parser.add_argument("--typing-edits", type=int, default=12)
     parser.add_argument("--typing-interval", type=float, default=0.05)
     parser.add_argument("--timeout", type=float, default=180)
-    parser.add_argument("--expect-instantiation", action="store_true")
+    instantiation = parser.add_mutually_exclusive_group()
+    instantiation.add_argument("--expect-instantiation", action="store_true")
+    instantiation.add_argument("--expect-no-instantiation", action="store_true",
+                               help="verify an omitted port produces no instantiation warning")
+    parser.add_argument("--phase-timings", action="store_true",
+                        help="enable VLOG(1) and extract internal phase durations")
     args = parser.parse_args()
     if args.repetitions < 1 or args.typing_edits < 1 or args.typing_interval < 0 or args.timeout <= 0:
         parser.error("invalid repetition, typing or timeout settings")
@@ -434,16 +493,29 @@ def main():
         parser.error("output or log file already exists; choose a new path")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("x", encoding="utf-8") as log:
-        client = Client(binary, args.server_arg, project, log, args.timeout)
+        client = Client(binary, args.server_arg, project, log, args.timeout,
+                        args.phase_timings)
         completed = False
         try:
             data = benchmark(client, project, manifest, args)
             completed = True
         finally:
             client.close(graceful=completed)
+    if args.phase_timings:
+        data["phase_timings"] = read_phases(log_path)
+        required = {"project_parse", "symbol_build", "symbol_resolve"}
+        if args.expect_instantiation:
+            required.add("instantiation_check")
+        missing = required - data["phase_timings"]["measurements"].keys()
+        if missing:
+            data["checks"]["phase_timings"] = f"missing phases: {', '.join(sorted(missing))}"
+        else:
+            data["checks"]["phase_timings"] = "passed"
     data.update({
         "label": args.label, "server": str(binary), "server_args": args.server_arg,
+        "server_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "project": str(project), "manifest": manifest, "repetitions": args.repetitions,
+        "phase_timings_enabled": args.phase_timings,
         "typing_edits": args.typing_edits, "typing_interval_seconds": args.typing_interval,
     })
     with args.output.open("x", encoding="utf-8") as output:
@@ -454,7 +526,8 @@ def main():
               f"p95 {values['p95_ms']:.2f} ms")
     print("Checks:", data["checks"])
     print("Results:", args.output)
-    if any("unexpected result" in status for status in data["checks"].values()):
+    if any("unexpected result" in status or "missing phases" in status
+           for status in data["checks"].values()):
         raise SystemExit(1)
 
 
