@@ -1,0 +1,202 @@
+{
+  "server_info": {
+    "name": "Verible Verilog language server.",
+    "version": "v0.0-4322-gbbb99f01"
+  },
+  "peak_rss_kib_linux": 174348,
+  "checks": {
+    "definition": "passed",
+    "signature_help": "unsupported",
+    "inlay_hints": "unsupported",
+    "completion": "unsupported",
+    "instantiation": "disabled",
+    "phase_timings": "passed"
+  },
+  "measurements": {
+    "initialize": {
+      "samples_ms": [
+        11.24308499856852
+      ],
+      "median_ms": 11.24308499856852,
+      "p95_ms": 11.24308499856852,
+      "p99_ms": 11.24308499856852,
+      "max_ms": 11.24308499856852
+    },
+    "first_open_and_outline": {
+      "samples_ms": [
+        0.8681599865667522
+      ],
+      "median_ms": 0.8681599865667522,
+      "p95_ms": 0.8681599865667522,
+      "p99_ms": 0.8681599865667522,
+      "max_ms": 0.8681599865667522
+    },
+    "first_definition": {
+      "samples_ms": [
+        166.77405600785278
+      ],
+      "median_ms": 166.77405600785278,
+      "p95_ms": 166.77405600785278,
+      "p99_ms": 166.77405600785278,
+      "max_ms": 166.77405600785278
+    },
+    "cached_definition": {
+      "samples_ms": [
+        2.3391029972117394,
+        1.423020992660895,
+        1.713506004307419,
+        1.5552119875792414,
+        2.0401249930728227
+      ],
+      "median_ms": 1.713506004307419,
+      "p95_ms": 2.3391029972117394,
+      "p99_ms": 2.3391029972117394,
+      "max_ms": 2.3391029972117394
+    },
+    "edit_and_outline": {
+      "samples_ms": [
+        0.7739069988019764,
+        1.0163259867113084,
+        0.741026975447312,
+        0.7345119956880808,
+        0.7506409892812371
+      ],
+      "median_ms": 0.7506409892812371,
+      "p95_ms": 1.0163259867113084,
+      "p99_ms": 1.0163259867113084,
+      "max_ms": 1.0163259867113084
+    },
+    "definition_after_edit": {
+      "samples_ms": [
+        56.87496901373379,
+        59.06970598152839,
+        58.50726901553571,
+        61.011564976070076,
+        58.47456699120812
+      ],
+      "median_ms": 58.50726901553571,
+      "p95_ms": 61.011564976070076,
+      "p99_ms": 61.011564976070076,
+      "max_ms": 61.011564976070076
+    },
+    "typing_edit_and_outline": {
+      "samples_ms": [
+        0.5991279904264957,
+        0.8367700211238116,
+        0.847784016514197,
+        0.8065069850999862,
+        0.851443997817114,
+        0.9385849989484996,
+        0.8318969921674579,
+        0.8585859904997051,
+        0.8169689972419292,
+        0.8293369901366532,
+        0.8414119947701693,
+        0.8450500026810914
+      ],
+      "median_ms": 0.8390910079469904,
+      "p95_ms": 0.9385849989484996,
+      "p99_ms": 0.9385849989484996,
+      "max_ms": 0.9385849989484996
+    }
+  },
+  "phase_timings": {
+    "measurements": {
+      "project_parse": {
+        "samples_ms": [
+          113.634181,
+          0.07150100000000001,
+          0.059333,
+          0.055918,
+          0.058669,
+          0.056375
+        ],
+        "median_ms": 0.059001,
+        "p95_ms": 113.634181,
+        "p99_ms": 113.634181,
+        "max_ms": 113.634181
+      },
+      "symbol_build": {
+        "samples_ms": [
+          44.327868,
+          38.730755,
+          44.11743,
+          41.151413,
+          43.910661,
+          40.714304
+        ],
+        "median_ms": 42.531037,
+        "p95_ms": 44.327868,
+        "p99_ms": 44.327868,
+        "max_ms": 44.327868
+      },
+      "symbol_resolve": {
+        "samples_ms": [
+          6.295377,
+          5.977484,
+          6.157243,
+          7.105283,
+          7.564864,
+          6.351542
+        ],
+        "median_ms": 6.3234595,
+        "p95_ms": 7.564864,
+        "p99_ms": 7.564864,
+        "max_ms": 7.564864
+      }
+    },
+    "project_parse_file_counts": [
+      1474,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "label": "check-instantiations-off-opt-f1f43dde",
+  "server": "/tmp/verible-stage0-bin/check-instantiations/verible-verilog-ls",
+  "server_args": [],
+  "server_sha256": "158743cee5bbc4c45ad0039e4f047310c6e437a2efed2b827d710bc4ab7936f1",
+  "project": "/tmp/verible-stage0-projects/sv_100000",
+  "manifest": {
+    "target_lines": 100000,
+    "lines": 100034,
+    "source_files": 1475,
+    "modules": 1474,
+    "ports_per_module": 10,
+    "instances": 4776,
+    "top_module": "zz_bench_probe",
+    "probe_file": "zz_bench_probe.sv",
+    "definition": {
+      "position": {
+        "line": 15,
+        "character": 2
+      },
+      "target_file": "bench_group_05_00000.sv",
+      "target_name": "bench_group_05_00000"
+    },
+    "completion": {
+      "replace": ".result_o(result_0)",
+      "with": ".res",
+      "expected_label": "result_o"
+    },
+    "signature_help": {
+      "position": {
+        "line": 44,
+        "character": 40
+      },
+      "expected_name": "mix_word"
+    },
+    "instantiation": {
+      "replace": "    .mask_i(mask_i),\n",
+      "with": "",
+      "expected_code": "instantiation-omitted-port",
+      "port": "mask_i"
+    }
+  },
+  "repetitions": 5,
+  "phase_timings_enabled": true,
+  "typing_edits": 12,
+  "typing_interval_seconds": 0.05
+}
