@@ -66,6 +66,8 @@ VerilogLanguageServer::VerilogLanguageServer(bool push_diagnostic_notification,
           if (buffer_tracker) SendDiagnostics(uri, *buffer_tracker);
         });
   }
+  parsed_buffers_.AddChangeListener(
+      symbol_table_handler_.CreateBufferTrackerListener());
   SetRequestHandlers();
 }
 
@@ -84,6 +86,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
           {
               {"openClose", true},  // Want open/close events
               {"change", 2},        // Incremental updates
+              {"save", true},       // Save notifications
           },
       },
       {"codeActionProvider", true},               // Autofixes for lint errors
@@ -107,6 +110,24 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
 }
 
 void VerilogLanguageServer::SetRequestHandlers() {
+  dispatcher_.AddNotificationHandler(
+      "textDocument/didSave",
+      [this](const verible::lsp::DidSaveTextDocumentParams &p) {
+        symbol_table_handler_.ReloadDiskFile(
+            verible::lsp::LSPUriToPath(p.textDocument.uri));
+      });
+  dispatcher_.AddNotificationHandler(
+      "workspace/didChangeWatchedFiles", [this](const nlohmann::json &p) {
+        const auto changes = p.find("changes");
+        if (changes == p.end() || !changes->is_array()) return;
+        for (const auto &change : *changes) {
+          const auto uri = change.find("uri");
+          if (uri == change.end() || !uri->is_string()) continue;
+          symbol_table_handler_.ReloadDiskFile(
+              verible::lsp::LSPUriToPath(uri->get_ref<const std::string &>()));
+        }
+      });
+
   // Exchange of capabilities.
   dispatcher_.AddRequestHandler("initialize",
                                 [this](const nlohmann::json &params) {
@@ -255,10 +276,6 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
   std::shared_ptr<VerilogProject> proj = std::make_shared<VerilogProject>(
       proj_root, std::vector<std::string>(), "");
   symbol_table_handler_.SetProject(proj);
-
-  // Whenever an updated buffer in editor is available, update symbol table.
-  parsed_buffers_.AddChangeListener(
-      symbol_table_handler_.CreateBufferTrackerListener());
 }
 
 void VerilogLanguageServer::SendDiagnostics(

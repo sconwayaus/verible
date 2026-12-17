@@ -16,10 +16,12 @@
 #define VERIBLE_VERILOG_ANALYSIS_VERILOG_PROJECT_H_
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -156,6 +158,24 @@ class VerilogSourceFile {
 
   // Holds any diagostics for problems encountered finding/reading this file.
   absl::Status status_;
+
+  // Linux stat identity includes inode and change time, which detect
+  // timestamp-preserving replacements and in-place writes. On other
+  // platforms, verify contents directly.
+  struct DiskMetadata {
+    uint64_t device;
+    uint64_t inode;
+    int64_t size;
+    int64_t modified_seconds;
+    int64_t modified_nanoseconds;
+    int64_t changed_seconds;
+    int64_t changed_nanoseconds;
+    bool operator==(const DiskMetadata &) const = default;
+  };
+  static std::optional<DiskMetadata> ReadDiskMetadata(std::string_view path);
+  std::optional<DiskMetadata> disk_metadata_;
+  bool copy_disk_contents_ = false;
+  bool disk_read_attempted_ = false;
 
   // MemBock holding the file content so that it can be used in other contexts.
   std::shared_ptr<verible::MemBlock> content_;
@@ -318,7 +338,7 @@ class VerilogProject {
       std::string_view content_substring) const;
 
   // Returns relative path to the VerilogProject
-  std::string GetRelativePathToSource(std::string_view absolute_filepath);
+  std::string GetRelativePathToSource(std::string_view absolute_filepath) const;
 
   // Updates file from external source with an already parsed content.
   // (e.g. Language Server).
@@ -329,6 +349,28 @@ class VerilogProject {
   // (TODO: this is a fairly specific functionality; make this composed).
   void UpdateFileContents(std::string_view path,
                           const verilog::VerilogAnalyzer *parsed);
+
+  // Enable disk reconciliation for a long-lived editor project. Disk contents
+  // are owned copies, so an external write cannot invalidate parsed tokens.
+  void EnableFileTracking() { track_disk_files_ = true; }
+
+  // Reconcile registered disk files and include resolution. Open editor
+  // overlays are never replaced. Returns whether analysis must be invalidated.
+  bool RefreshDiskFiles();
+  // A watcher notification forces verification even when metadata matches.
+  void InvalidateDiskFile(std::string_view path);
+  void BeginIncludeScan();
+  void FinishIncludeScan();
+  bool IsIncludeOnly(std::string_view key) const {
+    return include_only_files_.count(key) != 0;
+  }
+  std::string ResolveIncludePath(std::string_view filename) const;
+  const std::vector<std::string> &IncludePaths() const {
+    return include_paths_;
+  }
+  void SetIncludePaths(const std::vector<std::string> &paths) {
+    include_paths_ = paths;
+  }
 
   // Adds include directory to the project
   void AddIncludePath(std::string_view includepath) {
@@ -372,6 +414,11 @@ class VerilogProject {
   // The sequence of directories from which to search for `included files.
   // These can be absolute, or relative to the process's working directory.
   std::vector<std::string> include_paths_;
+
+  bool track_disk_files_ = false;
+  std::set<std::string, std::less<>> disk_files_;
+  std::set<std::string, std::less<>> include_only_files_;
+  std::map<std::string, std::string> include_resolutions_;
 
   // Set of opened files, keyed by referenced (not resolved) filename.
   NameToFileMap files_;

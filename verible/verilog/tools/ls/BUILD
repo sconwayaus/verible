@@ -208,6 +208,7 @@ cc_test(
         "//verible/common/lsp:lsp-protocol",
         "//verible/common/lsp:lsp-text-buffer",
         "//verible/common/util:file-util",
+        "//verible/verilog/analysis:symbol-table",
         "//verible/verilog/analysis:verilog-project",
         "@abseil-cpp//absl/status",
         "@googletest//:gtest",

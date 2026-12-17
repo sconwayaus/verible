@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,13 @@ EditTextBuffer::EditTextBuffer(std::string_view initial_text) {
   ReplaceDocument(initial_text);
 }
 
+bool EditTextBuffer::UpdateClientVersion(std::optional<int> version) {
+  if (!version) return true;
+  if (client_version_ && *version <= *client_version_) return false;
+  client_version_ = version;
+  return true;
+}
+
 void EditTextBuffer::ApplyChanges(
     const std::vector<TextDocumentContentChangeEvent> &cc) {
   for (const auto &c : cc) ApplyChange(c);
@@ -43,7 +51,11 @@ bool EditTextBuffer::ApplyChange(const TextDocumentContentChangeEvent &c) {
     return true;
   }
 
-  if (c.range.end.line >= static_cast<int>(lines_.size())) {
+  if (c.range.start.line < 0 || c.range.end.line < c.range.start.line ||
+      c.range.start.character < 0 || c.range.end.character < 0 ||
+      c.range.end.line > static_cast<int>(lines_.size()))
+    return false;
+  if (c.range.end.line == static_cast<int>(lines_.size())) {
     lines_.emplace_back(new std::string(""));
   }
 
@@ -74,6 +86,7 @@ bool EditTextBuffer::ApplyChange(const TextDocumentContentChangeEvent &c) {
 
 void EditTextBuffer::ReplaceDocument(std::string_view content) {
   document_length_ = content.length();
+  lines_.clear();
   if (content.empty()) return;
   lines_ = GenerateLines(content);
 }
@@ -151,6 +164,9 @@ void BufferCollection::didOpenEvent(const DidOpenTextDocumentParams &o) {
   auto inserted = buffers_.insert({o.textDocument.uri, nullptr});
   if (inserted.second) {
     inserted.first->second.reset(new EditTextBuffer(o.textDocument.text));
+    if (o.textDocument.has_version) {
+      inserted.first->second->UpdateClientVersion(o.textDocument.version);
+    }
     inserted.first->second->set_last_global_version(++global_version_);
     if (change_listener_) {
       change_listener_(o.textDocument.uri, inserted.first->second.get());
@@ -159,6 +175,8 @@ void BufferCollection::didOpenEvent(const DidOpenTextDocumentParams &o) {
 }
 
 void BufferCollection::didCloseEvent(const DidCloseTextDocumentParams &o) {
+  if (!buffers_.count(o.textDocument.uri)) return;
+  ++global_version_;
   if (change_listener_) {
     // Let's call the callback first in case our users still have a dangling
     // reference.
@@ -171,6 +189,10 @@ void BufferCollection::didChangeEvent(const DidChangeTextDocumentParams &o) {
   auto found = buffers_.find(o.textDocument.uri);
   if (found == buffers_.end()) return;
   EditTextBuffer *const buffer = found->second.get();
+  if (o.textDocument.has_version &&
+      !buffer->UpdateClientVersion(o.textDocument.version)) {
+    return;
+  }
   buffer->ApplyChanges(o.contentChanges);
   buffer->set_last_global_version(++global_version_);
   if (change_listener_) change_listener_(o.textDocument.uri, buffer);

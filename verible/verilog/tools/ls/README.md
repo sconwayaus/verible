@@ -50,6 +50,14 @@ find . -name "*.sv" -o -name "*.svh" -o -name "*.v" | sort > verible.filelist
 The paths in the `verible.filelist` can be either relative to the location of the file or absolute.
 It is possible to change the default name of the filelist with the `--file_list_path <new-file-name>` flag.
 
+Open documents use the editor's current contents, including unsaved edits.
+The server accepts save and watched-file notifications and checks source files,
+includes, and the file list for external changes before project symbol analysis.
+Closing a document restores its disk contents if it is listed in the project.
+An unlisted document is removed from project-wide analysis on close unless it
+is referenced by an include. Relative `+incdir+` entries are resolved from the
+file list's directory.
+
 ### Project Root
 The Language Server looks for the `verible.filelist` file in the project root.
 

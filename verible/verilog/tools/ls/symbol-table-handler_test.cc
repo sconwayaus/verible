@@ -27,6 +27,7 @@
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/lsp/lsp-text-buffer.h"
 #include "verible/common/util/file-util.h"
+#include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 
@@ -481,6 +482,129 @@ TEST_F(SymbolTableHandlerTest, UpdateWithUnparseableEditorContentRegression) {
   // ... back to a valid parsed file. This replaces the previously broken file.
   a_buffer.set_last_global_version(3);
   parsed_buffers.GetSubscriptionCallback()(uri, &a_buffer);
+}
+
+TEST_F(SymbolTableHandlerTest, ReconcileDiskAndFileListChanges) {
+  const verible::file::testing::ScopedTestFile filelist(sources_dir, "a.sv\n",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile module(
+      sources_dir, "module original; endmodule\n", "a.sv");
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}));
+  auto has = [&](std::string_view name) {
+    const auto &root = handler.GetResolvedSymbolTable()->Root();
+    return root.Find(name) != root.Children().end();
+  };
+
+  EXPECT_TRUE(has("original"));
+  const auto revision = handler.project_revision();
+  EXPECT_TRUE(has("original"));
+  EXPECT_EQ(handler.project_revision(), revision);
+  const auto timestamp = std::filesystem::last_write_time(module.filename());
+  ASSERT_TRUE(verible::file::SetContents(module.filename(),
+                                         "module replaced; endmodule\n")
+                  .ok());
+  std::filesystem::last_write_time(module.filename(), timestamp);
+  EXPECT_TRUE(has("replaced"));
+  EXPECT_FALSE(has("original"));
+  EXPECT_GT(handler.project_revision(), revision);
+
+  const auto renamed = verible::file::JoinPath(sources_dir, "b.sv");
+  std::filesystem::rename(module.filename(), renamed);
+  EXPECT_FALSE(has("replaced"));
+  ASSERT_TRUE(verible::file::SetContents(filelist.filename(), "b.sv\n").ok());
+  EXPECT_TRUE(has("replaced"));
+  ASSERT_TRUE(verible::file::SetContents(filelist.filename(), "").ok());
+  EXPECT_FALSE(has("replaced"));
+  std::filesystem::remove(filelist.filename());
+  EXPECT_FALSE(has("replaced"));
+  ASSERT_TRUE(verible::file::SetContents(filelist.filename(), "b.sv\n").ok());
+  EXPECT_TRUE(has("replaced"));
+  std::filesystem::remove(renamed);
+  EXPECT_FALSE(has("replaced"));
+  ASSERT_TRUE(
+      verible::file::SetContents(renamed, "module created; endmodule\n").ok());
+  EXPECT_TRUE(has("created"));
+  std::filesystem::remove(renamed);
+}
+
+TEST_F(SymbolTableHandlerTest, OpenBufferOverridesDiskUntilClose) {
+  const verible::file::testing::ScopedTestFile module(
+      sources_dir, "module disk; endmodule\n", "a.sv");
+  const verible::file::testing::ScopedTestFile filelist(
+      sources_dir, module.filename() + "\n", "verible.filelist");
+  BufferTrackerContainer buffers;
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}));
+  buffers.AddChangeListener(handler.CreateBufferTrackerListener());
+  auto has = [&](std::string_view name) {
+    const auto &root = handler.GetResolvedSymbolTable()->Root();
+    return root.Find(name) != root.Children().end();
+  };
+  auto editor_path = std::filesystem::path(module.filename()).generic_string();
+#ifdef _WIN32
+  editor_path.replace(editor_path.size() - 4, 4, "A.SV");
+#endif
+  const auto uri = verible::lsp::PathToLSPUri(editor_path);
+  verible::lsp::EditTextBuffer editor("module unsaved; endmodule\n");
+  editor.set_last_global_version(1);
+  buffers.GetSubscriptionCallback()(uri, &editor);
+  EXPECT_TRUE(has("unsaved"));
+  EXPECT_FALSE(has("disk"));
+  ASSERT_TRUE(
+      verible::file::SetContents(module.filename(), "module saved; endmodule\n")
+          .ok());
+  handler.ReloadDiskFile(module.filename());
+  EXPECT_TRUE(has("unsaved"));
+  EXPECT_FALSE(has("saved"));
+  buffers.GetSubscriptionCallback()(uri, nullptr);
+  EXPECT_FALSE(has("unsaved"));
+  EXPECT_TRUE(has("saved"));
+
+  verible::lsp::EditTextBuffer reopened("module reopened; endmodule\n");
+  reopened.set_last_global_version(2);
+  buffers.GetSubscriptionCallback()(uri, &reopened);
+  EXPECT_TRUE(has("reopened"));
+  EXPECT_FALSE(has("saved"));
+  buffers.GetSubscriptionCallback()(uri, nullptr);
+}
+
+TEST_F(SymbolTableHandlerTest, ReconcileIncludesAndSearchPaths) {
+  const verible::file::testing::ScopedTestFile source(
+      sources_dir, "`include \"definitions.svh\"\n", "a.sv");
+  const auto incdir = verible::file::JoinPath(sources_dir, "headers");
+  ASSERT_TRUE(verible::file::CreateDir(incdir).ok());
+  const verible::file::testing::ScopedTestFile filelist(
+      sources_dir, "a.sv\n+incdir+headers\n", "verible.filelist");
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}));
+  auto has = [&](std::string_view name) {
+    const auto &root = handler.GetResolvedSymbolTable()->Root();
+    return root.Find(name) != root.Children().end();
+  };
+
+  EXPECT_FALSE(has("header"));
+  {
+    const verible::file::testing::ScopedTestFile header(
+        incdir, "module header; endmodule\n", "definitions.svh");
+    EXPECT_TRUE(has("header"));
+    ASSERT_TRUE(verible::file::SetContents(header.filename(),
+                                           "module changed; endmodule\n")
+                    .ok());
+    EXPECT_TRUE(has("changed"));
+    EXPECT_FALSE(has("header"));
+    ASSERT_TRUE(verible::file::SetContents(filelist.filename(), "a.sv\n").ok());
+    EXPECT_FALSE(has("changed"));
+    ASSERT_TRUE(verible::file::SetContents(filelist.filename(),
+                                           "a.sv\n+incdir+headers\n")
+                    .ok());
+    EXPECT_TRUE(has("changed"));
+  }
+  EXPECT_FALSE(has("changed"));
+  std::filesystem::remove(incdir);
 }
 
 TEST_F(SymbolTableHandlerTest, MissingVerilogProject) {

@@ -2472,6 +2472,7 @@ static void ParseFileAndBuildSymbolTable(
 void SymbolTable::Build(std::vector<absl::Status> *diagnostics) {
   const absl::Time start = absl::Now();
   for (auto &translation_unit : *project_) {
+    if (project_->IsIncludeOnly(translation_unit.first)) continue;
     ParseFileAndBuildSymbolTable(translation_unit.second.get(), this, project_,
                                  diagnostics);
   }
