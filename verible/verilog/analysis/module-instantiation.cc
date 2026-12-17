@@ -25,12 +25,15 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/str_cat.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "verible/common/text/concrete-syntax-leaf.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
 #include "verible/common/text/tree-utils.h"
+#include "verible/common/util/logging.h"
 #include "verible/common/util/map-tree.h"
 #include "verible/verilog/CST/declaration.h"
 #include "verible/verilog/CST/module.h"
@@ -493,6 +496,7 @@ class InstanceCheck {
 
 std::vector<ModuleInstantiationDiagnostic> CheckModuleInstantiations(
     const SymbolTable &table, const ModuleInstantiationOptions &options) {
+  const absl::Time start = absl::Now();
   absl::flat_hash_map<const SymbolTableNode *, Signature> signatures;
   std::vector<ModuleInstantiationDiagnostic> findings;
   table.Root().ApplyPreOrder([&](const SymbolTableNode &instance) {
@@ -524,6 +528,7 @@ std::vector<ModuleInstantiationDiagnostic> CheckModuleInstantiations(
                                return key(a) == key(b);
                              }),
                  findings.end());
+  VLOG(1) << "CheckModuleInstantiations took " << (absl::Now() - start);
   return findings;
 }
 

@@ -260,7 +260,14 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RefreshInstantiationDiagnostics) {
   ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child)));
   EXPECT_FALSE(caller_findings().first);
 
+  const auto configure = [&](const json &options) {
+    send_notification(
+        "workspace/didChangeConfiguration",
+        {{"settings", {{"verible", {{"instantiationChecks", options}}}}}});
+  };
   change(child_uri, child_with_input);
+  EXPECT_FALSE(caller_findings().first);
+  configure({{"enabled", true}});
   const auto missing = caller_findings();
   ASSERT_TRUE(missing.first);
   ASSERT_EQ(missing.second.size(), 1);
@@ -287,16 +294,11 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RefreshInstantiationDiagnostics) {
 
   change(caller_uri, open_caller);
   ASSERT_EQ(caller_findings().second.size(), 1);
-  const auto configure = [&](const json &options) {
-    send_notification(
-        "workspace/didChangeConfiguration",
-        {{"settings", {{"verible", {{"instantiationChecks", options}}}}}});
-  };
-  configure({{"omittedInput", false}});
+  configure({{"enabled", true}, {"omittedInput", false}});
   auto direction_disabled = caller_findings();
   EXPECT_TRUE(direction_disabled.first);
   EXPECT_TRUE(direction_disabled.second.empty());
-  configure({{"omittedInput", true}});
+  configure({{"enabled", true}, {"omittedInput", true}});
   ASSERT_EQ(caller_findings().second.size(), 1);
   configure({{"enabled", false}});
   auto disabled = caller_findings();

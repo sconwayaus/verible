@@ -47,7 +47,7 @@ ABSL_FLAG(bool, variables_in_outline, true,
 ABSL_FLAG(bool, lsp_enable_hover, false,
           "Enable hover mode, which is experimental right now");
 
-ABSL_FLAG(bool, lsp_check_instantiations, true,
+ABSL_FLAG(bool, lsp_check_instantiations, false,
           "Publish module instantiation diagnostics.");
 ABSL_FLAG(bool, instantiation_omitted_input, true,
           "Report omitted input and interface ports in module instantiation "
