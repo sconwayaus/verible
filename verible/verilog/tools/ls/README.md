@@ -158,8 +158,10 @@ verible-verilog-ls --rules=+line-length=length:80,-no-tabs
 
 ### Module instantiation diagnostics
 
-The language server checks module instantiations by default and publishes the
-findings alongside syntax and lint diagnostics. Set up `verible.filelist`
+Enable module instantiation diagnostics with
+`--lsp_check_instantiations=true` to publish findings alongside syntax and
+lint diagnostics. These checks are opt-in because resolving the project on
+each edit can delay editor requests. Set up `verible.filelist`
 to discover declarations across files. Edits to open declarations, including
 unsaved changes, refresh diagnostics for open callers. Clients can also send
 `workspace/didChangeWatchedFiles` for indexed source files that change on
@@ -172,6 +174,7 @@ omitted output ports.
 ```json
 {
   "verible.arguments": [
+    "--lsp_check_instantiations=true",
     "--instantiation_omitted_input=true",
     "--instantiation_omitted_output=true",
     "--instantiation_omitted_inout=false"
@@ -179,8 +182,9 @@ omitted output ports.
 }
 ```
 
-The defaults are input enabled, output disabled and inout disabled. Pass
-`--nolsp_check_instantiations` to disable all instantiation diagnostics.
+When checks are enabled, the defaults are input enabled, output disabled
+and inout disabled. The standalone project command remains available for
+full-project checks.
 Explicitly empty input connections are independent of the direction options.
 
 A client that updates configuration without restarting the server can send

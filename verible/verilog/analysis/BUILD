@@ -486,6 +486,7 @@ cc_library(
         "//verible/common/text:text-structure",
         "//verible/common/text:token-info",
         "//verible/common/text:tree-utils",
+        "//verible/common/util:logging",
         "//verible/common/util:map-tree",
         "//verible/verilog/CST:declaration",
         "//verible/verilog/CST:module",
@@ -497,6 +498,7 @@ cc_library(
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/time",
     ],
 )
 
