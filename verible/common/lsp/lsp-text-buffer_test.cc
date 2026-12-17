@@ -34,6 +34,16 @@ TEST(TextBufferTest, RecreateEmptyFile) {
   });
 }
 
+TEST(TextBufferTest, ReplaceWithEmptyThenInsert) {
+  EditTextBuffer buffer("previous\ncontent\n");
+  EXPECT_TRUE(buffer.ApplyChange({.text = ""}));
+  EXPECT_EQ(buffer.lines(), 0);
+  EXPECT_TRUE(buffer.ApplyChange(
+      {.range = {{0, 0}, {0, 0}}, .has_range = true, .text = "new"}));
+  buffer.RequestContent(
+      [](std::string_view content) { EXPECT_EQ(content, "new"); });
+}
+
 TEST(TextBufferTest, RequestParticularLine) {
   EditTextBuffer buffer("foo\nbar\nbaz\n");
   ASSERT_EQ(buffer.lines(), 3);
@@ -438,6 +448,41 @@ TEST(BufferCollection, SimulateDocumentLifecycleThroughRPC) {
   // No document open anymore
   EXPECT_EQ(collection.size(), 0);
   EXPECT_EQ(change_callback_called, 3);
+}
+
+TEST(BufferCollectionTest, OrderedVersionedChangesAndReopen) {
+  JsonRpcDispatcher dispatcher([](std::string_view) {});
+  BufferCollection collection(&dispatcher);
+  std::string content;
+  collection.SetChangeListener([&](const std::string &,
+                                   const EditTextBuffer *buffer) {
+    if (buffer)
+      buffer->RequestContent([&](std::string_view text) { content = text; });
+  });
+  dispatcher.DispatchMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen",
+      "params":{"textDocument":{"uri":"file:///a.sv","version":5,"text":"abc"}}})");
+  dispatcher.DispatchMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didChange",
+      "params":{"textDocument":{"uri":"file:///a.sv","version":6},
+      "contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"text":"XY"},
+      {"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":4}},"text":"Z"}]}})");
+  EXPECT_EQ(content, "aXYZ");
+  const auto version = collection.global_version();
+  dispatcher.DispatchMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didChange",
+      "params":{"textDocument":{"uri":"file:///a.sv","version":5},
+      "contentChanges":[{"text":"old"}]}})");
+  EXPECT_EQ(content, "aXYZ");
+  EXPECT_EQ(collection.global_version(), version);
+  dispatcher.DispatchMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didClose",
+      "params":{"textDocument":{"uri":"file:///a.sv"}}})");
+  EXPECT_GT(collection.global_version(), version);
+  dispatcher.DispatchMessage(
+      R"({"jsonrpc":"2.0","method":"textDocument/didOpen",
+      "params":{"textDocument":{"uri":"file:///a.sv","version":1,"text":"reopened"}}})");
+  EXPECT_EQ(content, "reopened");
 }
 
 }  // namespace lsp

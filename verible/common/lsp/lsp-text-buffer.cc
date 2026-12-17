@@ -51,7 +51,11 @@ bool EditTextBuffer::ApplyChange(const TextDocumentContentChangeEvent &c) {
     return true;
   }
 
-  if (c.range.end.line >= static_cast<int>(lines_.size())) {
+  if (c.range.start.line < 0 || c.range.end.line < c.range.start.line ||
+      c.range.start.character < 0 || c.range.end.character < 0 ||
+      c.range.end.line > static_cast<int>(lines_.size()))
+    return false;
+  if (c.range.end.line == static_cast<int>(lines_.size())) {
     lines_.emplace_back(new std::string(""));
   }
 
@@ -177,6 +181,8 @@ void BufferCollection::didOpenEvent(const DidOpenTextDocumentParams &o) {
 }
 
 void BufferCollection::didCloseEvent(const DidCloseTextDocumentParams &o) {
+  if (!buffers_.count(o.textDocument.uri)) return;
+  ++global_version_;
   if (change_listener_) {
     // Let's call the callback first in case our users still have a dangling
     // reference.

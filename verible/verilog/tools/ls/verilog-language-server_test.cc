@@ -263,6 +263,8 @@ TEST_F(VerilogLanguageServerTest, InitializeRequest) {
   EXPECT_EQ(response["result"]["serverInfo"]["name"],
             "Verible Verilog language server.")
       << "Invalid Language Server name";
+  EXPECT_EQ(response["result"]["capabilities"]["textDocumentSync"]["save"],
+            true);
 }
 
 static std::string DidOpenRequest(std::string_view name,
@@ -2366,6 +2368,48 @@ TEST_F(VerilogLanguageServerSymbolTableTest,
   CheckDefinitionResponseSingleDefinition(
       response_b, 2, {.line = 1, .column = 9}, {.line = 1, .column = 13},
       module_a_uri);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, WatchedFileAndSaveNotifications) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "a.sv\nb.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile module_a(root_dir,
+                                                        kSampleModuleA, "a.sv");
+  const verible::file::testing::ScopedTestFile module_b(root_dir,
+                                                        kSampleModuleB, "b.sv");
+  const auto a_uri = PathToLSPUri(module_a.filename());
+  const auto b_uri = PathToLSPUri(module_b.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(b_uri, kSampleModuleB)));
+  GetResponse();
+  ASSERT_OK(SendRequest(DefinitionRequest(b_uri, 2, 4, 14)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2,
+                                          {.line = 1, .column = 9},
+                                          {.line = 1, .column = 13}, a_uri);
+
+  ASSERT_OK(verible::file::SetContents(
+      module_a.filename(), std::string("\n") + std::string(kSampleModuleA)));
+  ASSERT_OK(SendRequest(
+      (json{{"jsonrpc", "2.0"},
+            {"method", "workspace/didChangeWatchedFiles"},
+            {"params", {{"changes", {{{"uri", a_uri}, {"type", 2}}}}}}})
+          .dump()));
+  EXPECT_TRUE(GetResponse().empty());
+  ASSERT_OK(SendRequest(DefinitionRequest(b_uri, 3, 4, 14)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3,
+                                          {.line = 2, .column = 9},
+                                          {.line = 2, .column = 13}, a_uri);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(a_uri, kSampleModuleA)));
+  GetResponse();
+  ASSERT_OK(SendRequest((json{{"jsonrpc", "2.0"},
+                              {"method", "textDocument/didSave"},
+                              {"params", {{"textDocument", {{"uri", a_uri}}}}}})
+                            .dump()));
+  EXPECT_TRUE(GetResponse().empty());
+  ASSERT_OK(SendRequest(DefinitionRequest(b_uri, 4, 4, 14)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {.line = 1, .column = 9},
+                                          {.line = 1, .column = 13}, a_uri);
 }
 
 // Check textDocument/definition request where we want definition of a symbol

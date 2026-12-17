@@ -122,21 +122,31 @@ std::string FindFileList(std::string_view current_dir) {
   if (auto status = verible::file::UpwardFileSearch(
           current_dir, absl::GetFlag(FLAGS_file_list_path), &projectpath);
       !status.ok()) {
-    LOG(INFO) << "Could not find " << absl::GetFlag(FLAGS_file_list_path)
-              << " file in the project root (" << current_dir
-              << "):  " << status;
+    VLOG(1) << "Could not find " << absl::GetFlag(FLAGS_file_list_path)
+            << " file in the project root (" << current_dir << "):  " << status;
     return "";
   }
-  LOG(INFO) << "Found file list under " << projectpath;
+  VLOG(1) << "Found file list under " << projectpath;
   return projectpath;
 }
 
 void SymbolTableHandler::SetProject(
     const std::shared_ptr<VerilogProject> &project) {
+  symbol_table_.reset();
   curr_project_ = project;
-  files_dirty_ = true;
+  filelist_path_.clear();
+  filelist_content_.reset();
+  filelist_has_missing_entries_ = false;
+  listed_files_.clear();
+  open_files_.clear();
+  base_include_paths_.clear();
+  Invalidate();
+  if (curr_project_) {
+    curr_project_->EnableFileTracking();
+    base_include_paths_ = curr_project_->IncludePaths();
+    ReconcileProject();
+  }
   ResetSymbolTable();
-  if (curr_project_) LoadProjectFileList(curr_project_->TranslationUnitRoot());
 }
 
 void SymbolTableHandler::ResetSymbolTable() {
@@ -165,11 +175,18 @@ std::vector<absl::Status> SymbolTableHandler::BuildProjectSymbolTable() {
   if (!curr_project_) {
     return {absl::UnavailableError("VerilogProject is not set")};
   }
+  ReconcileProject();
+  return RebuildSymbolTable();
+}
+
+std::vector<absl::Status> SymbolTableHandler::RebuildSymbolTable() {
   ResetSymbolTable();
+  curr_project_->BeginIncludeScan();
   ParseProjectFiles();
 
   std::vector<absl::Status> buildstatus;
   symbol_table_->Build(&buildstatus);
+  curr_project_->FinishIncludeScan();
   symbol_table_->Resolve(&buildstatus);
   LogFullIfVLog(buildstatus);
 
@@ -178,88 +195,85 @@ std::vector<absl::Status> SymbolTableHandler::BuildProjectSymbolTable() {
 }
 
 bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
-  VLOG(1) << __FUNCTION__;
   if (!curr_project_) return false;
-  if (filelist_path_.empty()) {
-    // search for FileList file up the directory hierarchy
-    std::string projectpath = FindFileList(current_dir);
-    if (projectpath.empty()) {
-      filelist_path_ = "";
-      last_filelist_update_ = {};
+  const std::string projectpath = FindFileList(current_dir);
+  std::optional<std::string> content;
+  if (!projectpath.empty()) {
+    auto read = verible::file::GetContentAsString(projectpath);
+    if (read.ok()) content = std::move(*read);
+  }
+
+  const bool filelist_changed =
+      projectpath != filelist_path_ || content != filelist_content_;
+  if (!filelist_changed && !filelist_has_missing_entries_) {
+    return content.has_value();
+  }
+  FileList filelist;
+  if (content) {
+    auto status = AppendFileListFromContent(projectpath, *content, &filelist);
+    if (!status.ok()) {
+      LOG(WARNING) << status;
       return false;
     }
-    filelist_path_ = projectpath;
   }
-
-  std::error_code error;
-  const auto modified = std::filesystem::last_write_time(filelist_path_, error);
-  if (error) {
-    filelist_path_.clear();
-    last_filelist_update_.reset();
-    return false;
-  }
-  if (last_filelist_update_ == modified) {
-    // filelist file is unchanged, keeping it
-    return true;
-  }
-
-  VLOG(1) << "Updating the filelist";
-  // fill the FileList object
-  FileList filelist;
-  if (absl::Status status = AppendFileListFromFile(filelist_path_, &filelist);
-      !status.ok()) {
-    // if failed to parse
-    LOG(WARNING) << "Failed to parse file list in " << filelist_path_ << ":  "
-                 << status;
-    filelist_path_ = "";
-    last_filelist_update_ = {};
-    return false;
-  }
-
-  // add directory containing filelist to includes
-  // TODO (glatosinski): should we do this?
-  const std::string_view filelist_dir = verible::file::Dirname(filelist_path_);
-  curr_project_->AddIncludePath(filelist_dir, /*configured=*/false);
-  VLOG(1) << "Adding \"" << filelist_dir << "\" to include directories";
-  // update include directories in project
-  curr_project_->AddIncludePath(".", /*configured=*/false);
-  for (const auto &incdir : filelist.preprocessing.include_dirs) {
-    VLOG(1) << "Adding include path:  " << incdir;
-    curr_project_->AddIncludePath(incdir);
-  }
-
-  // Add files from file list to the project
-  VLOG(1) << "Resolving " << filelist.file_paths.size() << " files.";
-  int actually_opened = 0;
-  const absl::Time start = absl::Now();
-  for (const auto &file_in_project : filelist.file_paths) {
-    const std::string canonicalized =
-        std::filesystem::path(file_in_project).lexically_normal().string();
-    // Use the same project-relative key as UpdateFileContents(), even for
-    // absolute file-list entries, so an editor overlay replaces the disk file.
-    const std::string path = verible::file::JoinPath(
-        curr_project_->TranslationUnitRoot(), canonicalized);
-    absl::StatusOr<VerilogSourceFile *> source =
-        curr_project_->OpenTranslationUnit(
-            curr_project_->GetRelativePathToSource(path));
-    if (!source.ok()) source = curr_project_->OpenIncludedFile(canonicalized);
-    if (!source.ok()) {
-      VLOG(1) << "File included in " << filelist_path_
-              << " not found:  " << canonicalized << ":  " << source.status();
-      continue;
+  std::vector<std::string> include_paths = base_include_paths_;
+  auto configured = base_include_paths_;
+  const auto dir = std::filesystem::path(projectpath).parent_path().string();
+  if (content) {
+    include_paths.emplace_back(dir);
+    include_paths.emplace_back(".");
+    for (const auto &incdir : filelist.preprocessing.include_dirs) {
+      if (incdir == ".") continue;
+      include_paths.push_back(incdir);
+      configured.push_back(incdir);
     }
-    ++actually_opened;
+    // Fall back to paths relative to the file list after configured paths.
+    for (const auto &incdir : filelist.preprocessing.include_dirs) {
+      if (incdir == "." || std::filesystem::path(incdir).is_absolute())
+        continue;
+      const auto path = verible::file::JoinPath(dir, incdir);
+      configured.push_back(path);
+      if (std::find(include_paths.begin(), include_paths.end(), path) ==
+          include_paths.end())
+        include_paths.push_back(path);
+    }
   }
 
-  // It could be that we just (re-) opened all the exactly same files, so
-  // setting files_dirty_ here might overstate it. However, good conservative
-  // estimate.
-  files_dirty_ |= (actually_opened > 0);
-  last_filelist_update_ = modified;
+  if (filelist_changed) {
+    Invalidate();
+    curr_project_->SetIncludePaths(include_paths, configured);
+    filelist_path_ = projectpath;
+    filelist_content_ = std::move(content);
+  }
 
-  VLOG(1) << "Successfully opened " << actually_opened
-          << " files from file-list: " << (absl::Now() - start);
-  return true;
+  filelist_has_missing_entries_ = false;
+  std::set<std::string> listed;
+  for (const auto &entry : filelist.file_paths) {
+    auto path = verible::file::JoinPath(dir, entry);
+    auto key = curr_project_->GetRelativePathToSource(path);
+    std::error_code error;
+    if (!open_files_.count(key) &&
+        !std::filesystem::is_regular_file(path, error)) {
+      filelist_has_missing_entries_ = true;
+      const auto include =
+          curr_project_->ResolveIncludePath(entry, false).value_or("");
+      if (!include.empty()) {
+        path = include;
+        key = curr_project_->GetRelativePathToSource(path);
+      }
+    }
+    if (listed.insert(key).second && !listed_files_.count(key)) {
+      (void)curr_project_->OpenTranslationUnit(path);
+    }
+  }
+  for (const auto &key : listed_files_) {
+    if (!listed.count(key) && !open_files_.count(key)) {
+      curr_project_->RemoveRegisteredFile(key);
+    }
+  }
+  if (listed != listed_files_) Invalidate();
+  listed_files_ = std::move(listed);
+  return filelist_content_.has_value();
 }
 
 static const SymbolTableNode *ScanSymbolTreeForDefinitionReferenceComponents(
@@ -1303,7 +1317,7 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
   const auto call = FindSubroutineCall(recovered_text, cursor);
   if (!call) return std::nullopt;
 
-  LoadProjectFileList(curr_project_->TranslationUnitRoot());
+  ReconcileProject();
   const auto relative = curr_project_->GetRelativePathToSource(path);
   ParsedVerilogSourceFile replacement(relative, path, *recovered);
   SymbolTable temporary_table(curr_project_.get());
@@ -1615,7 +1629,7 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
       retry_as_statement = true;
     }
   } else {
-    LoadProjectFileList(curr_project_->TranslationUnitRoot());
+    ReconcileProject();
   }
 
   // Fill in the member in a temporary copy so the CST supplies the receiver,
@@ -1831,8 +1845,18 @@ SymbolTableHandler::GetPackageQualificationEdits(
 }
 
 void SymbolTableHandler::Prepare() {
+  if (!curr_project_) return;
+  ReconcileProject();
+  if (files_dirty_) RebuildSymbolTable();
+}
+
+void SymbolTableHandler::ReconcileProject() {
+  if (!curr_project_) return;
+  if (curr_project_->RefreshDiskFiles()) {
+    Invalidate();
+    filelist_has_missing_entries_ = true;
+  }
   LoadProjectFileList(curr_project_->TranslationUnitRoot());
-  if (files_dirty_) BuildProjectSymbolTable();
 }
 
 std::optional<verible::TokenInfo>
@@ -1936,7 +1960,7 @@ std::vector<verible::lsp::DocumentLink> SymbolTableHandler::FindIncludeLinks(
   if (!buffer) return links;
   const auto &text = buffer->parser().Data();
   if (!text.SyntaxTree()) return links;
-  LoadProjectFileList(curr_project_->TranslationUnitRoot());
+  ReconcileProject();
   for (const auto &include : FindAllPreprocessorInclude(*text.SyntaxTree())) {
     const auto *leaf = GetFileFromPreprocessorInclude(*include.match);
     if (!leaf) continue;
@@ -2149,21 +2173,37 @@ const SymbolTable *SymbolTableHandler::GetResolvedSymbolTable() {
   return symbol_table_.get();
 }
 
+void SymbolTableHandler::Invalidate() {
+  ++project_revision_;
+  files_dirty_ = true;
+}
+
 bool SymbolTableHandler::ReloadDiskFile(std::string_view path) {
   if (!curr_project_ || path.empty()) return false;
-  const auto key = curr_project_->GetRelativePathToSource(path);
-  if (std::none_of(curr_project_->begin(), curr_project_->end(),
-                   [&](const auto &file) { return file.first == key; })) {
-    return false;
-  }
-  UpdateFileContent(path, nullptr);
+  // A notification may concern a new file, a missing include, or the file
+  // list itself. Reconcile on demand, preserving all editor overlays.
+  curr_project_->InvalidateDiskFile(path);
+  Invalidate();
   return true;
 }
 
 void SymbolTableHandler::UpdateFileContent(
     std::string_view path, const verilog::VerilogAnalyzer *parsed) {
-  files_dirty_ = true;
-  curr_project_->UpdateFileContents(path, parsed);
+  if (!curr_project_) return;
+  Invalidate();
+  const auto key = curr_project_->GetRelativePathToSource(path);
+  if (parsed) {
+    open_files_.insert(key);
+    curr_project_->UpdateFileContents(path, parsed);
+  } else {
+    open_files_.erase(key);
+    filelist_has_missing_entries_ = true;
+    if (listed_files_.count(key)) {
+      curr_project_->UpdateFileContents(path, nullptr);
+    } else {
+      curr_project_->RemoveRegisteredFile(key);
+    }
+  }
 }
 
 BufferTrackerContainer::ChangeCallback

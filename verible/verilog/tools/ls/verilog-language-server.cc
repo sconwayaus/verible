@@ -134,6 +134,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
           {
               {"openClose", true},  // Want open/close events
               {"change", 2},        // Incremental updates
+              {"save", true},       // Save notifications
           },
       },
       {"codeActionProvider", true},               // Autofixes and refactors
@@ -166,6 +167,13 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
 }
 
 void VerilogLanguageServer::SetRequestHandlers() {
+  dispatcher_.AddNotificationHandler(
+      "textDocument/didSave",
+      [this](const verible::lsp::DidSaveTextDocumentParams &p) {
+        symbol_table_handler_.ReloadDiskFile(
+            verible::lsp::LSPUriToPath(p.textDocument.uri));
+        if (instantiation_checks_enabled_) RefreshDiagnostics();
+      });
   // Exchange of capabilities.
   dispatcher_.AddRequestHandler("initialize",
                                 [this](const nlohmann::json &params) {
@@ -215,7 +223,6 @@ void VerilogLanguageServer::SetRequestHandlers() {
           const auto uri = change.find("uri");
           if (uri == change.end() || !uri->is_string()) continue;
           const auto &name = uri->get_ref<const std::string &>();
-          if (parsed_buffers_.FindBufferTrackerOrNull(name)) continue;
           updated |= symbol_table_handler_.ReloadDiskFile(
               verible::lsp::LSPUriToPath(name));
         }

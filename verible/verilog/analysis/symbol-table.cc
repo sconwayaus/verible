@@ -4441,6 +4441,7 @@ void SymbolTable::Build(std::vector<absl::Status> *diagnostics,
                         VerilogSourceFile *replacement) {
   const absl::Time start = absl::Now();
   for (auto &translation_unit : *project_) {
+    if (project_->IsIncludeOnly(translation_unit.first)) continue;
     auto *source = translation_unit.second.get();
     if (replacement && source->ResolvedPath() == replacement->ResolvedPath()) {
       source = replacement;

@@ -16,10 +16,11 @@
 #ifndef VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 #define VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 
-#include <filesystem>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -132,23 +133,22 @@ class SymbolTableHandler {
 
   // Refresh file-list configuration for source navigation.
   const VerilogProject *ProjectForNavigation() {
-    if (curr_project_)
-      LoadProjectFileList(curr_project_->TranslationUnitRoot());
+    if (curr_project_) ReconcileProject();
     return curr_project_.get();
   }
 
   // Creates a symbol table for entire project (public: needed in unit-test)
   std::vector<absl::Status> BuildProjectSymbolTable();
 
-  // Bring project sources and editor overlays up to date before reading
-  // symbols.
   const SymbolTable *GetResolvedSymbolTable();
 
-  // Reload a project file after a watched-file notification.
+  // Project generation, advanced for editor events and reconciled disk changes.
+  uint64_t project_revision() const { return project_revision_; }
+  void Invalidate();
   bool ReloadDiskFile(std::string_view path);
 
-  // Provide new parsed content for the given path. If "content" is nullptr,
-  // opens the given file instead.
+  // Provide parsed editor content. A nullptr closes the overlay, restoring
+  // a listed disk source or removing an unlisted file.
   void UpdateFileContent(std::string_view path,
                          const verilog::VerilogAnalyzer *parsed);
 
@@ -159,10 +159,12 @@ class SymbolTableHandler {
  private:
   // prepares structures for symbol-based requests
   void Prepare();
+  void ReconcileProject();
 
   // Creates a new symbol table given the VerilogProject in setProject
   // method.
   void ResetSymbolTable();
+  std::vector<absl::Status> RebuildSymbolTable();
 
   // Returns a range in which a token exists in the file by the LSP request
   // based on TextDocumentPositionParams. If text is not found,
@@ -203,7 +205,7 @@ class SymbolTableHandler {
                          std::vector<verible::lsp::Location> *references);
 
   // Looks for verible.filelist file down in directory structure and loads
-  // data to project. It is meant to be executed once per VerilogProject setup
+  // data to project, reconciling additions, removals and include paths.
   bool LoadProjectFileList(std::string_view current_dir);
 
   // Parse all the files in the project.
@@ -212,9 +214,13 @@ class SymbolTableHandler {
   // Path to the filelist file for the project
   std::string filelist_path_;
 
-  // Last timestamp of filelist file - used to check whether SymbolTable
-  // should be updated
-  std::optional<std::filesystem::file_time_type> last_filelist_update_;
+  std::optional<std::string> filelist_content_;
+  std::vector<std::string> base_include_paths_;
+  // Recheck search-path fallbacks even when the file list itself is unchanged.
+  bool filelist_has_missing_entries_ = false;
+  std::set<std::string> listed_files_;
+  std::set<std::string> open_files_;
+  uint64_t project_revision_ = 0;
 
   // tells that symbol table should be rebuilt due to changes in files
   bool files_dirty_ = true;
