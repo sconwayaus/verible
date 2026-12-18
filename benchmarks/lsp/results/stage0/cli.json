@@ -1,0 +1,58 @@
+[
+  {
+    "branch": "check-instantiations",
+    "target_lines": 10000,
+    "elapsed_ms": 23.888474999694154,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "check-instantiations",
+    "target_lines": 100000,
+    "elapsed_ms": 268.6392900068313,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "check-instantiations",
+    "target_lines": 500000,
+    "elapsed_ms": 1082.9139460111037,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "check-instantiations",
+    "target_lines": 1000000,
+    "elapsed_ms": 2180.317157006357,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "my_master",
+    "target_lines": 10000,
+    "elapsed_ms": 24.443792004603893,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "my_master",
+    "target_lines": 100000,
+    "elapsed_ms": 314.0353790076915,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "my_master",
+    "target_lines": 500000,
+    "elapsed_ms": 1166.1194640037138,
+    "exit_code": 0,
+    "findings": []
+  },
+  {
+    "branch": "my_master",
+    "target_lines": 1000000,
+    "elapsed_ms": 2414.577383984579,
+    "exit_code": 0,
+    "findings": []
+  }
+]

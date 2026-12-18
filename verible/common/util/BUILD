@@ -78,16 +78,14 @@ cc_library(
     ],
 )
 
-# Due to the hermetic builds bazel offers, we can't just fill a header file
-# with a git hash. We have to use the workspace stamping features bazel
-# offers.
-# https://docs.bazel.build/versions/master/user-manual.html#workspace_status
-# to contain a proper git timestamp, bazel has to be invoked with
-#  bazel build --workspace_status_command=bazel/build-version.py
+# Stable status changes regenerate the header. Build time is volatile so it
+# only updates when the header is regenerated for another reason.
 genrule(
     name = "version-header",
     outs = ["generated-verible-build-version.h"],
-    cmd = "sed -e 's/^/#define VERIBLE_/' bazel-out/volatile-status.txt > $@",
+    cmd = "sed -n -e 's/^STABLE_/#define VERIBLE_/p'" +
+          " -e 's/^BUILD_TIMESTAMP /#define VERIBLE_BUILD_TIMESTAMP /p'" +
+          " bazel-out/stable-status.txt bazel-out/volatile-status.txt > $@",
     stamp = 1,  # Tell bazel that we really are interested in the status file
     visibility = ["//visibility:private"],
 )
