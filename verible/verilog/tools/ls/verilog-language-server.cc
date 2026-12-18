@@ -28,6 +28,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -457,6 +458,24 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
   std::shared_ptr<VerilogProject> proj = std::make_shared<VerilogProject>(
       proj_root, absl::GetFlag(FLAGS_include_dir_paths), "");
   symbol_table_handler_.SetProject(proj);
+
+  std::cerr << "Include search directories:\n";
+  for (const auto &directory : proj->IncludePaths()) {
+    std::error_code error;
+    auto absolute =
+        std::filesystem::absolute(directory.empty() ? "." : directory, error)
+            .lexically_normal();
+    if (error) {
+      std::cerr << "  " << directory
+                << " (cannot make absolute: " << error.message() << ")\n";
+    } else {
+      if (absolute.has_relative_path() && !absolute.has_filename()) {
+        absolute = absolute.parent_path();
+      }
+      std::cerr << "  " << absolute.string() << '\n';
+    }
+  }
+  if (proj->IncludePaths().empty()) std::cerr << "  (none)\n";
 
   // Whenever an updated buffer in editor is available, update symbol table.
   parsed_buffers_.AddChangeListener(
