@@ -23,6 +23,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/flags/flag.h"
@@ -278,6 +279,140 @@ static std::string DidOpenRequest(std::string_view name,
                                {"text", content},
                            }}}}}
       .dump();
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, RefreshInstantiationDiagnostics) {
+  const std::string child_path = verible::file::JoinPath(root_dir, "child.sv");
+  const std::string child_uri = PathToLSPUri(child_path);
+  const std::string caller_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "caller.sv"));
+  const std::string filelist_path =
+      verible::file::JoinPath(root_dir, "verible.filelist");
+  constexpr std::string_view child = "module child; endmodule\n";
+  constexpr std::string_view child_with_input =
+      "module child(input logic ready); endmodule\n";
+  constexpr std::string_view open_caller =
+      "module caller;\n  child u();\nendmodule\n";
+  constexpr std::string_view connected_caller =
+      "module caller;\n  child u(.ready(1'b1));\nendmodule\n";
+
+  ASSERT_OK(verible::file::SetContents(child_path, child));
+  // Absolute file-list entries are common in generated project file lists.
+  ASSERT_OK(verible::file::SetContents(filelist_path, child_path + "\n"));
+
+  const auto send_notification = [&](std::string_view method,
+                                     const json &params) {
+    const json notification{
+        {"jsonrpc", "2.0"}, {"method", method}, {"params", params}};
+    ASSERT_OK(SendRequest(notification.dump()));
+  };
+  const auto change = [&](const std::string &uri, std::string_view text) {
+    send_notification("textDocument/didChange",
+                      {{"textDocument", {{"uri", uri}}},
+                       {"contentChanges", json::array({{{"text", text}}})}});
+  };
+  const auto caller_findings = [&]() {
+    std::istringstream response(GetResponse());
+    json findings = json::array();
+    bool published = false;
+    while ((response >> std::ws).peek() != std::char_traits<char>::eof()) {
+      json message;
+      response >> message;
+      if (message["method"] != "textDocument/publishDiagnostics" ||
+          message["params"]["uri"] != caller_uri) {
+        continue;
+      }
+      published = true;
+      for (const auto &diagnostic : message["params"]["diagnostics"]) {
+        if (diagnostic["source"] == "verible-instantiation") {
+          findings.push_back(diagnostic);
+        }
+      }
+    }
+    return std::pair(published, findings);
+  };
+
+  ASSERT_OK(SendRequest(DidOpenRequest(caller_uri, open_caller)));
+  auto initial = caller_findings();
+  EXPECT_TRUE(initial.first);
+  EXPECT_TRUE(initial.second.empty());
+  ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child)));
+  EXPECT_FALSE(caller_findings().first);
+
+  const auto configure = [&](const json &options) {
+    send_notification(
+        "workspace/didChangeConfiguration",
+        {{"settings", {{"verible", {{"instantiationChecks", options}}}}}});
+  };
+  change(child_uri, child_with_input);
+  EXPECT_FALSE(caller_findings().first);
+  configure({{"enabled", true}});
+  const auto missing = caller_findings();
+  ASSERT_TRUE(missing.first);
+  ASSERT_EQ(missing.second.size(), 1);
+  EXPECT_EQ(missing.second[0]["code"], "instantiation-omitted-port");
+  EXPECT_EQ(missing.second[0]["range"]["start"]["line"], 1);
+  EXPECT_EQ(missing.second[0]["range"]["start"]["character"], 8);
+  EXPECT_EQ(missing.second[0]["range"]["end"]["character"], 9);
+
+  const json pull_request{
+      {"jsonrpc", "2.0"},
+      {"id", 2},
+      {"method", "textDocument/diagnostic"},
+      {"params", {{"textDocument", {{"uri", caller_uri}}}}}};
+  ASSERT_OK(SendRequest(pull_request.dump()));
+  const auto pulled = json::parse(GetResponse());
+  const auto &items = pulled["result"]["items"];
+  EXPECT_NE(std::find(items.begin(), items.end(), missing.second[0]),
+            items.end());
+
+  change(caller_uri, connected_caller);
+  auto fixed = caller_findings();
+  EXPECT_TRUE(fixed.first);
+  EXPECT_TRUE(fixed.second.empty());
+
+  change(caller_uri, open_caller);
+  ASSERT_EQ(caller_findings().second.size(), 1);
+  configure({{"enabled", true}, {"omittedInput", false}});
+  auto direction_disabled = caller_findings();
+  EXPECT_TRUE(direction_disabled.first);
+  EXPECT_TRUE(direction_disabled.second.empty());
+  configure({{"enabled", true}, {"omittedInput", true}});
+  ASSERT_EQ(caller_findings().second.size(), 1);
+  configure({{"enabled", false}});
+  auto disabled = caller_findings();
+  EXPECT_TRUE(disabled.first);
+  EXPECT_TRUE(disabled.second.empty());
+  configure({{"enabled", true}});
+  ASSERT_EQ(caller_findings().second.size(), 1);
+
+  // Rename the declaration in the unsaved child buffer. The previous binding
+  // must disappear even though the caller has not changed.
+  change(child_uri, "module other(input logic ready); endmodule\n");
+  auto unavailable = caller_findings();
+  EXPECT_TRUE(unavailable.first);
+  EXPECT_TRUE(unavailable.second.empty());
+
+  // Closing the buffer falls back to disk. A client file-watcher can then
+  // trigger reanalysis without opening the declaration in an editor.
+  send_notification("textDocument/didClose",
+                    {{"textDocument", {{"uri", child_uri}}}});
+  EXPECT_FALSE(caller_findings().first);
+  ASSERT_OK(verible::file::SetContents(child_path, child_with_input));
+  const auto watch = [&](int type) {
+    send_notification(
+        "workspace/didChangeWatchedFiles",
+        {{"changes", json::array({{{"uri", child_uri}, {"type", type}}})}});
+  };
+  watch(2);
+  ASSERT_EQ(caller_findings().second.size(), 1);
+  ASSERT_TRUE(std::filesystem::remove(child_path));
+  watch(3);
+  const auto deleted = caller_findings();
+  EXPECT_TRUE(deleted.first);
+  EXPECT_TRUE(deleted.second.empty());
+
+  ASSERT_TRUE(std::filesystem::remove(filelist_path));
 }
 
 // Checks automatic diagnostics for opened file and textDocument/diagnostic

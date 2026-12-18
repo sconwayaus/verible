@@ -177,6 +177,45 @@ Or provide rules configuration directly, e.g.:
 verible-verilog-ls --rules=+line-length=length:80,-no-tabs
 ```
 
+### Module instantiation diagnostics
+
+Enable module instantiation diagnostics with
+`--lsp_check_instantiations=true` to publish findings alongside syntax and
+lint diagnostics. These checks are opt-in because resolving the project on
+each edit can delay editor requests. Set up `verible.filelist`
+to discover declarations across files. Edits to open declarations, including
+unsaved changes, refresh diagnostics for open callers. Clients can also send
+`workspace/didChangeWatchedFiles` for indexed source files that change on
+disk. Open editor buffers take precedence over disk contents.
+
+Set launch options in VS Code using the extension's **Verible → Arguments**
+setting (`verible.arguments`). For example, this configuration also reports
+omitted output ports.
+
+```json
+{
+  "verible.arguments": [
+    "--lsp_check_instantiations=true",
+    "--instantiation_omitted_input=true",
+    "--instantiation_omitted_output=true",
+    "--instantiation_omitted_inout=false"
+  ]
+}
+```
+
+When checks are enabled, the defaults are input enabled, output disabled
+and inout disabled. The standalone project command remains available for
+full-project checks.
+Explicitly empty input connections are independent of the direction options.
+
+A client that updates configuration without restarting the server can send
+`workspace/didChangeConfiguration` with
+`settings.verible.instantiationChecks` containing boolean fields `enabled`,
+`omittedInput`, `omittedOutput` and `omittedInout`. Missing fields fall
+back to the launch flags. Diagnostics have source `verible-instantiation` and
+include the same codes as the [project command](../project/README.md#check-instantiations),
+which also describes the analysis limits.
+
 ### Other customizations of the Language Server
 
 To check other configuration options for the `verible-verilog-ls`, run:

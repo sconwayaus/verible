@@ -91,6 +91,7 @@ DidCloseTextDocumentParams:     # textDocument/didClose
 Diagnostic:
   range: Range
   severity?: integer   # DiagnosticSeverity enum
+  code?: string
   source: string = "verible"
   message: string
 

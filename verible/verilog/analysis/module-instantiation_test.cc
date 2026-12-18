@@ -1,0 +1,275 @@
+// Copyright 2017-2020 The Verible Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "verible/verilog/analysis/module-instantiation.h"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+#include "verible/common/strings/line-column-map.h"
+#include "verible/common/util/file-util.h"
+#include "verible/verilog/analysis/symbol-table.h"
+#include "verible/verilog/analysis/verilog-project.h"
+
+namespace verilog {
+namespace {
+using testing::ElementsAre;
+using testing::HasSubstr;
+using testing::IsEmpty;
+using verible::file::testing::ScopedTestFile;
+
+class InstantiationTest : public testing::Test {
+ protected:
+  VerilogProject project_{testing::TempDir(), {}};
+  SymbolTable symbols_{&project_};
+  std::vector<absl::Status> build_statuses_;
+
+  void AddFile(const ScopedTestFile &file) {
+    symbols_.BuildSingleTranslationUnit(file.filename(), &build_statuses_);
+  }
+
+  void Resolve() {
+    std::vector<absl::Status> resolution_statuses;
+    symbols_.Resolve(&resolution_statuses);
+  }
+
+  static std::vector<std::string_view> Codes(
+      const std::vector<ModuleInstantiationDiagnostic> &findings) {
+    std::vector<std::string_view> codes;
+    for (const auto &finding : findings) codes.push_back(finding.code);
+    return codes;
+  }
+};
+
+TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
+  ScopedTestFile caller(
+      testing::TempDir(),
+      "module parent;\n"
+      "  child #(.W(), .D(), .BAD(1), .L(2), .L2(3)) a(.clk(), .bad(1)), b();\n"
+      "endmodule\n");
+  ScopedTestFile child(
+      testing::TempDir(),
+      "module child #(parameter int W, parameter int D=1, parameter type T,"
+      "  parameter type U=logic, localparam L=1, L2=2)"
+      "  (input clk=1, output done, inout wire bus);\n"
+      "endmodule\n");
+  AddFile(caller);
+  AddFile(child);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+
+  const auto findings = CheckModuleInstantiations(symbols_);
+  ASSERT_THAT(Codes(findings), ElementsAre("instantiation-missing-parameter",
+                                           "instantiation-extra-parameter",
+                                           "instantiation-localparam-override",
+                                           "instantiation-localparam-override",
+                                           "instantiation-missing-parameter",
+                                           "instantiation-unconnected-input",
+                                           "instantiation-extra-port",
+                                           "instantiation-missing-parameter",
+                                           "instantiation-omitted-port"));
+  EXPECT_EQ(findings.front().path, caller.filename());
+  EXPECT_EQ(findings.front().range,
+            (verible::LineColumnRange{{1, 11}, {1, 12}}));
+  EXPECT_THAT(findings.front().message, HasSubstr("'W'"));
+  EXPECT_THAT(findings[4].message, HasSubstr("'T'"));
+  EXPECT_THAT(findings.back().message, HasSubstr("'clk'"));
+}
+
+TEST_F(InstantiationTest, PositionalArgumentsAndDirectionSettings) {
+  ScopedTestFile file(testing::TempDir(), R"(
+module child #(parameter W, localparam L=1, parameter type T=int)
+    (input a,b, output c, inout wire d);
+endmodule
+module parent;
+  child #(1, logic, 2) extra(,1,,,0);
+  child #(1) omitted(1);
+  child #(1) trailing(1,);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+
+  const auto defaults = CheckModuleInstantiations(symbols_);
+  EXPECT_THAT(Codes(defaults), ElementsAre("instantiation-extra-parameter",
+                                           "instantiation-unconnected-input",
+                                           "instantiation-extra-port",
+                                           "instantiation-omitted-port",
+                                           "instantiation-unconnected-input"));
+  const auto outputs = CheckModuleInstantiations(
+      symbols_, {.omitted_input = false, .omitted_output = true});
+  EXPECT_THAT(
+      Codes(outputs),
+      ElementsAre("instantiation-extra-parameter",
+                  "instantiation-unconnected-input", "instantiation-extra-port",
+                  "instantiation-omitted-port", "instantiation-omitted-port",
+                  "instantiation-unconnected-input"));
+  EXPECT_THAT(outputs[3].message, HasSubstr("output port 'c'"));
+  const auto inouts = CheckModuleInstantiations(
+      symbols_, {.omitted_input = false, .omitted_inout = true});
+  EXPECT_THAT(
+      Codes(inouts),
+      ElementsAre("instantiation-extra-parameter",
+                  "instantiation-unconnected-input", "instantiation-extra-port",
+                  "instantiation-omitted-port", "instantiation-omitted-port",
+                  "instantiation-unconnected-input"));
+  EXPECT_THAT(inouts[3].message, HasSubstr("inout port 'd'"));
+}
+
+TEST_F(InstantiationTest, OmittedAndExplicitlyUnconnectedInterfacePorts) {
+  ScopedTestFile caller(testing::TempDir(), R"(
+module parent;
+  link_if bus();
+  child omitted(.clk(1), .alternate(bus), .plain(bus));
+  child named_empty(.clk(), .bus(), .alternate(bus), .plain(bus));
+  child positional_empty(1, bus, , bus);
+  child wildcard_inst(.clk(1), .alternate(bus), .plain(bus), .*);
+  child plain_empty(.clk(1), .bus, .alternate(bus), .plain());
+endmodule
+)");
+  ScopedTestFile definitions(testing::TempDir(), R"(
+interface link_if;
+  logic data;
+  modport sink(input data);
+endinterface
+module child(input clk, link_if . sink bus, alternate, link_if plain);
+endmodule
+)");
+  AddFile(caller);
+  AddFile(definitions);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+
+  const auto findings = CheckModuleInstantiations(symbols_);
+  ASSERT_THAT(Codes(findings),
+              ElementsAre("instantiation-omitted-port",
+                          "instantiation-unconnected-input",
+                          "instantiation-unconnected-interface",
+                          "instantiation-unconnected-interface",
+                          "instantiation-unconnected-interface"));
+  EXPECT_EQ(findings[0].message,
+            "Omitted interface port 'bus' (link_if.sink) for module 'child'");
+  EXPECT_EQ(findings[1].message,
+            "Input port 'clk' is explicitly unconnected for module 'child'");
+  EXPECT_EQ(findings[2].message,
+            "Interface port 'bus' (link_if.sink) is explicitly unconnected for "
+            "module 'child'");
+  EXPECT_EQ(findings[3].message,
+            "Interface port 'alternate' (link_if.sink) is explicitly "
+            "unconnected for module 'child'");
+  EXPECT_EQ(findings[4].message,
+            "Interface port 'plain' (link_if) is explicitly unconnected for "
+            "module 'child'");
+  EXPECT_THAT(
+      Codes(CheckModuleInstantiations(symbols_, {.omitted_input = false})),
+      ElementsAre("instantiation-unconnected-input",
+                  "instantiation-unconnected-interface",
+                  "instantiation-unconnected-interface",
+                  "instantiation-unconnected-interface"));
+}
+
+TEST_F(InstantiationTest,
+       ImplicitConnectionsInGenerateScopeAndLegacyPortOrder) {
+  ScopedTestFile file(testing::TempDir(), R"(
+module child(c, a, b);
+  input a, b;
+  output c;
+  parameter int W=1, D=2;
+  localparam type L=int, L2=logic;
+endmodule
+module parent;
+  wire a;
+  localparam b = 0;
+  if (1) begin : g
+    wire c;
+    child #(.D(1), .L2(int)) wildcard_inst(.a, .*);
+    child implicit_missing(.b, .*);
+    child empty_overrides_wildcard(.a(), .*);
+    child #(1,2) positional(0,);
+  end
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+  const auto findings =
+      CheckModuleInstantiations(symbols_, {.omitted_output = true});
+  ASSERT_THAT(Codes(findings), ElementsAre("instantiation-localparam-override",
+                                           "instantiation-omitted-port",
+                                           "instantiation-unresolved-shorthand",
+                                           "instantiation-omitted-port",
+                                           "instantiation-unconnected-input",
+                                           "instantiation-omitted-port",
+                                           "instantiation-unconnected-input"));
+  EXPECT_THAT(findings.back().message, HasSubstr("'a'"));
+}
+
+TEST_F(InstantiationTest, SkipsUnknownDuplicateAndConditionalDefinitions) {
+  ScopedTestFile caller(testing::TempDir(), R"(
+module parent;
+  unknown missing(.bad(1));
+  duplicate ambiguous();
+  conditional guarded();
+  header_conditional guarded_port();
+  good known();
+endmodule
+)");
+  ScopedTestFile definitions(testing::TempDir(), R"(
+module duplicate(input a); endmodule
+`ifdef FOO
+module conditional(input a); endmodule
+`endif
+module header_conditional(
+`ifdef FOO
+  input a
+`endif
+); endmodule
+module good(input a); endmodule
+)");
+  ScopedTestFile duplicate(testing::TempDir(),
+                           "module duplicate(input b); endmodule\n");
+  AddFile(caller);
+  AddFile(definitions);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  AddFile(duplicate);
+  ASSERT_FALSE(build_statuses_.empty());
+  Resolve();
+  const auto findings = CheckModuleInstantiations(symbols_);
+  ASSERT_THAT(Codes(findings), ElementsAre("instantiation-omitted-port"));
+  EXPECT_THAT(findings.front().message, HasSubstr("'good'"));
+}
+TEST_F(InstantiationTest, SkipsMacroGeneratedPositionalLists) {
+  ScopedTestFile file(testing::TempDir(), R"(
+`define PORTS .a(1), .b(1)
+`define PARAMS .A(1), .B(1)
+module child #(parameter A, parameter B)(input a, b);
+endmodule
+module parent;
+  child #(`PARAMS) macro_params(.a(1), .b(1));
+  child #(1, 2) macro_ports(`PORTS);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+  EXPECT_THAT(CheckModuleInstantiations(symbols_), IsEmpty());
+}
+
+}  // namespace
+}  // namespace verilog

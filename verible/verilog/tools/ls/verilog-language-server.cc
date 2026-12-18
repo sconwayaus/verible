@@ -40,14 +40,17 @@
 #include "absl/status/status.h"
 #include "nlohmann/json.hpp"
 #include "verible/common/lsp/lsp-file-utils.h"
+#include "verible/common/lsp/lsp-protocol-enums.h"
 #include "verible/common/lsp/lsp-protocol-operators.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/init-command-line.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/thread-pool.h"
+#include "verible/verilog/analysis/module-instantiation.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/hover.h"
+#include "verible/verilog/tools/ls/lsp-conversion.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 #include "verible/verilog/tools/ls/verible-lsp-adapter.h"
@@ -67,11 +70,45 @@ ABSL_FLAG(bool, variables_in_outline, true,
 ABSL_FLAG(bool, lsp_enable_hover, false,
           "Enable hover mode, which is experimental right now");
 
+ABSL_FLAG(bool, lsp_check_instantiations, false,
+          "Publish module instantiation diagnostics.");
+ABSL_FLAG(bool, instantiation_omitted_input, true,
+          "Report omitted input and interface ports in module instantiation "
+          "diagnostics.");
+ABSL_FLAG(bool, instantiation_omitted_output, false,
+          "Report omitted output ports in module instantiation diagnostics.");
+ABSL_FLAG(bool, instantiation_omitted_inout, false,
+          "Report omitted inout ports in module instantiation diagnostics.");
+
 namespace verilog {
+namespace {
+
+bool ReadBooleanOption(const nlohmann::json &options, const char *key,
+                       bool fallback) {
+  const auto it = options.find(key);
+  return it != options.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
+ModuleInstantiationOptions InstantiationOptionsFromFlags() {
+  return {.omitted_input = absl::GetFlag(FLAGS_instantiation_omitted_input),
+          .omitted_output = absl::GetFlag(FLAGS_instantiation_omitted_output),
+          .omitted_inout = absl::GetFlag(FLAGS_instantiation_omitted_inout)};
+}
+
+std::string DiagnosticPath(std::string_view path) {
+  return std::filesystem::path(path).lexically_normal().generic_string();
+}
+
+}  // namespace
 
 VerilogLanguageServer::VerilogLanguageServer(bool push_diagnostic_notification,
                                              const WriteFun &write_fun)
-    : dispatcher_(write_fun), text_buffers_(&dispatcher_) {
+    : push_diagnostics_(push_diagnostic_notification),
+      instantiation_checks_enabled_(
+          absl::GetFlag(FLAGS_lsp_check_instantiations)),
+      instantiation_options_(InstantiationOptionsFromFlags()),
+      dispatcher_(write_fun),
+      text_buffers_(&dispatcher_) {
   // All bodies the stream splitter extracts are pushed to the json dispatcher
   stream_splitter_.SetMessageProcessor(
       [this](std::string_view header, std::string_view body) {
@@ -81,17 +118,13 @@ VerilogLanguageServer::VerilogLanguageServer(bool push_diagnostic_notification,
   // Whenever the text changes in the editor, reparse affected code.
   text_buffers_.SetChangeListener(parsed_buffers_.GetSubscriptionCallback());
 
-  // Whenever there is a new parse result ready, use that as an opportunity
-  // to send diagnostics to the client.
-  if (push_diagnostic_notification) {
-    parsed_buffers_.AddChangeListener(
-        [this](const std::string &uri,
-               const verilog::BufferTracker *buffer_tracker) {
-          if (buffer_tracker) SendDiagnostics(uri, *buffer_tracker);
-        });
-  }
+  // Install the latest editor buffer before checking any of its callers.
   parsed_buffers_.AddChangeListener(
-      symbol_table_handler_.CreateBufferTrackerListener());
+      [this, update = symbol_table_handler_.CreateBufferTrackerListener()](
+          const std::string &uri, const BufferTracker *tracker) {
+        update(uri, tracker);
+        RefreshDiagnostics(uri);
+      });
   SetRequestHandlers();
 }
 
@@ -130,7 +163,7 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"renameProvider", true},         // Provide symbol renaming
       {"diagnosticProvider",            // Pull model of diagnostics.
        {
-           {"interFileDependencies", false},
+           {"interFileDependencies", true},
            {"workspaceDiagnostics", false},
        }},
   };
@@ -148,19 +181,8 @@ void VerilogLanguageServer::SetRequestHandlers() {
       [this](const verible::lsp::DidSaveTextDocumentParams &p) {
         symbol_table_handler_.ReloadDiskFile(
             verible::lsp::LSPUriToPath(p.textDocument.uri));
+        if (instantiation_checks_enabled_) RefreshDiagnostics();
       });
-  dispatcher_.AddNotificationHandler(
-      "workspace/didChangeWatchedFiles", [this](const nlohmann::json &p) {
-        const auto changes = p.find("changes");
-        if (changes == p.end() || !changes->is_array()) return;
-        for (const auto &change : *changes) {
-          const auto uri = change.find("uri");
-          if (uri == change.end() || !uri->is_string()) continue;
-          symbol_table_handler_.ReloadDiskFile(
-              verible::lsp::LSPUriToPath(uri->get_ref<const std::string &>()));
-        }
-      });
-
   // Exchange of capabilities.
   dispatcher_.AddRequestHandler("initialize",
                                 [this](const nlohmann::json &params) {
@@ -170,8 +192,51 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(  // Provide diagnostics on request
       "textDocument/diagnostic",
       [this](const verible::lsp::DocumentDiagnosticParams &p) {
-        return verilog::GenerateDiagnosticReport(
-            parsed_buffers_.FindBufferTrackerOrNull(p.textDocument.uri), p);
+        const auto *tracker =
+            parsed_buffers_.FindBufferTrackerOrNull(p.textDocument.uri);
+        auto report = verilog::GenerateDiagnosticReport(tracker, p);
+        if (tracker) {
+          AppendInstantiationDiagnostics(p.textDocument.uri, -1, report.items);
+        }
+        return report;
+      });
+
+  dispatcher_.AddNotificationHandler(
+      "workspace/didChangeConfiguration", [this](const nlohmann::json &p) {
+        const auto settings = p.find("settings");
+        if (settings == p.end()) return;
+        const auto verible = settings->find("verible");
+        if (verible == settings->end()) return;
+        const auto options = verible->find("instantiationChecks");
+        if (options == verible->end()) return;
+
+        symbol_table_handler_.Invalidate();
+        instantiation_checks_enabled_ = ReadBooleanOption(
+            *options, "enabled", absl::GetFlag(FLAGS_lsp_check_instantiations));
+        auto defaults = InstantiationOptionsFromFlags();
+        instantiation_options_ = {
+            .omitted_input = ReadBooleanOption(*options, "omittedInput",
+                                               defaults.omitted_input),
+            .omitted_output = ReadBooleanOption(*options, "omittedOutput",
+                                                defaults.omitted_output),
+            .omitted_inout = ReadBooleanOption(*options, "omittedInout",
+                                               defaults.omitted_inout)};
+        RefreshDiagnostics();
+      });
+
+  dispatcher_.AddNotificationHandler(
+      "workspace/didChangeWatchedFiles", [this](const nlohmann::json &p) {
+        const auto changes = p.find("changes");
+        if (changes == p.end() || !changes->is_array()) return;
+        bool updated = false;
+        for (const auto &change : *changes) {
+          const auto uri = change.find("uri");
+          if (uri == change.end() || !uri->is_string()) continue;
+          const auto &name = uri->get_ref<const std::string &>();
+          updated |= symbol_table_handler_.ReloadDiskFile(
+              verible::lsp::LSPUriToPath(name));
+        }
+        if (updated) RefreshDiagnostics();
       });
 
   dispatcher_.AddRequestHandler(  // Provide autofixes
@@ -536,10 +601,14 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
           // Destroy large retired tables on the same worker. The previous
           // retirement must have finished before this job could run.
           auto old = symbol_table_handler_.GetSnapshot();
+          const bool refresh = !symbol_table_handler_.HasCurrentAnalysis();
           symbol_table_handler_.Publish(std::move(result.snapshot));
           if (old && old != symbol_table_handler_.GetSnapshot()) {
             retirement = pool.ExecAsync<bool>([old] { return true; });
           }
+          if (instantiation_checks_enabled_ &&
+              (refresh || old != symbol_table_handler_.GetSnapshot()))
+            RefreshDiagnostics();
           VLOG(1) << "Published project revision " << revision;
         }
         if (active) {
@@ -689,24 +758,74 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
     }
   }
   if (proj->IncludePaths().empty()) std::cerr << "  (none)\n";
-
 }
 
-void VerilogLanguageServer::SendDiagnostics(
-    const std::string &uri, const verilog::BufferTracker &buffer_tracker) {
-  // TODO(hzeller): Cache result and rate-limit.
-  // This should not send anything if the diagnostics we're about to
-  // send would be exactly the same as last time.
-  verible::lsp::PublishDiagnosticsParams params;
+void VerilogLanguageServer::RefreshDiagnostics(std::string_view changed_uri) {
+  auto previous = std::exchange(instantiation_findings_, {});
+  if (instantiation_checks_enabled_ && text_buffers_.size() != 0 &&
+      symbol_table_handler_.HasCurrentAnalysis()) {
+    if (const auto snapshot = symbol_table_handler_.GetSnapshot()) {
+      for (auto &finding : CheckModuleInstantiations(snapshot->table(),
+                                                     instantiation_options_)) {
+        auto path = DiagnosticPath(finding.path);
+        instantiation_findings_[std::move(path)].push_back(std::move(finding));
+      }
+    }
+  }
+  if (!push_diagnostics_) return;
 
-  // For the diagnostic notification (that we send somewhat unsolicited), we
-  // limit the number of diagnostic messages. In the
-  // textDocument/diagnostic RPC request, we send all of them.
-  // Arbitrary limit here. Maybe set with flag ?
+  parsed_buffers_.ForEachOpenBuffer([&](const std::string &uri,
+                                        const BufferTracker *tracker) {
+    const auto path = DiagnosticPath(verible::lsp::LSPUriToPath(uri));
+    const auto old = previous.find(path);
+    const auto current = instantiation_findings_.find(path);
+    if (uri == changed_uri ||
+        (old == previous.end()) != (current == instantiation_findings_.end()) ||
+        (old != previous.end() && current != instantiation_findings_.end() &&
+         old->second != current->second)) {
+      SendDiagnostics(uri, tracker);
+    }
+  });
+  if (!changed_uri.empty()) {
+    const std::string uri(changed_uri);
+    if (!parsed_buffers_.FindBufferTrackerOrNull(uri) &&
+        previous.contains(DiagnosticPath(verible::lsp::LSPUriToPath(uri)))) {
+      SendDiagnostics(uri, nullptr);
+    }
+  }
+}
+
+void VerilogLanguageServer::AppendInstantiationDiagnostics(
+    std::string_view uri, int limit,
+    std::vector<verible::lsp::Diagnostic> &diagnostics) const {
+  const auto found = instantiation_findings_.find(
+      DiagnosticPath(verible::lsp::LSPUriToPath(uri)));
+  if (found == instantiation_findings_.end()) return;
+
+  for (const auto &finding : found->second) {
+    if (limit >= 0 && diagnostics.size() >= static_cast<size_t>(limit)) break;
+    diagnostics.push_back({
+        .range = RangeFromLineColumn(finding.range),
+        .severity = verible::lsp::DiagnosticSeverity::kWarning,
+        .has_severity = true,
+        .code = std::string(finding.code),
+        .has_code = true,
+        .source = "verible-instantiation",
+        .message = finding.message,
+    });
+  }
+}
+
+void VerilogLanguageServer::SendDiagnostics(const std::string &uri,
+                                            const BufferTracker *tracker) {
+  // Keep the same total limit for local and project push diagnostics.
   static constexpr int kDiagnosticLimit = 500;
+  verible::lsp::PublishDiagnosticsParams params;
   params.uri = uri;
-  params.diagnostics =
-      verilog::CreateDiagnostics(buffer_tracker, kDiagnosticLimit);
+  if (tracker) {
+    params.diagnostics = verilog::CreateDiagnostics(*tracker, kDiagnosticLimit);
+    AppendInstantiationDiagnostics(uri, kDiagnosticLimit, params.diagnostics);
+  }
   dispatcher_.SendNotification("textDocument/publishDiagnostics", params);
 }
 
