@@ -201,7 +201,7 @@ absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenFile(
     std::string_view referenced_filename, std::string_view resolved_filename,
     std::string_view corpus) {
   const auto inserted = files_.emplace(
-      referenced_filename, std::make_unique<VerilogSourceFile>(
+      referenced_filename, std::make_shared<VerilogSourceFile>(
                                referenced_filename, resolved_filename, corpus));
   CHECK(inserted.second);  // otherwise, would have already returned above
   const auto file_iter = inserted.first;
@@ -277,7 +277,7 @@ std::string VerilogProject::GetRelativePathToSource(
 }
 
 void VerilogProject::UpdateFileContents(
-    std::string_view path, const verilog::VerilogAnalyzer *parsed) {
+    std::string_view path, std::shared_ptr<const VerilogAnalyzer> parsed) {
   constexpr std::string_view kCorpus;
   const std::string projectpath = GetRelativePathToSource(path);
 
@@ -291,14 +291,14 @@ void VerilogProject::UpdateFileContents(
 
   // If we get a non-null parsed file, use that, otherwise fall back to
   // file based loading.
-  std::unique_ptr<VerilogSourceFile> source_file;
+  std::shared_ptr<VerilogSourceFile> source_file;
   bool do_register_content = true;
   if (parsed) {
-    source_file = std::make_unique<ParsedVerilogSourceFile>(projectpath, path,
-                                                            *parsed, kCorpus);
+    source_file = std::make_shared<ParsedVerilogSourceFile>(
+        projectpath, path, std::move(parsed), kCorpus);
   } else {
     source_file =
-        std::make_unique<VerilogSourceFile>(projectpath, path, kCorpus);
+        std::make_shared<VerilogSourceFile>(projectpath, path, kCorpus);
     do_register_content = source_file->Open().ok();
   }
 
@@ -444,7 +444,7 @@ absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenIncludedFile(
   // Not found in any path.  Cache this status.
   const auto inserted = files_.emplace(
       referenced_filename,
-      std::make_unique<VerilogSourceFile>(
+      std::make_shared<VerilogSourceFile>(
           referenced_filename, IncludeFileNotFoundError(referenced_filename)));
   CHECK(inserted.second) << "Not-found file should have been recorded as such.";
   return inserted.first->second->Status();
@@ -511,6 +511,18 @@ void VerilogProject::InvalidateDiskFile(std::string_view path) {
   if (disk_files_.count(key)) files_.at(key)->disk_metadata_.reset();
 }
 
+void VerilogProject::AdoptIncludeScan(const VerilogProject &snapshot) {
+  include_resolutions_ = snapshot.include_resolutions_;
+  FinishIncludeScan();
+  for (const auto &key : snapshot.include_only_files_) {
+    if (!include_only_files_.insert(key).second) continue;
+    const auto &file = snapshot.files_.at(key);
+    files_.emplace(key, file);
+    disk_files_.insert(key);
+    if (content_index_) content_index_->Register(file.get());
+  }
+}
+
 void VerilogProject::BeginIncludeScan() { include_resolutions_.clear(); }
 
 void VerilogProject::FinishIncludeScan() {
@@ -528,7 +540,7 @@ void VerilogProject::AddVirtualFile(std::string_view resolved_filename,
                                     std::string_view content) {
   const auto inserted = files_.emplace(
       resolved_filename,
-      std::make_unique<InMemoryVerilogSourceFile>(
+      std::make_shared<InMemoryVerilogSourceFile>(
           resolved_filename, std::make_shared<verible::StringMemBlock>(content),
           /*corpus=*/""));
   if (!inserted.second) {
