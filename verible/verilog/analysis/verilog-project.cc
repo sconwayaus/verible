@@ -56,7 +56,7 @@ VerilogSourceFile::VerilogSourceFile(std::string_view referenced_path,
 std::optional<VerilogSourceFile::DiskMetadata>
 VerilogSourceFile::ReadDiskMetadata(std::string_view path) {
 #ifdef __linux__
-  struct stat info {};
+  struct stat info{};
   if (stat(std::string(path).c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
     return DiskMetadata{info.st_dev,          info.st_ino,
                         info.st_size,         info.st_mtim.tv_sec,
