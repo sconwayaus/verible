@@ -14,13 +14,22 @@
 
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "absl/flags/flag.h"
@@ -89,13 +98,16 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
               {"save", true},       // Save notifications
           },
       },
-      {"codeActionProvider", true},               // Autofixes for lint errors
+      {"codeActionProvider", true},               // Autofixes and refactors
       {"documentSymbolProvider", true},           // Symbol-outline of file
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"definitionProvider", true},               // Provide going to definition
-      {"referencesProvider", true},               // Provide going to references
+      {"completionProvider", {{"triggerCharacters", {".", ":", " ", ","}}}},
+      {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
+      {"inlayHintProvider", true},
+      {"definitionProvider", true},  // Provide going to definition
+      {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
       {"hoverProvider", enable_hover},  // Hover info over cursor
       {"renameProvider", true},         // Provide symbol renaming
@@ -105,6 +117,10 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
            {"workspaceDiagnostics", false},
        }},
   };
+  if (completion_capabilities_.label_details) {
+    result.capabilities["completionProvider"]["completionItem"] = {
+        {"labelDetailsSupport", true}};
+  }
 
   return result;
 }
@@ -178,6 +194,27 @@ void VerilogLanguageServer::SetRequestHandlers() {
         return verilog::FormatRange(
             parsed_buffers_.FindBufferTrackerOrNull(p.textDocument.uri), p);
       });
+  dispatcher_.AddRequestHandler(
+      "textDocument/completion",
+      [this](const verible::lsp::CompletionParams &p) {
+        return symbol_table_handler_.Complete(
+            p, parsed_buffers_, completion_capabilities_, [this] {
+              return completion_error_ && completion_error_->load() != 0;
+            });
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/signatureHelp",
+      [this](
+          const verible::lsp::TextDocumentPositionParams &p) -> nlohmann::json {
+        const auto help =
+            symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
+        if (help) return *help;
+        return nullptr;
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/inlayHint", [this](const verible::lsp::InlayHintParams &p) {
+        return symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+      });
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",
       [this](const verible::lsp::DefinitionParams &p) {
@@ -219,11 +256,132 @@ absl::Status VerilogLanguageServer::Step(const ReadFun &read_fun) {
 }
 
 absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
+  using nlohmann::json;
+  using verible::lsp::JsonRpcDispatcher;
+  struct Completion {
+    json id;
+    std::string uri;
+    std::atomic<int> error = 0;
+  };
+  struct Message {
+    std::string body;
+    std::shared_ptr<Completion> completion;
+  };
+
+  std::mutex mutex;
+  std::condition_variable ready;
+  std::deque<Message> pending;
+  std::map<json, std::shared_ptr<Completion>> completions;
+  bool input_finished = false;
+  absl::Status status;
+
+  // Only the input thread reads the transport. Buffer changes and all
+  // language operations still run serially on the dispatch thread.
+  std::vector<std::string> batch;
+  stream_splitter_.SetMessageProcessor(
+      [&](std::string_view, std::string_view body) {
+        batch.emplace_back(body);
+      });
+  std::thread input([&] {
+    std::map<std::string, int64_t> document_versions;
+    bool received_shutdown = false;
+    do {
+      status = stream_splitter_.PullFrom(read_fun);
+      std::lock_guard lock(mutex);
+      for (auto &body : batch) {
+        const auto request = json::parse(body, nullptr, false);
+        const auto method =
+            request.is_object() ? request.find("method") : request.end();
+        const auto id =
+            request.is_object() ? request.find("id") : request.end();
+        if (method != request.end() && *method == "$/cancelRequest" &&
+            id == request.end()) {
+          const json::json_pointer target("/params/id");
+          if (request.contains(target)) {
+            const auto match = completions.find(request[target]);
+            if (match != completions.end()) {
+              match->second->error.store(JsonRpcDispatcher::kRequestCancelled);
+            }
+          }
+          continue;
+        }
+        Message message{.body = std::move(body), .completion = nullptr};
+        const json::json_pointer document("/params/textDocument/uri");
+        if (method != request.end() && request.contains(document) &&
+            request[document].is_string()) {
+          const auto &uri = request[document].get_ref<const std::string &>();
+          if (*method == "textDocument/completion" && id != request.end()) {
+            auto completion = std::make_shared<Completion>();
+            completion->uri = uri;
+            completion->id = *id;
+            completions.insert_or_assign(*id, completion);
+            message.completion = std::move(completion);
+          } else if (*method == "textDocument/didOpen" ||
+                     *method == "textDocument/didChange" ||
+                     *method == "textDocument/didClose") {
+            const json::json_pointer version("/params/textDocument/version");
+            bool newer = true;
+            if (*method == "textDocument/didClose") {
+              document_versions.erase(uri);
+            } else if (request.contains(version) &&
+                       request[version].is_number_integer()) {
+              const auto v = request[version].get<int64_t>();
+              const auto old = document_versions.find(uri);
+              newer = old == document_versions.end() || old->second < v;
+              if (newer) document_versions.insert_or_assign(uri, v);
+            }
+            if (newer) {
+              for (const auto &[request_id, completion] : completions) {
+                if (completion->uri != uri) continue;
+                int active = 0;
+                completion->error.compare_exchange_strong(
+                    active, JsonRpcDispatcher::kContentModified);
+              }
+            }
+          }
+        }
+        pending.push_back(std::move(message));
+        if (method != request.end() && *method == "shutdown" &&
+            id != request.end()) {
+          received_shutdown = true;
+          break;
+        }
+      }
+      batch.clear();
+      input_finished = received_shutdown || !status.ok();
+      ready.notify_one();
+    } while (!input_finished);
+  });
+
   shutdown_requested_ = false;
-  absl::Status status = absl::OkStatus();
-  while (status.ok() && !shutdown_requested_) {
-    status = Step(read_fun);
+  while (!shutdown_requested_) {
+    Message message;
+    {
+      std::unique_lock lock(mutex);
+      ready.wait(lock, [&] { return input_finished || !pending.empty(); });
+      if (pending.empty()) break;
+      message = std::move(pending.front());
+      pending.pop_front();
+    }
+    if (const auto &completion = message.completion) {
+      completion_error_ = &completion->error;
+      dispatcher_.DispatchMessage(message.body,
+                                  [&] { return completion->error.load(); });
+      completion_error_ = nullptr;
+      std::lock_guard lock(mutex);
+      const auto found = completions.find(completion->id);
+      if (found != completions.end() && found->second == completion) {
+        completions.erase(found);
+      }
+    } else {
+      dispatcher_.DispatchMessage(message.body);
+    }
   }
+  input.join();
+  stream_splitter_.SetMessageProcessor(
+      [this](std::string_view, std::string_view body) {
+        dispatcher_.DispatchMessage(body);
+      });
   return status;
 }
 
@@ -243,6 +401,26 @@ void VerilogLanguageServer::PrintStatistics() const {
 
 verible::lsp::InitializeResult VerilogLanguageServer::InitializeRequestHandler(
     const verible::lsp::InitializeParams &p) {
+  const nlohmann::json::json_pointer snippet_support(
+      "/textDocument/completion/completionItem/snippetSupport");
+  const nlohmann::json::json_pointer label_details_support(
+      "/textDocument/completion/completionItem/labelDetailsSupport");
+  const nlohmann::json::json_pointer documentation_format(
+      "/textDocument/completion/completionItem/documentationFormat");
+  completion_capabilities_.snippets =
+      p.capabilities.contains(snippet_support) &&
+      p.capabilities.at(snippet_support) == true;
+  completion_capabilities_.label_details =
+      p.capabilities.contains(label_details_support) &&
+      p.capabilities.at(label_details_support) == true;
+  completion_capabilities_.markdown = false;
+  if (p.capabilities.contains(documentation_format)) {
+    const auto &formats = p.capabilities.at(documentation_format);
+    completion_capabilities_.markdown =
+        formats.is_array() &&
+        std::find(formats.begin(), formats.end(), "markdown") != formats.end();
+  }
+
   // set VerilogProject for the symbol table, if possible
   if (const char *override_path = getenv("VERIBLE_LS_PROJECTROOT_OVERRIDE")) {
     ConfigureProject(override_path);

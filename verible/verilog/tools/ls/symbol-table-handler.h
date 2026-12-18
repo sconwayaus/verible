@@ -17,6 +17,8 @@
 #define VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -33,6 +35,10 @@
 #include "verible/verilog/analysis/verilog-analyzer.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
+
+namespace verible {
+class TextStructureView;
+}
 
 namespace verilog {
 
@@ -76,6 +82,31 @@ class SymbolTableHandler {
   // create a base of files that may contain definitions for symbols.
   // The next symbol request builds the first snapshot.
   void SetProject(const std::shared_ptr<VerilogProject> &project);
+
+  struct CompletionCapabilities {
+    bool snippets = false;
+    bool label_details = false;
+    bool markdown = false;
+  };
+
+  // Completes names visible at the current buffer position.
+  std::vector<verible::lsp::CompletionItem> Complete(
+      const verible::lsp::CompletionParams &params,
+      const BufferTrackerContainer &parsed_buffers,
+      CompletionCapabilities capabilities,
+      const std::function<bool()> &obsolete);
+
+  std::optional<verible::lsp::SignatureHelp> GetSignatureHelp(
+      const verible::lsp::TextDocumentPositionParams &params,
+      const BufferTrackerContainer &parsed_buffers);
+
+  std::vector<verible::lsp::InlayHint> GetInlayHints(
+      const verible::lsp::InlayHintParams &params,
+      const BufferTrackerContainer &parsed_buffers);
+
+  // Inserts the declaring package name before imported references in range.
+  std::vector<verible::lsp::TextEdit> GetPackageQualificationEdits(
+      const verible::TextStructureView &text, const verible::lsp::Range &range);
 
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.

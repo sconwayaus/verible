@@ -15,7 +15,10 @@
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -49,6 +52,7 @@ namespace {
 // TODO (glatosinski) for JSON messages use types defined in lsp-protocol.h
 
 using nlohmann::json;
+using verible::lsp::CompletionItemKind;
 using verible::lsp::PathToLSPUri;
 
 // TODO (glatosinski) use better sample modules
@@ -68,6 +72,65 @@ static constexpr std::string_view  //
   assign vara.var1 = 1'b1;
 endmodule
 )");
+
+TEST(VerilogLanguageServerRunTest, CancelledAndObsoleteCompletions) {
+  constexpr std::string_view uri = "file:///unsaved.sv";
+  std::string request_stream;
+  const auto add = [&](std::string_view method, json params,
+                       json id = nullptr) {
+    json request = {{"jsonrpc", "2.0"}, {"method", method}, {"params", params}};
+    if (!id.is_null()) request["id"] = id;
+    const std::string body = request.dump();
+    absl::StrAppend(&request_stream, "Content-Length: ", body.size(),
+                    "\r\n\r\n", body);
+  };
+  const auto document = [&](int version) {
+    return json{{"uri", uri}, {"version", version}};
+  };
+  const json position = {{"line", 0}, {"character", 44}};
+  const json completion = {{"textDocument", {{"uri", uri}}},
+                           {"position", position}};
+  add("initialize", nullptr, 1);
+  auto opening_document = document(1);
+  opening_document["text"] =
+      "module m; int old_value; int out; assign out = va; endmodule";
+  add("textDocument/didOpen", {{"textDocument", opening_document}});
+  add("textDocument/completion", completion, 2);
+  add("$/cancelRequest", {{"id", 2}});
+  add("textDocument/completion", completion, "old");
+  add("textDocument/didChange",
+      {{"textDocument", document(2)},
+       {"contentChanges",
+        {{{"text",
+           "module m; int valid; int out; assign out = va; endmodule"}}}}});
+  add("textDocument/completion", completion, "latest");
+  // A late duplicate/older update must not invalidate completion at version 2.
+  add("textDocument/didChange",
+      {{"textDocument", document(1)}, {"contentChanges", {{{"text", ""}}}}});
+  add("textDocument/completion", completion, "after-stale-change");
+  add("shutdown", nullptr, 3);
+
+  std::map<json, json> responses;
+  VerilogLanguageServer server(false, [&](std::string_view reply) {
+    const auto response = json::parse(reply);
+    if (response.contains("id")) responses[response["id"]] = response;
+  });
+  ASSERT_OK(server.Run([&](char *data, int capacity) {
+    const size_t count =
+        std::min(request_stream.size(), static_cast<size_t>(capacity));
+    std::copy_n(request_stream.begin(), count, data);
+    request_stream.erase(0, count);
+    return static_cast<int>(count);
+  }));
+  EXPECT_EQ(responses[2]["error"]["code"], -32800);
+  EXPECT_EQ(responses["old"]["error"]["code"], -32801);
+  for (const auto *request : {"latest", "after-stale-change"}) {
+    const auto &items = responses[request]["result"];
+    ASSERT_TRUE(items.is_array()) << responses[request].dump();
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    EXPECT_EQ(items.front()["label"], "valid");
+  }
+}
 
 class VerilogLanguageServerTest : public ::testing::Test {
  public:
@@ -156,15 +219,29 @@ class VerilogLanguageServerSymbolTableTest : public VerilogLanguageServerTest {
         {"id", 1},
         {"method", "initialize"},
         {"params", {{"rootUri", PathToLSPUri(root_dir)}}}};
+    if (SupportsCompletionSnippets()) {
+      initialize_request["params"]["capabilities"]["textDocument"]["completion"]
+                        ["completionItem"]["snippetSupport"] = true;
+    }
+    if (SupportsRichCompletion()) {
+      auto &item = initialize_request["params"]["capabilities"]["textDocument"]
+                                     ["completion"]["completionItem"];
+      item["labelDetailsSupport"] = true;
+      item["documentationFormat"] = {"markdown", "plaintext"};
+    }
     return SendRequest(initialize_request.dump());
   }
 
  protected:
+  virtual bool SupportsCompletionSnippets() const { return false; }
+  virtual bool SupportsRichCompletion() const { return false; }
+
   void SetUp() final {
     absl::SetFlag(&FLAGS_rules_config_search, true);
-    root_dir = verible::file::JoinPath(
-        ::testing::TempDir(),
-        ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    std::string test_name =
+        ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    std::replace(test_name.begin(), test_name.end(), '/', '_');
+    root_dir = verible::file::JoinPath(::testing::TempDir(), test_name);
     absl::Status status = verible::file::CreateDir(root_dir);
     ASSERT_OK(status) << status;
     VerilogLanguageServerTest::SetUp();
@@ -282,6 +359,229 @@ TEST_F(VerilogLanguageServerTest, LintErrorDetection) {
   EXPECT_EQ(diagnostic_of_fixed["method"], "textDocument/publishDiagnostics");
   EXPECT_EQ(diagnostic_of_fixed["params"]["uri"], "file://mini.sv");
   EXPECT_EQ(diagnostic_of_fixed["params"]["diagnostics"].size(), 0);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, QualifiesPackageReferences) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "packages.sv\n", "verible.filelist");
+  constexpr std::string_view package_source = R"(package bus_pkg;
+  typedef enum logic {IDLE, BUSY} state_t;
+  typedef struct packed {logic valid;} packet_t;
+  typedef union packed {logic a; logic b;} word_t;
+  typedef int count_t;
+  parameter int WIDTH = 8;
+  localparam int BASE = 1;
+  function automatic int clog2(input int value);
+    return $clog2(value);
+  endfunction
+  task automatic reset_count();
+  endtask
+  class driver;
+  endclass
+  class cfg;
+    static int max_err;
+  endclass
+  int global_count;
+  wire global_net;
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile packages(
+      root_dir, package_source, "packages.sv");
+
+  constexpr std::string_view source = R"(module consumer;
+  import bus_pkg::*;
+  state_t state = /*é🙂*/ IDLE;
+  packet_t packet;
+  word_t word_value;
+  count_t tally;
+  logic [WIDTH-BASE:0] data;
+  driver d;
+  int errors = cfg::max_err;
+  int count = global_count;
+  wire net_value = global_net;
+  initial begin
+    tally = clog2(17);
+    reset_count();
+  end
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "consumer.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  verible::lsp::CodeActionParams params{
+      .textDocument = {.uri = uri},
+      .range = {.start = {0, 0}, .end = {16, 0}},
+      .context = {.only = {"refactor"}, .has_only = true},
+      .has_context = true,
+  };
+  auto actions = [&](int id) {
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", id},
+                          {"method", "textDocument/codeAction"},
+                          {"params", params}};
+    EXPECT_TRUE(SendRequest(request.dump()).ok());
+    return json::parse(GetResponse()).at("result");
+  };
+
+  const auto result = actions(2);
+  ASSERT_EQ(result.size(), 1) << result;
+  EXPECT_EQ(result[0].at("kind"), "refactor.rewrite");
+  EXPECT_EQ(result[0].at("title"), "Qualify package references");
+  const auto &changes = result[0].at("edit").at("changes");
+  ASSERT_EQ(changes.size(), 1);
+  const auto &edits = changes.at(uri);
+
+  constexpr struct {
+    int line;
+    int column;
+    size_t offset;
+    std::string_view token;
+  } expected[] = {
+      {2, 2, 40, "state_t"},         // enum typedef
+      {2, 26, 67, "IDLE"},           // enum literal after a multibyte character
+      {3, 2, 75, "packet_t"},        // struct typedef
+      {4, 2, 94, "word_t"},          // union typedef
+      {5, 2, 115, "count_t"},        // basic typedef
+      {6, 9, 139, "WIDTH"},          // parameter
+      {6, 15, 145, "BASE"},          // localparam
+      {7, 2, 161, "driver"},         // class type
+      {8, 15, 186, "cfg"},           // class prefix for static member access
+      {9, 14, 214, "global_count"},  // package variable
+      {10, 19, 247, "global_net"},   // package net
+      {12, 12, 287, "clog2"},        // function
+      {13, 4, 302, "reset_count"},   // task
+  };
+  ASSERT_EQ(edits.size(), std::size(expected)) << edits;
+  std::string updated(source);
+  for (size_t i = edits.size(); i-- > 0;) {
+    const auto &[line, column, offset, token] = expected[i];
+    SCOPED_TRACE(i);
+    const json position = {{"line", line}, {"character", column}};
+    const json edit = {
+        {"range", {{"start", position}, {"end", position}}},
+        {"newText", "bus_pkg::"},
+    };
+    EXPECT_EQ(edits[i], edit);
+    EXPECT_EQ(source.substr(offset, token.size()), token);
+    updated.insert(offset, edits[i].at("newText").get<std::string>());
+  }
+
+  params.range = {.start = {2, 27}, .end = {2, 27}};
+  const auto cursor_result = actions(3);
+  ASSERT_EQ(cursor_result.size(), 1) << cursor_result;
+  EXPECT_EQ(cursor_result[0].at("edit").at("changes").at(uri),
+            json::array({edits[1]}));
+  params.context.only = {"quickfix"};
+  EXPECT_TRUE(actions(4).empty());
+
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges", json::array({{{"text", updated}}})}}},
+  };
+  ASSERT_OK(SendRequest(change.dump()));
+  const auto rewritten_diagnostics = json::parse(GetResponse());
+  for (const auto &diagnostic :
+       rewritten_diagnostics["params"]["diagnostics"]) {
+    EXPECT_NE(diagnostic["severity"], 1) << diagnostic;
+  }
+  params.context.only = {"refactor.rewrite"};
+  params.range = {.start = {0, 0}, .end = {16, 0}};
+  EXPECT_TRUE(actions(5).empty());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       QualifiesExplicitAndReexportedImportsWithoutChangingBindings) {
+  constexpr std::string_view source = R"(package original_pkg;
+  parameter int VALUE = 1;
+  parameter int WIDTH = 1;
+  int data;
+  class cfg;
+    static int member;
+  endclass
+  localparam int local_use = VALUE;
+endpackage
+package public_pkg;
+  import original_pkg::*;
+  export original_pkg::*;
+  localparam int exposes_value = VALUE;
+endpackage
+package other_pkg;
+  parameter int VALUE = 2;
+endpackage
+package \escaped-pkg ;
+  parameter int \escaped-value = 1;
+endpackage
+module explicit_consumer;
+  import public_pkg::VALUE;
+  import \escaped-pkg ::*;
+  int imported_value = VALUE;
+  int escaped_value = \escaped-value ;
+endmodule
+module shadows #(parameter int WIDTH = 3) (input int data);
+  import original_pkg::*;
+  int shadowed_parameter = WIDTH;
+  int shadowed_port = data;
+  int qualified = original_pkg /* qualifier */ :: VALUE;
+  int member_only = original_pkg::cfg::member;
+  initial begin
+    int VALUE = 3;
+    int shadowed_local = VALUE;
+  end
+endmodule
+module ambiguous;
+  import original_pkg::*;
+  import other_pkg::*;
+  int unresolved = VALUE;
+endmodule
+module shadowed_package;
+  import original_pkg::VALUE;
+  class original_pkg;
+  endclass
+  int unchanged = VALUE;
+endmodule
+package unit_pkg;
+  parameter int UNIT_VALUE = 3;
+endpackage
+import unit_pkg::*;
+module unit_consumer;
+  int already_scoped = $unit /* qualifier */ :: UNIT_VALUE;
+  int unqualified = UNIT_VALUE;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "design.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  const json request = {
+      {"jsonrpc", "2.0"},
+      {"id", 2},
+      {"method", "textDocument/codeAction"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"range",
+         {{"start", {{"line", 0}, {"character", 0}}},
+          {"end", {{"line", 56}, {"character", 0}}}}},
+        {"context", {{"only", {"refactor.rewrite"}}}}}},
+  };
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto result = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(result.size(), 1) << result;
+  const auto &edits = result[0].at("edit").at("changes").at(uri);
+  ASSERT_EQ(edits.size(), 3) << edits;
+  const json original = {{"line", 23}, {"character", 23}};
+  const json escaped = {{"line", 24}, {"character", 22}};
+  EXPECT_EQ(edits[0], (json{{"range", {{"start", original}, {"end", original}}},
+                            {"newText", "original_pkg::"}}));
+  EXPECT_EQ(edits[1], (json{{"range", {{"start", escaped}, {"end", escaped}}},
+                            {"newText", "\\escaped-pkg ::"}}));
+  const json unit = {{"line", 54}, {"character", 20}};
+  EXPECT_EQ(edits[2], (json{{"range", {{"start", unit}, {"end", unit}}},
+                            {"newText", "unit_pkg::"}}));
 }
 
 // Tests textDocument/documentSymbol request support; expect document outline.
@@ -1523,6 +1823,18 @@ json ReferenceEntry(verible::LineColumn start, verible::LineColumn end,
           {"uri", uri}};
 }
 
+void CheckNoSyntaxErrors(std::string_view response) {
+  const json notification = json::parse(response);
+  ASSERT_EQ(notification["method"], "textDocument/publishDiagnostics");
+  const auto &diagnostics = notification["params"]["diagnostics"];
+  ASSERT_TRUE(diagnostics.is_array()) << notification;
+  for (const auto &diagnostic : diagnostics) {
+    EXPECT_NE(diagnostic["severity"],
+              static_cast<int>(verible::lsp::DiagnosticSeverity::kError))
+        << diagnostic;
+  }
+}
+
 // Check textDocument/references request when there are two symbols of the same
 // name (variable name) in two modules
 TEST_F(VerilogLanguageServerSymbolTableTest,
@@ -2156,6 +2468,2443 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
       << "Invalid result size for id:  ";
   EXPECT_EQ(response["result"]["changes"][file_uri].size(), 3)
       << "Invalid result size for id:  ";
+}
+
+class VerilogLanguageServerMemberCompletionTest
+    : public VerilogLanguageServerSymbolTableTest,
+      public testing::WithParamInterface<bool> {
+ protected:
+  bool SupportsCompletionSnippets() const override { return GetParam(); }
+  bool SupportsRichCompletion() const override { return GetParam(); }
+};
+
+INSTANTIATE_TEST_SUITE_P(ClientCapabilities,
+                         VerilogLanguageServerMemberCompletionTest,
+                         testing::Bool());
+
+TEST_P(VerilogLanguageServerMemberCompletionTest, SubroutineCallCompletion) {
+  constexpr std::string_view source = R"(module probe;
+  typedef logic [31:0] word_t;
+  typedef logic Decode_t;
+  function automatic Decode_t decode_instruction(input word_t instruction);
+    return instruction[0];
+  endfunction
+  task \submit$raw (input int address, input int \value$raw} ); endtask
+  task reset_all(); endtask
+  wire decoded = decode_i;
+  wire existing = decode_i(0);
+  initial begin
+    \submit$ ;
+    reset_a;
+  end
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "calls.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto complete = [&](std::string_view context, std::string_view prefix,
+                            std::string_view plain, std::string_view snippet) {
+    const size_t start = source.find(context);
+    ASSERT_NE(start, std::string_view::npos);
+    const size_t offset = source.find(prefix, start);
+    ASSERT_NE(offset, std::string_view::npos);
+    const auto cursor = verible::LineColumnMap(source).GetLineColAtOffset(
+        source, offset + prefix.size());
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    ASSERT_EQ(items.size(), 1) << items;
+    const auto &item = items.front();
+    const bool use_snippet = SupportsCompletionSnippets() && !snippet.empty();
+    EXPECT_EQ(item["textEdit"]["newText"], json(use_snippet ? snippet : plain));
+    if (use_snippet) {
+      EXPECT_EQ(item["insertTextFormat"],
+                static_cast<int>(verible::lsp::InsertTextFormat::kSnippet));
+    } else {
+      EXPECT_FALSE(item.contains("insertTextFormat"));
+    }
+  };
+
+  complete("wire decoded", "decode_i", "decode_instruction()",
+           "decode_instruction(${1:instruction})$0");
+  complete("wire existing", "decode_i", "decode_instruction", "");
+  complete("initial begin", R"(\submit$)", R"(\submit$raw ())",
+           R"(\\submit\$raw (${1:address}, ${2:\\value\$raw\} })$0)");
+  complete("initial begin", "reset_a", "reset_all()", "");
+}
+
+TEST_P(VerilogLanguageServerMemberCompletionTest, CompletionMetadata) {
+  constexpr std::string_view source = R"(package control_pkg;
+  typedef enum logic [1:0] {
+    // Ready to receive work.
+    IDLE = 2'b00,
+    RUN = 2'b01,
+    DONE
+  } state_t;
+  typedef struct packed { logic valid; } packet_t;
+  packet_t packet;
+  class controller;
+  endclass
+  function int calculate_crc(logic [31:0] data);
+    return 0;
+  endfunction
+endpackage
+package other_pkg;
+  typedef enum logic { IDLE = 1'b1 } mode_t;
+endpackage
+interface control_if;
+endinterface
+module device #(parameter DATA_WIDTH = 32)
+    (input logic clk_in, output logic [31:0] data_out);
+  localparam int MIN_COUNT = 0, MAX_COUNT = 255;
+  logic [7:0] counter;  // Number of transfers.
+  control_pkg::state_t next_state;
+  control_if iface();
+  task reset_device();
+  endtask
+endmodule
+module top;
+  import control_pkg::IDLE;
+  device dut();
+  wire x = control_pkg::IDLE + control_pkg::RUN + control_pkg::DONE
+         + control_pkg::state_t + control_pkg::packet_t
+         + control_pkg::packet.valid + control_pkg::controller
+         + other_pkg::IDLE + IDLE + control_pkg::calculate_crc
+         + dut.clk_in + dut.data_out + dut.counter + dut.next_state
+         + dut.DATA_WIDTH + dut.MAX_COUNT + dut.reset_device + dut.iface;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "metadata.sv"));
+  const auto capabilities =
+      json::parse(GetInitializeResponse())["result"]["capabilities"];
+  const auto &provider = capabilities["completionProvider"];
+  if (SupportsRichCompletion()) {
+    EXPECT_EQ(provider["completionItem"]["labelDetailsSupport"], true);
+  } else {
+    EXPECT_FALSE(provider.contains("completionItem"));
+  }
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check = [&](std::string_view expression, CompletionItemKind kind,
+                         std::string_view label_detail,
+                         std::string_view description,
+                         std::string_view declaration = "",
+                         std::string_view comment = "",
+                         std::string_view suffix = "") {
+    SCOPED_TRACE(expression);
+    const auto label = expression.substr(expression.find_last_of(".: ") + 1);
+    const auto start =
+        source.find(expression) + expression.size() - label.size();
+    // With the cursor inside the existing name, the completion must replace
+    // the whole token, including the suffix to the right of the cursor.
+    const verible::LineColumnMap line_map(source);
+    const auto first = line_map.GetLineColAtOffset(source, start);
+    const auto last = line_map.GetLineColAtOffset(source, start + label.size());
+    const auto cursor =
+        line_map.GetLineColAtOffset(source, start + label.size() - 1);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    const json expected_label = label;
+    const auto match = std::find_if(
+        items.begin(), items.end(),
+        [&](const auto &item) { return item["label"] == expected_label; });
+    ASSERT_NE(match, items.end()) << items;
+    const auto &item = *match;
+    EXPECT_EQ(item["kind"], static_cast<int>(kind));
+    EXPECT_EQ(item["sortText"],
+              json(absl::StrCat(expression.starts_with("import ") ? "" : "0",
+                                label)));
+    EXPECT_EQ(
+        item["textEdit"],
+        (json{{"newText", absl::StrCat(label, suffix)},
+              {"range",
+               {{"start", {{"line", first.line}, {"character", first.column}}},
+                {"end", {{"line", last.line}, {"character", last.column}}}}}}));
+    EXPECT_FALSE(item.contains("additionalTextEdits"));
+    if (SupportsRichCompletion()) {
+      EXPECT_EQ(item["labelDetails"].value("detail", ""), label_detail);
+      EXPECT_EQ(item["labelDetails"]["description"], json(description));
+      EXPECT_EQ(item["documentation"]["kind"], "markdown");
+    } else {
+      EXPECT_FALSE(item.contains("labelDetails"));
+      EXPECT_TRUE(item["documentation"].is_string());
+    }
+    if (!declaration.empty()) {
+      EXPECT_EQ(item["detail"], json(declaration));
+    }
+    const auto documentation =
+        SupportsRichCompletion()
+            ? item["documentation"]["value"].get<std::string>()
+            : item["documentation"].get<std::string>();
+    EXPECT_NE(documentation.find(item["detail"].get<std::string>()),
+              std::string::npos);
+    if (kind == CompletionItemKind::kEnumMember) {
+      EXPECT_NE(documentation.find(description), std::string::npos);
+    }
+    if (!comment.empty()) {
+      EXPECT_NE(documentation.find(comment), std::string::npos);
+    }
+  };
+  check("import control_pkg", CompletionItemKind::kModule, "", "package",
+        "package control_pkg;");
+  check("= control_pkg::IDLE", CompletionItemKind::kEnumMember, " = 2'b00",
+        "state_t", "IDLE = 2'b00", "Ready to receive work.");
+  check(" + IDLE", CompletionItemKind::kEnumMember, " = 2'b00", "state_t");
+  check("control_pkg::RUN", CompletionItemKind::kEnumMember, " = 2'b01",
+        "state_t");
+  check("control_pkg::DONE", CompletionItemKind::kEnumMember, "", "state_t",
+        "DONE");
+  check("other_pkg::IDLE", CompletionItemKind::kEnumMember, " = 1'b1",
+        "mode_t");
+  check("control_pkg::state_t", CompletionItemKind::kEnum, " enum logic [1:0]",
+        "control_pkg");
+  check("control_pkg::packet_t", CompletionItemKind::kStruct, " struct packed",
+        "control_pkg");
+  check("control_pkg::packet.valid", CompletionItemKind::kField, " logic",
+        "packet_t", "logic valid;");
+  check("control_pkg::controller", CompletionItemKind::kClass, "",
+        "control_pkg");
+  check("control_pkg::calculate_crc", CompletionItemKind::kFunction,
+        "(logic [31:0] data)", "control_pkg", "", "",
+        SupportsCompletionSnippets() ? "(${1:data})$0" : "()");
+  check("dut.clk_in", CompletionItemKind::kProperty, " logic", "input");
+  check("dut.data_out", CompletionItemKind::kProperty, " logic [31:0]",
+        "output");
+  check("dut.counter", CompletionItemKind::kVariable, " logic [7:0]", "local",
+        "logic [7:0] counter;", "Number of transfers.");
+  check("dut.next_state", CompletionItemKind::kVariable,
+        " control_pkg::state_t", "local");
+  check("dut.DATA_WIDTH", CompletionItemKind::kConstant, " = 32", "parameter");
+  check("dut.MAX_COUNT", CompletionItemKind::kConstant, " = 255", "localparam");
+  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task", "", "",
+        "()");
+  check("dut.iface", CompletionItemKind::kInterface, " control_if", "device");
+}
+
+TEST_P(VerilogLanguageServerMemberCompletionTest,
+       MemberCompletionAndDefinition) {
+  constexpr std::string_view package_source = R"(package packet_pkg;
+  typedef struct packed { logic ready; int length; } header_t;
+  typedef header_t header_alias_t;
+  typedef struct packed { header_alias_t header; } packet_t;
+endpackage
+package other_pkg;
+  typedef struct packed { bit other; } packet_t;
+endpackage
+)";
+  constexpr std::string_view reexport_source = R"(package public_pkg;
+  import packet_pkg::header_t;
+  export packet_pkg::header_t;
+endpackage
+)";
+  constexpr std::string_view interface_source =
+      R"(interface bus_if(input logic clk);
+  logic valid, hidden;
+  public_pkg::header_t header;
+  public_pkg::header_t headers[2];
+  clocking monitor_cb @(posedge clk);
+    input valid;
+    input sample_header = header;
+  endclocking
+  modport client(input valid, header, .message(header), clocking monitor_cb);
+endinterface
+)";
+  constexpr std::string_view child_source = R"(module child #(
+    parameter int ADDR_BITS = 10,
+    parameter ROM_INIT_FILE = "demo.hex",
+    parameter RAM_INIT_FILE = ""
+)(input logic clk);
+  parameter DEFAULT_FILE = ROM_INIT_FILE, BACKUP_FILE = DEFAULT_FILE;
+  localparam type Word = logic;
+  const int magic = 42;
+  wire ready;
+  bus_if link(clk);
+  if (1) begin : selected
+    logic enabled;
+  end
+  for (genvar i = 0; i < 2; ++i) begin : lane
+    import public_pkg::*;
+    header_t block_header[2];
+    wire active;
+    bus_if lane_bus(clk);
+  end
+  for (genvar i = 0; i < 2; ++i) begin : bank$lanes
+    wire active;
+  end
+  clocking cb @(posedge clk);
+    input ready;
+  endclocking
+  event monitor_ready;
+  sequence monitor_seq;
+    ready;
+  endsequence
+  property monitor_prop;
+    @(posedge clk) monitor_seq;
+  endproperty
+  monitor_assert: assert property (monitor_prop);
+  monitor_assume: assume property (monitor_prop);
+  monitor_cover_prop: cover property (monitor_prop);
+  monitor_cover_seq: cover sequence (monitor_seq);
+  monitor_restrict: restrict property (monitor_prop);
+  assert property (monitor_prop);
+  monitor_immediate: assert #0 (ready);
+  task start;
+  endtask
+  function int status();
+    return 0;
+  endfunction
+endmodule
+)";
+  constexpr std::string_view header_source = R"(typedef struct packed {
+  int from_header;
+} included_t;
+)";
+  constexpr std::string_view top_source =
+      R"(module top(bus_if.client bus, bus_if plain);
+  import packet_pkg::*;
+  import public_pkg::header_t;
+  `include "fields.svh"
+  logic clk;
+  bus_if local_bus(clk);
+  bus_if buses[2](clk);
+  child u_child (.*);
+  packet_t packet, packets[2];
+  public_pkg::header_t qualified_header;
+  header_t imported_header;
+  included_t included;
+  int i, j;
+  wire out;
+  assign out = buses[1].headers[j].ready + bus.valid + bus.header.ready
+               + bus.message.length + packet.header.length + included.from_header
+               + u_child.lane[1].active + u_child.lane[1].lane_bus.headers[j].length
+               + u_child.lane[1].block_header[0].length;
+  cover property (u_child.monitor_prop);
+  cover sequence (u_child.monitor_seq);
+  initial begin
+    -> u_child.monitor_ready;
+    $assertoff(0, u_child.monitor_assert);
+    $display(bus.monitor_cb.sample_header.ready, u_child.cb.ready);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_bus.sv\nz_child.sv\nz_public.sv\nz_packet.sv\n",
+      "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "z_packet.sv");
+  const verible::file::testing::ScopedTestFile reexport_file(
+      root_dir, reexport_source, "z_public.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "z_bus.sv");
+  const verible::file::testing::ScopedTestFile child_file(
+      root_dir, child_source, "z_child.sv");
+  const verible::file::testing::ScopedTestFile header_file(
+      root_dir, header_source, "fields.svh");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(
+      init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
+      json::array({".", ":", " ", ","}));
+  EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_definition =
+      [&](std::string_view receiver, std::string_view member,
+          std::string_view declaration, std::string_view declaration_prefix,
+          const verible::file::testing::ScopedTestFile &file) {
+        SCOPED_TRACE(absl::StrCat(receiver, member));
+        const auto use = top_source.find(absl::StrCat(receiver, member));
+        const auto definition =
+            declaration.find(absl::StrCat(declaration_prefix, member));
+        ASSERT_NE(use, std::string_view::npos);
+        ASSERT_NE(definition, std::string_view::npos);
+        const auto cursor = position(top_source, use + receiver.size());
+        const auto start = definition + declaration_prefix.size();
+        ASSERT_OK(SendRequest(
+            DefinitionRequest(top_uri, 2, cursor.line, cursor.column)));
+        CheckDefinitionResponseSingleDefinition(
+            json::parse(GetResponse()), 2, position(declaration, start),
+            position(declaration, start + member.size()),
+            PathToLSPUri(file.filename()));
+      };
+  check_definition("buses[1].", "headers", interface_source,
+                   "public_pkg::header_t ", interface_file);
+  check_definition("buses[1].headers[j].", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "valid", interface_source, "logic ", interface_file);
+  check_definition("bus.", "header", interface_source, "public_pkg::header_t ",
+                   interface_file);
+  check_definition("bus.header.", "ready", package_source, "logic ",
+                   package_file);
+  check_definition("bus.", "message", interface_source, ".", interface_file);
+  check_definition("bus.message.", "length", package_source, "int ",
+                   package_file);
+  check_definition("packet.", "header", package_source, "header_alias_t ",
+                   package_file);
+  check_definition("packet.header.", "length", package_source, "int ",
+                   package_file);
+  check_definition("included.", "from_header", header_source, "int ",
+                   header_file);
+  check_definition("u_child.lane[1].", "active", child_source, "wire ",
+                   child_file);
+  check_definition("u_child.lane[1].lane_bus.headers[j].", "length",
+                   package_source, "int ", package_file);
+  check_definition("u_child.lane[1].block_header[0].", "length", package_source,
+                   "int ", package_file);
+  check_definition("\n  public_pkg::", "header_t", package_source, "} ",
+                   package_file);
+  check_definition("u_child.cb.", "ready", child_source, "wire ", child_file);
+  check_definition("u_child.", "monitor_ready", child_source, "event ",
+                   child_file);
+  check_definition("u_child.", "monitor_assert", child_source, "", child_file);
+  check_definition("u_child.", "monitor_prop", child_source, "property ",
+                   child_file);
+  check_definition("u_child.", "monitor_seq", child_source, "sequence ",
+                   child_file);
+  check_definition("bus.monitor_cb.", "sample_header", interface_source,
+                   "input ", interface_file);
+  check_definition("bus.monitor_cb.sample_header.", "ready", package_source,
+                   "logic ", package_file);
+
+  const std::string child_uri = PathToLSPUri(child_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(child_uri, child_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  const auto check_references = [&](std::string_view name,
+                                    std::string_view declaration_prefix) {
+    SCOPED_TRACE(name);
+    const auto declaration =
+        child_source.find(absl::StrCat(declaration_prefix, name));
+    const auto use = top_source.find(absl::StrCat(".", name));
+    ASSERT_NE(declaration, std::string_view::npos);
+    ASSERT_NE(use, std::string_view::npos);
+    const auto cursor =
+        position(child_source, declaration + declaration_prefix.size());
+    ASSERT_OK(SendRequest(
+        ReferencesRequest(child_uri, 4, cursor.line, cursor.column)));
+    CheckReferenceResults(
+        json::parse(GetResponse())["result"],
+        json::array({ReferenceEntry(position(top_source, use + 1),
+                                    position(top_source, use + 1 + name.size()),
+                                    top_uri)}));
+  };
+  check_references("active", "wire ");
+  check_references("monitor_ready", "event ");
+  check_references("monitor_assert", "");
+
+  const std::string interface_uri = PathToLSPUri(interface_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(interface_uri, interface_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  constexpr std::string_view alias = "sample_header";
+  const auto alias_declaration = interface_source.find(alias);
+  const auto alias_use = top_source.find(alias);
+  ASSERT_NE(alias_declaration, std::string_view::npos);
+  ASSERT_NE(alias_use, std::string_view::npos);
+  const auto alias_position = position(interface_source, alias_declaration);
+  ASSERT_OK(SendRequest(ReferencesRequest(interface_uri, 4, alias_position.line,
+                                          alias_position.column)));
+  CheckReferenceResults(
+      json::parse(GetResponse())["result"],
+      json::array({ReferenceEntry(
+          position(top_source, alias_use),
+          position(top_source, alias_use + alias.size()), top_uri)}));
+
+  const auto change = [&](const std::string &uri, std::string_view source) {
+    const json notification = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto check_completion = [&](std::string_view expression,
+                                    size_t cursor_in_expression,
+                                    size_t start_in_expression,
+                                    size_t end_in_expression, int trigger,
+                                    std::vector<std::string_view> labels,
+                                    std::string_view line_prefix =
+                                        "assign out = ",
+                                    std::string_view suffix = "\nendmodule\n") {
+    SCOPED_TRACE(expression);
+    std::string source(top_source.substr(0, top_source.find("assign out = ")));
+    source.append(line_prefix);
+    const auto start = source.size();
+    source.append(expression);
+    source.append(suffix);
+    change(top_uri, source);
+    const auto cursor = position(source, start + cursor_in_expression);
+    json request = json::parse(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 3, cursor.line, cursor.column));
+    request["params"]["context"] = {{"triggerKind", trigger}};
+    if (trigger == 2) request["params"]["context"]["triggerCharacter"] = ".";
+    ASSERT_OK(SendRequest(request.dump()));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    const auto &result = response["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    ASSERT_EQ(result.size(), labels.size()) << result;
+    const auto edit_start = position(source, start + start_in_expression);
+    const auto edit_end = position(source, start + end_in_expression);
+    for (size_t i = 0; i < labels.size(); ++i) {
+      const bool indexed_scope =
+          labels[i] == "lane" || labels[i] == "bank$lanes";
+      const bool append_index =
+          indexed_scope &&
+          !expression.substr(end_in_expression).starts_with('[');
+      const bool append_call =
+          (labels[i] == "start" || labels[i] == "status") &&
+          !expression.substr(end_in_expression).starts_with('(');
+      const bool snippet = append_index && SupportsCompletionSnippets();
+      const std::string expected_label =
+          absl::StrCat(labels[i], indexed_scope ? "[]" : "");
+      const std::string expected_edit = absl::StrCat(
+          snippet && labels[i] == "bank$lanes" ? "bank\\$lanes" : labels[i],
+          snippet ? "[$1]$0" : (append_index ? "[]" : ""),
+          append_call ? "()" : "");
+      if (indexed_scope) {
+        EXPECT_EQ(result[i]["filterText"], json(labels[i]));
+      } else {
+        EXPECT_FALSE(result[i].contains("filterText"));
+      }
+      if (snippet) {
+        EXPECT_EQ(result[i]["insertTextFormat"], 2);
+      } else {
+        EXPECT_FALSE(result[i].contains("insertTextFormat"));
+      }
+      static const std::map<std::string_view, CompletionItemKind> kinds = {
+          {"ADDR_BITS", CompletionItemKind::kConstant},
+          {"BACKUP_FILE", CompletionItemKind::kConstant},
+          {"DEFAULT_FILE", CompletionItemKind::kConstant},
+          {"RAM_INIT_FILE", CompletionItemKind::kConstant},
+          {"ROM_INIT_FILE", CompletionItemKind::kConstant},
+          {"Word", CompletionItemKind::kTypeParameter},
+          {"magic", CompletionItemKind::kConstant},
+          {"cb", CompletionItemKind::kModule},
+          {"lane", CompletionItemKind::kModule},
+          {"bank$lanes", CompletionItemKind::kModule},
+          {"link", CompletionItemKind::kInterface},
+          {"client", CompletionItemKind::kInterface},
+          {"message", CompletionItemKind::kField},
+          {"monitor_assert", CompletionItemKind::kReference},
+          {"monitor_prop", CompletionItemKind::kProperty},
+          {"monitor_ready", CompletionItemKind::kEvent},
+          {"monitor_seq", CompletionItemKind::kReference},
+          {"monitor_cb", CompletionItemKind::kModule},
+          {"sample_header", CompletionItemKind::kField},
+          {"selected", CompletionItemKind::kModule},
+          {"start", CompletionItemKind::kMethod},
+          {"status", CompletionItemKind::kFunction},
+          {"active", CompletionItemKind::kVariable},
+          {"length", CompletionItemKind::kField},
+      };
+      ASSERT_TRUE(result[i]["kind"].is_number_integer()) << result[i];
+      if (const auto kind = kinds.find(labels[i]); kind != kinds.end()) {
+        EXPECT_EQ(result[i]["kind"], static_cast<int>(kind->second))
+            << labels[i];
+      }
+      EXPECT_EQ(result[i]["label"], expected_label);
+      EXPECT_EQ(result[i]["textEdit"]["newText"], expected_edit);
+      EXPECT_EQ(
+          result[i]["textEdit"]["range"],
+          (json{{"start",
+                 {{"line", edit_start.line}, {"character", edit_start.column}}},
+                {"end",
+                 {{"line", edit_end.line}, {"character", edit_end.column}}}}));
+    }
+  };
+
+  const std::vector<std::string_view> client_members = {"header", "message",
+                                                        "monitor_cb", "valid"};
+  const std::vector<std::string_view> interface_members = {
+      "client", "clk", "header", "headers", "hidden", "monitor_cb", "valid"};
+  check_completion("bus.;", 4, 4, 4, 2, client_members);
+  check_completion("bus.;", 4, 4, 4, 1, client_members);
+  check_completion("bus.va;", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.", 4, 4, 4, 2, client_members);
+  check_completion("bus.va", 6, 4, 6, 1, {"valid"});
+  check_completion("bus.valid;", 6, 4, 9, 1, {"valid"});
+  // Preserve comments between the dot and the member being edited.
+  check_completion("bus./* keep */valid;", 16, 14, 19, 1, {"valid"});
+  check_completion("bus./* keep */;", 14, 14, 14, 1, client_members);
+  check_completion("bus./* keep */;", 10, 10, 10, 1, {});
+  check_completion("bus. // note", 12, 12, 12, 1, {});
+  constexpr std::string_view windows_expression =
+      "bus\r\n      /* \xc3\xa9 */ .valid;";
+  const auto member_start = windows_expression.find("valid");
+  check_completion(windows_expression, member_start + 2, member_start,
+                   member_start + 5, 1, {"valid"});
+  check_completion("local_bus.;", 10, 10, 10, 2, interface_members);
+  check_completion("plain.;", 6, 6, 6, 2, interface_members);
+  check_completion("bus.header.;", 11, 11, 11, 2, {"length", "ready"});
+  check_completion("bus.message.;", 12, 12, 12, 2, {"length", "ready"});
+  check_completion("packet.header.;", 14, 14, 14, 2, {"length", "ready"});
+  check_completion("packets[i].;", 11, 11, 11, 2, {"header"});
+  check_completion("buses[1].headers[j].;", 20, 20, 20, 2, {"length", "ready"});
+  check_completion("buses[1].headers[j].", 20, 20, 20, 2, {"length", "ready"},
+                   "assign ");
+  check_completion("qualified_header.;", 17, 17, 17, 2, {"length", "ready"});
+  check_completion("imported_header.;", 16, 16, 16, 2, {"length", "ready"});
+  check_completion("included.;", 9, 9, 9, 2, {"from_header"});
+  const std::vector<std::string_view> child_members = {"ADDR_BITS",
+                                                       "BACKUP_FILE",
+                                                       "DEFAULT_FILE",
+                                                       "RAM_INIT_FILE",
+                                                       "ROM_INIT_FILE",
+                                                       "Word",
+                                                       "bank$lanes",
+                                                       "cb",
+                                                       "clk",
+                                                       "lane",
+                                                       "link",
+                                                       "magic",
+                                                       "monitor_assert",
+                                                       "monitor_assume",
+                                                       "monitor_cover_prop",
+                                                       "monitor_cover_seq",
+                                                       "monitor_prop",
+                                                       "monitor_ready",
+                                                       "monitor_restrict",
+                                                       "monitor_seq",
+                                                       "ready",
+                                                       "selected",
+                                                       "start",
+                                                       "status"};
+  check_completion("u_child.", 8, 8, 8, 2, child_members);
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"});
+  check_completion("u_child.RAM_", 12, 8, 12, 1, {"RAM_INIT_FILE"});
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.va", 15, 13, 15, 1, {"valid"},
+                   "initial begin\n    $display(", ")\n  end\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial $display(", ");\nendmodule\n");
+  check_completion("u_child.link.", 13, 13, 13, 2, interface_members,
+                   "initial begin\n    $display($unsigned(", "))");
+  check_completion("u_child.ROM_", 12, 8, 12, 1, {"ROM_INIT_FILE"},
+                   "initial $display(", ");\nendmodule\n");
+  check_completion("u_child.monitor_", 16, 8, 16, 1,
+                   {"monitor_assert", "monitor_assume", "monitor_cover_prop",
+                    "monitor_cover_seq", "monitor_prop", "monitor_ready",
+                    "monitor_restrict", "monitor_seq"});
+  check_completion("u_child.sta", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.sta(1);", 11, 8, 11, 1, {"start", "status"});
+  check_completion("u_child.selected.", 17, 17, 17, 2, {"enabled"});
+  check_completion("u_child.ba;", 10, 8, 10, 1, {"bank$lanes"});
+  check_completion("u_child.la[7].active;", 10, 8, 10, 1, {"lane"});
+  check_completion("u_child.lane[7].", 16, 16, 16, 2,
+                   {"active", "block_header", "lane_bus"}, "assign ");
+  check_completion("u_child.lane[7].ac", 18, 16, 18, 1, {"active"});
+  check_completion("u_child.cb.", 11, 11, 11, 2, {"ready"});
+  check_completion("u_child.link.client.", 20, 20, 20, 2, client_members);
+  for (const std::string_view receiver :
+       {"u_child.lane[1].lane_bus.headers[j].",
+        "u_child.lane[1].block_header[0]."}) {
+    const auto cursor = receiver.size();
+    check_completion(receiver, cursor, cursor, cursor, 2, {"length", "ready"});
+  }
+  check_completion("bus.monitor_cb.", 15, 15, 15, 2,
+                   {"sample_header", "valid"});
+  constexpr std::string_view clocking_receiver =
+      "bus.monitor_cb.sample_header.";
+  const auto clocking_cursor = clocking_receiver.size();
+  check_completion(clocking_receiver, clocking_cursor, clocking_cursor,
+                   clocking_cursor, 2, {"length", "ready"}, "initial $display(",
+                   ");\nendmodule\n");
+  // Edit a new line between module items, with no enclosing expression yet.
+  constexpr std::string_view following_item =
+      "\n  wire following;\nendmodule\n";
+  check_completion("u_child.", 8, 8, 8, 2, child_members, "\t", following_item);
+  check_completion("local_bus.", 10, 10, 10, 2, interface_members, "  ",
+                   following_item);
+  check_completion("packet.", 7, 7, 7, 2, {"header"}, "  ", following_item);
+  check_completion("packets[i].header.re", 20, 18, 20, 1, {"ready"}, "  ",
+                   following_item);
+  check_completion("u_child.", 8, 8, 8, 2, child_members,
+                   "wire completion = ", following_item);
+  check_completion("packet.header.", 14, 14, 14, 2, {"length", "ready"},
+                   "if (1) begin : unfinished\n    ", "");
+  check_completion("local_bus.va\n    , out = 0;", 12, 10, 12, 1, {"valid"},
+                   "assign ");
+  check_completion("local_bus.va\n    = 0;", 12, 10, 12, 1, {"valid"},
+                   "assign ");
+  check_completion(".", 1, 1, 1, 2, {"clk"}, "child extra(", ");\nendmodule\n");
+  check_completion("bus.", 4, 4, 4, 2, client_members, "child extra(.clk(",
+                   "));\nendmodule\n");
+  check_completion("bus.hidden.;", 11, 11, 11, 2, {});
+  check_completion("missing.;", 8, 8, 8, 2, {});
+  check_completion("i.;", 2, 2, 2, 2, {});
+  check_completion("0; // bus.", 10, 10, 10, 2, {});
+
+  const std::string header_uri = PathToLSPUri(header_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(header_uri, header_source)));
+  GetResponse();
+  change(header_uri,
+         "typedef struct packed { int unsaved_field; } included_t;\n");
+  check_completion("included.;", 9, 9, 9, 2, {"unsaved_field"});
+
+  const std::string package_uri = PathToLSPUri(package_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_source)));
+  GetResponse();
+  change(package_uri,
+         absl::StrReplaceAll(package_source, {{"packet_t", "old_packet_t"}}));
+  check_completion("packets[i].;", 11, 11, 11, 2, {});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       UnfinishedContinuousAssignmentMemberCompletion) {
+  constexpr std::string_view interface_source =
+      R"(interface rv32i_imem_interface;
+  logic req_addr, req_ready, req_valid, rsp_data, rsp_error, rsp_valid, hidden;
+  modport initiator(output req_addr, req_valid,
+                    input req_ready, rsp_data, rsp_error, rsp_valid);
+endinterface
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "rv32i_imem_interface.sv\nfetch.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "rv32i_imem_interface.sv");
+  const verible::file::testing::ScopedTestFile fetch_file(
+      root_dir, "module fetch; endmodule\n", "fetch.sv");
+  const std::string uri = PathToLSPUri(fetch_file.filename());
+  GetInitializeResponse();
+
+  const auto position = [](int line, int column) {
+    return json{{"line", line}, {"character", column}};
+  };
+  const auto change = [&](const json &start, const json &end,
+                          std::string_view value) {
+    const json edit = {{"range", {{"start", start}, {"end", end}}},
+                       {"text", value}};
+    const json notification = {{"jsonrpc", "2.0"},
+                               {"method", "textDocument/didChange"},
+                               {"params",
+                                {{"textDocument", {{"uri", uri}}},
+                                 {"contentChanges", json::array({edit})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto insert = [&](int column, std::string_view value) {
+    const auto point = position(3, column);
+    change(point, point, value);
+  };
+  const auto check_completion =
+      [&](int line, int start, int end, int trigger,
+          const std::vector<std::string_view> &labels) {
+        SCOPED_TRACE(trigger);
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, line, end));
+        request["params"]["context"] = {{"triggerKind", trigger}};
+        if (trigger == 2)
+          request["params"]["context"]["triggerCharacter"] = ".";
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        for (const auto label : labels) {
+          expected.push_back(
+              {{"label", label},
+               {"kind", static_cast<int>(CompletionItemKind::kField)},
+               {"sortText", absl::StrCat("0", label)},
+               {"textEdit",
+                {{"range",
+                  {{"start", position(line, start)},
+                   {"end", position(line, end)}}},
+                 {"newText", label}}}});
+        }
+        auto result = json::parse(GetResponse())["result"];
+        for (auto &item : result) {
+          EXPECT_FALSE(item.contains("labelDetails"));
+          item.erase("detail");
+          item.erase("documentation");
+        }
+        EXPECT_EQ(result, expected);
+      };
+
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, R"(module fetch(
+    rv32i_imem_interface.initiator imem
+);
+    // keep this comment
+    wire existing;
+endmodule)")));
+  GetResponse();
+
+  const std::vector<std::string_view> members = {"req_addr",  "req_ready",
+                                                 "req_valid", "rsp_data",
+                                                 "rsp_error", "rsp_valid"};
+  insert(4, "assign imem");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
+
+  change(position(3, 15), position(5, 9), "");
+  insert(15, ".");
+  check_completion(3, 16, 16, 1, members);
+  check_completion(3, 16, 16, 2, members);
+  insert(16, "req_a");
+  check_completion(3, 16, 21, 1, {"req_addr"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageImportCompletion) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "indexed.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile indexed(
+      root_dir,
+      "package alpha_pkg; endpackage\n"
+      "package beta_pkg; endpackage\n"
+      "package \\escaped-pkg ; endpackage\n"
+      "module alpha_module; endmodule\n",
+      "indexed.sv");
+  const verible::file::testing::ScopedTestFile unindexed(
+      root_dir, "package alpha_unindexed; endpackage\n", "unindexed.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer(root_dir, initial,
+                                                        "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+  const std::string open_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "open.sv"));
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(open_uri, "package open_pkg; endpackage\n")));
+  GetResponse();
+
+  const auto check =
+      [&](std::string source, const std::vector<std::string_view> &labels,
+          int prefix = 0, int suffix = 0, std::string_view trigger = "") {
+        SCOPED_TRACE(source);
+        const auto offset = source.find('@');
+        ASSERT_NE(offset, std::string::npos);
+        source.erase(offset, 1);
+        const auto cursor =
+            verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", source}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, cursor.line, cursor.column));
+        if (!trigger.empty()) {
+          request["params"]["context"] = {{"triggerKind", 2},
+                                          {"triggerCharacter", trigger}};
+        }
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        const auto position = [&](int column) {
+          return json{{"line", cursor.line}, {"character", column}};
+        };
+        for (const auto label : labels) {
+          const auto insertion =
+              label.starts_with('\\') && offset + suffix == source.size()
+                  ? absl::StrCat(label, " ")
+                  : std::string(label);
+          expected.push_back(
+              {{"label", label},
+               {"kind", static_cast<int>(CompletionItemKind::kModule)},
+               {"sortText", label},
+               {"textEdit",
+                {{"range",
+                  {{"start", position(cursor.column - prefix)},
+                   {"end", position(cursor.column + suffix)}}},
+                 {"newText", insertion}}}});
+        }
+        auto result = json::parse(GetResponse())["result"];
+        for (auto &item : result) {
+          EXPECT_FALSE(item.contains("labelDetails"));
+          item.erase("detail");
+          item.erase("documentation");
+        }
+        EXPECT_EQ(result, expected);
+      };
+
+  check("import @", {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0,
+        0, " ");
+  check("module consumer; import al@BAD::*; endmodule", {"alpha_pkg"}, 2, 3);
+  check("module consumer import beta_pkg::*, alpha_pkg::item,@",
+        {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0, 0, ",");
+  check("import \\esc@ ::*;", {"\\escaped-pkg"}, 4);
+  check("import beta_pkg::*,\n /* next */ op@", {"open_pkg"}, 2);
+  check("package local_pkg; endpackage\nmodule consumer; import loc@",
+        {"local_pkg"}, 3);
+  check("module consumer; import missing@; endmodule", {});
+  check("module consumer; import beta_pkg::@; endmodule", {});
+  check("module consumer; // import @\nendmodule", {});
+  check("import @\"DPI-C\" function void f();", {});
+  check("module consumer; initial f(beta_pkg::item, @); endmodule", {}, 0, 0,
+        " ");
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, LexicalCompletionInUnsavedBuffer) {
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "unsaved.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, "module probe; endmodule\n")));
+  GetResponse();
+
+  int version = 1;
+  const auto change = [&](std::string_view source) {
+    const json notification = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}, {"version", ++version}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(notification.dump()));
+    GetResponse();
+  };
+  const auto complete = [&](std::string source, std::string_view name,
+                            std::string_view type, CompletionItemKind kind,
+                            int prefix, int suffix = 0,
+                            std::string_view definition = "",
+                            std::string_view insertion_suffix = "") {
+    SCOPED_TRACE(source);
+    const size_t offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    change(source);
+    auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    // The emoji in the Unicode case is one code point and two UTF-16 units.
+    if (source.find("🙂") < offset) ++cursor.column;
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    ASSERT_TRUE(items.is_array());
+    if (name.empty()) {
+      EXPECT_TRUE(items.empty()) << items.dump();
+      return;
+    }
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    const auto &item = items.front();
+    EXPECT_EQ(item["label"], json(name));
+    EXPECT_EQ(item["kind"], static_cast<int>(kind));
+    EXPECT_EQ(item["detail"], json(type));
+    const json expected = {
+        {"newText", absl::StrCat(name, insertion_suffix)},
+        {"range",
+         {{"start",
+           {{"line", cursor.line}, {"character", cursor.column - prefix}}},
+          {"end",
+           {{"line", cursor.line}, {"character", cursor.column + suffix}}}}}};
+    EXPECT_EQ(item["textEdit"], expected);
+    if (definition.empty()) return;
+    source.replace(offset - prefix, prefix + suffix, name);
+    change(source);
+    ASSERT_OK(SendRequest(
+        TextDocumentPositionBasedRequest("textDocument/definition", uri, 3,
+                                         cursor.line, cursor.column - prefix)));
+    const auto locations = json::parse(GetResponse())["result"];
+    ASSERT_EQ(locations.size(), 1) << locations.dump();
+    const size_t declaration = source.find(definition);
+    ASSERT_NE(declaration, std::string::npos);
+    const size_t name_offset = source.find(name, declaration);
+    const auto target =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, name_offset);
+    const json target_position = {{"line", target.line},
+                                  {"character", target.column}};
+    EXPECT_EQ(locations.front()["uri"], uri);
+    EXPECT_EQ(locations.front()["range"]["start"], target_position);
+  };
+
+  using Kind = CompletionItemKind;
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "logic", Kind::kVariable, 4);
+  complete(
+      "module probe; logic executed; logic decoded;\n"
+      "always_comb begin\n"
+      "  bit executed;\n"
+      "  exec@\n"
+      "  decoded = '0;\n"
+      "end\nendmodule\n",
+      "executed", "bit", Kind::kVariable, 4);
+  complete(
+      "module probe(input logic executed, output logic result);\n"
+      "  typedef logic exec_type;\n"
+      "  always_comb begin\n"
+      "    exec@\n"
+      "      decoded = executed;\n"
+      "    result = decoded;\n"
+      "  end\nendmodule\n",
+      "exec_type", "typedef logic exec_type;", Kind::kReference, 4);
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial value = cou@BAD; endmodule\n",
+      "count_total", "logic [15:0]", Kind::kVariable, 3, 3, "logic [15:0]");
+  complete(
+      "module probe; logic [31:0] count_total; int value;\n"
+      "initial value = cou@\nendmodule\n",
+      "count_total", "logic [31:0]", Kind::kVariable, 3);
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin value = cou@",
+      "count_total", "logic [15:0]", Kind::kVariable, 3);
+  constexpr std::string_view conditional =
+      "module probe; logic bob; logic alice; logic frank;\n"
+      "always_comb begin\n";
+  for (const std::string_view expression : {
+           "bob = frank ? al@\nend\nendmodule\n",
+           "bob = frank ? al@; end\nendmodule\n",
+           "bob = frank ? al@",
+           "bob = frank ? frank ? al@\nend\nendmodule\n",
+           "bob = frank ? frank ? 0 : al@\nend\nendmodule\n",
+           "bob = frank ? (frank ? 0 : 1) + al@\nend\nendmodule\n",
+           "bob = frank ? al@\n  : 0;\nend\nendmodule\n",
+           "bob = frank ? 0 : al@\nend\nendmodule\n",
+       }) {
+    complete(absl::StrCat(conditional, expression), "alice", "logic",
+             Kind::kVariable, 2);
+  }
+  complete(
+      "module probe(input logic [3:0] count_port);\n"
+      "wire test_value = cou@; endmodule\n",
+      "count_port", "logic [3:0]", Kind::kField, 3, 0, "input");
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin : first\n"
+      "  bit count_total; value = cou@;\n"
+      "end\ninitial begin : sibling\n"
+      "  int count_other;\n"
+      "end\nendmodule\n",
+      "count_total", "bit", Kind::kVariable, 3, 0, "bit count_total");
+  complete(
+      "module probe; logic [15:0] count_total; int value;\n"
+      "initial begin\n"
+      "  int saved = cou@;\n"
+      "  bit count_total; value = saved;\n"
+      "end\nendmodule\n",
+      "count_total", "logic [15:0]", Kind::kVariable, 3, 0, "logic [15:0]");
+  complete(
+      "module probe;\n"
+      "function int f(input integer count_argument);\n"
+      "  return cou@;\nendfunction\n"
+      "task other(input int count_sibling); endtask\nendmodule\n",
+      "count_argument", "integer", Kind::kVariable, 3, 0, "input");
+  complete(
+      "module probe; int count_total; int value;\n"
+      "initial /* 🙂 */ value = cou@BAD; endmodule\n",
+      "count_total", "int", Kind::kVariable, 3, 3, "int count_total");
+  complete(
+      "module probe; function int f(input int count_argument);\n"
+      "  return cou@",
+      "count_argument", "int", Kind::kVariable, 3);
+  complete(
+      "module probe; int value;\n"
+      "initial for (int count_loop = 0; count_loop < 4; ++count_loop)\n"
+      "  value = cou@;\n"
+      "initial for (int count_sibling = 0; count_sibling < 4; "
+      "++count_sibling)\n"
+      "  value = 0;\nendmodule\n",
+      "count_loop", "int", Kind::kVariable, 3, 0, "int count_loop");
+  complete("module probe; int count_total; string str = \"cou@\"; endmodule\n",
+           "", "", Kind::kText, 0);
+  complete("module probe; int count_total; // cou@\nendmodule\n", "", "",
+           Kind::kText, 0);
+  complete(
+      "module probe; int \\count-long ; int value;\n"
+      "initial value = \\cou@ ; endmodule\n",
+      "\\count-long", "int", Kind::kVariable, 4);
+  complete(
+      "module probe; task reset_all(); endtask\n"
+      "initial reset_a@; endmodule\n",
+      "reset_all", "task reset_all();", Kind::kMethod, 7, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 0, "", "()");
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = calc@BAD /* arguments follow */ (1); endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4, 3);
+  complete(
+      "module probe; function int \\calc-value (input int value);\n"
+      "  return value; endfunction\n"
+      "wire result = \\calc-@ ; endmodule\n",
+      "\\calc-value", "function int \\calc-value (input int value);",
+      Kind::kFunction, 6, 0, "", " ()");
+  complete(
+      "package routines; function int calculate(input int value);\n"
+      "  return value; endfunction endpackage\n"
+      "module probe; import routines::calc@; endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module probe; function int calculate(input int value);\n"
+      "  return calc@ + value; endfunction endmodule\n",
+      "calculate", "function int calculate(input int value);", Kind::kFunction,
+      4);
+  complete(
+      "module device; task worker(); static int state; endtask endmodule\n"
+      "module probe; device dut(); wire result = dut.wor@.state; endmodule\n",
+      "worker", "task worker();", Kind::kMethod, 3);
+  complete(
+      "interface probe; wire count_net; int value;\n"
+      "initial value = cou@; endinterface\n",
+      "count_net", "wire", Kind::kVariable, 3);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, IndexedCompletionContexts) {
+  constexpr std::string_view declarations = R"(int choice_other_unit;
+package values;
+  parameter int choice_value = 1;
+  typedef logic [7:0] choice_type;
+  class Choice #(parameter int SIZE = 1);
+    static int static_visible;
+    local static int static_hidden;
+    static function int static_fn();
+      return 0;
+    endfunction
+    function int static_instance_fn();
+      return 0;
+    endfunction
+    int static_instance;
+    typedef int static_type;
+  endclass
+endpackage
+module child #(parameter int FIRST = 1, SECOND = 2)
+  (input logic first_port, second_port);
+  localparam int SECRET = 0;
+  int second_private;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile indexed(root_dir, declarations,
+                                                       "indexed.sv");
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "indexed.sv\n", "verible.filelist");
+  const auto uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "editing.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, "module editing; endmodule\n")));
+  GetResponse();
+
+  const auto check = [&](std::string source,
+                         const std::vector<std::string_view> &labels,
+                         std::string_view definition = "") {
+    SCOPED_TRACE(source);
+    const auto offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    const auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    const auto change = [&](std::string_view replacement) {
+      const json message = {
+          {"jsonrpc", "2.0"},
+          {"method", "textDocument/didChange"},
+          {"params",
+           {{"textDocument", {{"uri", uri}}},
+            {"contentChanges", json::array({{{"text", replacement}}})}}}};
+      ASSERT_OK(SendRequest(message.dump()));
+      GetResponse();
+    };
+    change(source);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    std::vector<std::string> actual;
+    for (const auto &item : items)
+      actual.push_back(item["label"].get<std::string>());
+    EXPECT_EQ(actual, (std::vector<std::string>(labels.begin(), labels.end())));
+    if (definition.empty()) return;
+    ASSERT_EQ(items.size(), 1) << items.dump();
+    const auto &edit = items.front()["textEdit"];
+    const auto &range = edit["range"];
+    const int start = range["start"]["character"];
+    const int end = range["end"]["character"];
+    source.replace(offset - (cursor.column - start), end - start,
+                   edit["newText"].get<std::string>());
+    change(source);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/definition", uri, 3, cursor.line, start)));
+    const auto locations = json::parse(GetResponse())["result"];
+    ASSERT_EQ(locations.size(), 1) << locations.dump();
+    EXPECT_EQ(locations.front()["uri"], PathToLSPUri(indexed.filename()));
+    const auto target =
+        verible::LineColumnMap(declarations)
+            .GetLineColAtOffset(declarations, declarations.find(definition));
+    const json target_position = {{"line", target.line},
+                                  {"character", target.column}};
+    EXPECT_EQ(locations.front()["range"]["start"], target_position);
+  };
+  check(
+      "module editing; import values::*; wire output_signal = choice_@; "
+      "endmodule\n",
+      {"choice_value"}, "choice_value");
+  check("module editing; import values::*; choice_@ data; endmodule\n",
+        {"choice_type"}, "choice_type");
+  check("module editing; wire out = values::Choice::static_v@; endmodule\n",
+        {"static_visible"}, "static_visible");
+  check("module editing; wire out = values::Choice::static_@; endmodule\n",
+        {"static_fn", "static_type", "static_visible"});
+  check("module editing; wire out = values::Choice#(2)::static_@; endmodule\n",
+        {"static_fn", "static_type", "static_visible"});
+  check("module editing; wire out = values::Choice::static_h@; endmodule\n",
+        {});
+  check("module editing; typedef bit logical_type; lo@ data; endmodule\n",
+        {"logical_type", "logic", "longint"});
+  check("module editing; typedef bit logical_type; wire out = lo@; endmodule\n",
+        {});
+  check("module editing; wire out = choice_@; import values::*; endmodule\n",
+        {});
+  check("module editing; logic child_private; chi@ dut(); endmodule\n",
+        {"child"}, "child");
+  check("module editing; child dut(.first_port(), .@); endmodule\n",
+        {"second_port"}, "second_port");
+  check("module editing; child #(.FIRST(3), .@) dut(); endmodule\n", {"SECOND"},
+        "SECOND");
+  check(
+      "module editing; logic first_caller; child dut(.first_port(first_@)); "
+      "endmodule\n",
+      {"first_caller"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       CompleteTopLevelDeclarationsFromIncludes) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "first.sv\nsecond.sv\nunrelated.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      root_dir, "`include \"types.svh\"\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "typedef logic header_type;\n", "types.svh");
+  constexpr std::string_view first_source =
+      "module before_include;\n"
+      "  header_typ value;\n"
+      "endmodule\n"
+      "`include \"outer.svh\"\n"
+      "module after_include;\n"
+      "  header_typ value;\n"
+      "  header_type declared_value;\n"
+      "endmodule\n";
+  constexpr std::string_view second_source =
+      "`include \"types.svh\"\n"
+      "module second;\n"
+      "  header_typ value;\n"
+      "endmodule\n";
+  constexpr std::string_view unrelated_source =
+      "module unrelated;\n"
+      "  header_typ value;\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile first(root_dir, first_source,
+                                                     "first.sv");
+  const verible::file::testing::ScopedTestFile second(root_dir, second_source,
+                                                      "second.sv");
+  const verible::file::testing::ScopedTestFile unrelated(
+      root_dir, unrelated_source, "unrelated.sv");
+  const std::string first_uri = PathToLSPUri(first.filename());
+  const std::string second_uri = PathToLSPUri(second.filename());
+  const std::string unrelated_uri = PathToLSPUri(unrelated.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(first_uri, first_source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(second_uri, second_source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(unrelated_uri, unrelated_source)));
+  GetResponse();
+
+  const auto complete = [&](const std::string &uri, int line) -> json {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/completion", uri, 2, line, 12))
+                    .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  EXPECT_TRUE(complete(first_uri, 1).empty());
+  EXPECT_TRUE(complete(unrelated_uri, 1).empty());
+  for (const auto &items : {complete(first_uri, 5), complete(second_uri, 2)}) {
+    ASSERT_EQ(items.size(), 1);
+    EXPECT_EQ(items[0]["label"], "header_type");
+  }
+
+  ASSERT_OK(SendRequest(DefinitionRequest(first_uri, 3, 6, 6)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3,
+                                          {0, 14}, {0, 25},
+                                          PathToLSPUri(header.filename()));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageMemberCompletion) {
+  constexpr std::string_view packages = R"(package state_pkg;
+  typedef enum logic [1:0] {IDLE, BUSY, WAITING} state_t;
+  localparam int OTHER = 0;
+endpackage
+package other_pkg;
+  typedef enum logic {IDLE, READY} other_t;
+endpackage
+package public_pkg;
+  import state_pkg::*;
+  import state_pkg::state_t;
+  export state_pkg::BUSY;
+  export state_pkg::state_t;
+  export state_pkg::*;
+  localparam int USE = WAITING;
+endpackage
+package members_pkg;
+  typedef struct packed {logic valid;} packet_t;
+  typedef union packed {logic first; logic second;} word_t;
+  typedef int count_t;
+  parameter int WIDTH = 8;
+  localparam int MIN_WIDTH = 1;
+  class cfg;
+    static int max_err;
+  endclass
+  function automatic int classify(input int value);
+    return value;
+  endfunction
+  task automatic clear();
+  endtask
+  int global_count;
+  wire global_net;
+endpackage
+package members_api;
+  import members_pkg::*;
+  export members_pkg::classify, members_pkg::packet_t;
+  export members_pkg::*;
+  localparam int PUBLIC_WIDTH = WIDTH;
+endpackage
+package conflicting_pkg;
+  parameter int WIDTH = 16;
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "packages.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, packages,
+                                                            "packages.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer_file(root_dir, initial,
+                                                             "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer_file.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+
+  using Kind = CompletionItemKind;
+  const std::map<std::string_view, Kind> non_enum_literals = {
+      {"MIN_WIDTH", Kind::kConstant},
+      {"OTHER", Kind::kConstant},
+      {"USE", Kind::kConstant},
+      {"WIDTH", Kind::kConstant},
+      {"cfg", Kind::kClass},
+      {"classify", Kind::kFunction},
+      {"clear", Kind::kFunction},
+      {"count_t", Kind::kReference},
+      {"global_count", Kind::kVariable},
+      {"global_net", Kind::kVariable},
+      {"other_t", Kind::kEnum},
+      {"packet_t", Kind::kStruct},
+      {"state_t", Kind::kEnum},
+      {"word_t", Kind::kStruct},
+  };
+  const auto check = [&](std::string_view body,
+                         const std::vector<std::string_view> &labels,
+                         int prefix = 0, int suffix = 0) {
+    SCOPED_TRACE(body);
+    std::string source = absl::StrCat("module consumer;\n", body);
+    const size_t offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    const auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    json expected = json::array();
+    const auto position = [&](int column) {
+      return json{{"line", cursor.line}, {"character", column}};
+    };
+    for (const auto label : labels) {
+      const auto entry = non_enum_literals.find(label);
+      const bool local_variable =
+          label == "x" ||
+          (label == "IDLE" && body.find("int IDLE;") != std::string_view::npos) ||
+          (label == "WIDTH" && body.find("int WIDTH;") != std::string_view::npos);
+      const auto kind = local_variable ? Kind::kVariable
+                        : entry == non_enum_literals.end() ? Kind::kEnumMember
+                                                         : entry->second;
+      const bool routine = kind == Kind::kFunction || kind == Kind::kMethod;
+      expected.push_back(
+          {{"label", label},
+           {"kind", static_cast<int>(kind)},
+           {"sortText", absl::StrCat("0", label)},
+           {"textEdit",
+            {{"range",
+              {{"start", position(cursor.column - prefix)},
+               {"end", position(cursor.column + suffix)}}},
+             {"newText", absl::StrCat(label, routine ? "()" : "")}}}});
+    }
+    auto result = json::parse(GetResponse())["result"];
+    for (auto &item : result) {
+      EXPECT_FALSE(item.contains("labelDetails"));
+      item.erase("detail");
+      item.erase("documentation");
+    }
+    EXPECT_EQ(result, expected);
+  };
+
+  check("wire x = state_pkg::@;\nendmodule",
+        {"BUSY", "IDLE", "OTHER", "WAITING", "state_t"});
+  check("wire x = state_pkg::@",
+        {"BUSY", "IDLE", "OTHER", "WAITING", "state_t"});
+  check("wire x = state_pkg::B@AD;\nendmodule", {"BUSY"}, 1, 2);
+  check("wire x = state_pkg::\nB@;\nendmodule", {"BUSY"}, 1);
+  check("wire x = 0; // state_pkg::@ comment\nendmodule", {});
+  check("wire x = public_pkg::@;\nendmodule",
+        {"BUSY", "USE", "WAITING", "state_t"});
+  check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
+  check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE", "x"});
+  check(
+      "import state_pkg::IDLE;\nlogic x; logic a;\n"
+      "always_comb begin\n  x = a ? ID@\nend\nendmodule\n",
+      {"IDLE"}, 2);
+  check("import public_pkg::*;\nwire x = @;\nendmodule",
+        {"BUSY", "USE", "WAITING", "x"});
+  check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"BUSY", "OTHER", "READY", "WAITING", "x"});
+  check("import state_pkg::IDLE;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"IDLE", "READY", "x"});
+  check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {"IDLE"},
+        1);
+  check("wire x = I@;\nendmodule", {}, 1);
+
+  check("wire x = members_pkg::@",
+        {"MIN_WIDTH", "WIDTH", "cfg", "classify", "clear", "count_t",
+         "global_count", "global_net", "packet_t", "word_t"});
+  check("members_pkg::pa@cket_t packet;\nendmodule", {"packet_t"}, 2, 6);
+  check("members_pkg::wo@ packet;\nendmodule", {"word_t"}, 2);
+  check("members_pkg::cf@ driver;\nendmodule", {"cfg"}, 2);
+  check("import members_pkg::gl@;\nendmodule", {"global_count", "global_net"},
+        2);
+  check("import members_pkg::WIDTH;\nwire x = W@;\nendmodule", {"WIDTH"}, 1);
+  check("import members_pkg::*;\nwire x = gl@;\nendmodule",
+        {"global_count", "global_net"}, 2);
+  check("import members_pkg::*;\npacket_@ packet;\nendmodule", {"packet_t"}, 7);
+  check("import members_pkg::*;\ninitial cl@;\nendmodule",
+        {"classify", "clear"}, 2);
+  check("wire x = members_api::cl@;\nendmodule", {"classify"}, 2);
+  check("wire x = members_api::W@;\nendmodule", {"WIDTH"}, 1);
+  check("wire x = members_api::g@;\nendmodule", {}, 1);
+  check("import members_pkg::*;\nint WIDTH;\nwire x = W@;\nendmodule",
+        {"WIDTH"}, 1);
+  check(
+      "import members_pkg::*;\nimport conflicting_pkg::*;\n"
+      "wire x = W@;\nendmodule",
+      {}, 1);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {
+  constexpr std::string_view device_source = R"(module automatic device;
+  typedef struct packed { logic ready; } status_t;
+  task worker(input int item);
+    int transient_state;
+    static int retained_state;
+    begin : nested
+      int transient_nested;
+      static int retained_nested;
+      $display(transient_state + transient_nested + item);
+    end
+  endtask
+  function static status_t snapshot();
+    status_t saved;
+    automatic int temporary;
+    return saved;
+  endfunction
+  function automatic int query();
+    static int count;
+    int temporary;
+    return count + temporary;
+  endfunction
+  initial begin
+    begin : setup
+      static int state;
+      fork : threads
+        int transient_count;
+        static int retained_count;
+        begin : producer
+          static int value;
+          $display(retained_count + transient_count);
+        end
+      join
+    end
+  end
+  initial fork
+    static int hidden;
+    $display(hidden);
+  join
+endmodule
+module static_device;
+  int index;
+  initial for (index = 0; index < 1; index++) begin : loop_body
+    int state;
+  end
+  task worker(input int item);
+    int retained_state;
+    automatic int temporary;
+  endtask
+endmodule
+)";
+  constexpr std::string_view top_source = R"(module top;
+  device u();
+  static_device v();
+  wire out;
+  assign out = u.setup.threads.producer.value + u.worker.retained_state;
+  wire ready = u.snapshot.saved.ready;
+  wire count = u.query.count;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_device.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile device_file(
+      root_dir, device_source, "z_device.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string device_uri = PathToLSPUri(device_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_navigation = [&](std::string_view declaration,
+                                    std::string_view path,
+                                    std::string_view name,
+                                    std::string_view local_use = "") {
+    SCOPED_TRACE(path);
+    const auto decl_offset = device_source.find(declaration);
+    const auto path_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(path_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + declaration.find(name);
+    const auto use_start = path_offset + path.size() - name.size();
+    const auto decl = position(device_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(device_source, decl_start + name.size()), device_uri);
+    ASSERT_OK(
+        SendRequest(ReferencesRequest(device_uri, 3, decl.line, decl.column)));
+    json references = json::array({ReferenceEntry(
+        use, position(top_source, use_start + name.size()), top_uri)});
+    if (!local_use.empty()) {
+      const auto local_offset = device_source.find(local_use);
+      ASSERT_NE(local_offset, std::string_view::npos);
+      const auto local_start = local_offset + local_use.size() - name.size();
+      references.push_back(ReferenceEntry(
+          position(device_source, local_start),
+          position(device_source, local_start + name.size()), device_uri));
+    }
+    CheckReferenceResults(json::parse(GetResponse())["result"], references);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(device_uri, device_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  check_navigation("static int value;", "u.setup.threads.producer.value",
+                   "value");
+  check_navigation("static int retained_state;", "u.worker.retained_state",
+                   "retained_state");
+  check_navigation("begin : setup", "u.setup", "setup");
+  check_navigation("fork : threads", "u.setup.threads", "threads");
+  check_navigation("task worker(", "u.worker", "worker");
+  check_navigation("status_t snapshot()", "u.snapshot", "snapshot");
+  check_navigation("static int count;", "u.query.count", "count",
+                   "return count");
+  check_navigation("status_t saved;", "u.snapshot.saved", "saved",
+                   "return saved");
+
+  const auto check_completion = [&](std::string_view expression,
+                                    const json &expected) {
+    SCOPED_TRACE(expression);
+    const auto expression_start = top_source.find("u.setup");
+    const std::string source = absl::StrCat(
+        top_source.substr(0, expression_start), expression, "\nendmodule\n");
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", top_uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    const auto cursor = position(source, expression_start + expression.size());
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", top_uri, 4, cursor.line, cursor.column)));
+    const json result = json::parse(GetResponse())["result"];
+    ASSERT_TRUE(result.is_array()) << result;
+    json labels = json::array();
+    for (const auto &item : result) labels.push_back(item["label"]);
+    EXPECT_EQ(labels, expected);
+  };
+  check_completion("u.", json::array({"query", "setup", "snapshot", "worker"}));
+  check_completion("u.setup.", json::array({"state", "threads"}));
+  check_completion("u.setup.threads.",
+                   json::array({"producer", "retained_count"}));
+  check_completion("u.setup.threads.producer.va", json::array({"value"}));
+  check_completion("u.worker.", json::array({"nested", "retained_state"}));
+  check_completion("u.worker.tr", json::array());
+  check_completion("u.worker.nested.", json::array({"retained_nested"}));
+  check_completion("v.loop_body.", json::array({"state"}));
+  check_completion("v.worker.", json::array({"item", "retained_state"}));
+  check_completion("u.query.", json::array({"count"}));
+  check_completion("u.snapshot.", json::array({"saved"}));
+  check_completion("u.snapshot.saved.", json::array({"ready"}));
+  check_completion("u.snapshot().", json::array({"ready"}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, ObjectAndBuiltinMemberCompletion) {
+  constexpr std::string_view types_source = R"(package types;
+  typedef union packed {
+    int raw;
+    struct packed { logic [31:0] word; } decoded;
+  } data_t;
+  typedef int index_t;
+  typedef string text_t;
+  class z_base;
+    int public_field;
+    protected int protected_field;
+    local int local_field;
+    static function int version();
+      return 1;
+    endfunction
+    protected function int protected_method();
+      return 0;
+    endfunction
+    local function int local_method();
+      return 0;
+    endfunction
+    function int base_access(z_base peer);
+      return peer.local_field;
+    endfunction
+    function text_t title();
+      return "base";
+    endfunction
+  endclass
+  class a_child extends z_base;
+    int own_field;
+    covergroup measurements;
+      value: coverpoint own_field;
+    endgroup
+    function new();
+      measurements = new;
+    endfunction
+    function int child_access();
+      return this.protected_field;
+    endfunction
+    function int base_view();
+      return super.protected_field;
+    endfunction
+  endclass
+  class broken extends broken::missing;
+    int field;
+  endclass
+endpackage
+)";
+  constexpr std::string_view top_source = R"(module top #(
+  parameter types::data_t UNPACKED_ROW[2] = '{default:'0},
+  parameter logic [1:0][7:0] PACKED_BITS = '0
+);
+  types::a_child obj;
+  types::a_child objects[2];
+  types::broken broken_handle;
+  types::data_t payload;
+  types::data_t payloads[2];
+  types::data_t unpacked_cells[2][2];
+  typedef types::data_t [1:0] packed_row_t;
+  packed_row_t [1:0] packed_cells;
+  packed_row_t [1:0] mixed_cells[2][2];
+  logic [1:0][7:0] packed_bits;
+  logic [1:0][7:0] mixed_bits[2][2];
+  parameter types::data_t UNPACKED[2][2] = '{default:'{default:'0}};
+  parameter types::data_t [1:0][1:0] PACKED = '0;
+  parameter packed_row_t [1:0] MIXED[2][2] = '{default:'{default:'0}};
+  typedef int row_t[];
+  row_t rows[2];
+  int pending[$:4];
+  int lookup[string];
+  int keyed[types::index_t];
+  int by_integral[*];
+  int fixed[3];
+  types::text_t message;
+  types::text_t messages[$];
+  typedef enum {IDLE, BUSY} state_t;
+  state_t state;
+  state_t states[2];
+  covergroup cg(input int left, right, extra);
+    axis: coverpoint left;
+    coverpoint right;
+    combo: cross axis, right, extra;
+  endgroup
+  cg cov = new(0, 0, 0);
+  initial begin
+    foreach (objects[i]) objects[i] = new;
+    cov.combo.option.weight = 1;
+    cov.axis.option.weight = 1;
+    cov.right.option.weight = 1;
+    objects[0].measurements.value.option.weight = 1;
+    $display(objects[0].title());
+  end
+  function types::data_t build();
+    build.raw = 0;
+  endfunction
+  wire out = obj.public_field + payload.decoded.word;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_types.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile types_file(
+      root_dir, types_source, "z_types.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string types_uri = PathToLSPUri(types_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+  const auto position = [](std::string_view text, size_t offset) {
+    return verible::LineColumnMap(text).GetLineColAtOffset(text, offset);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check_navigation = [&](std::string_view path,
+                                    std::string_view name,
+                                    const std::string &decl_uri,
+                                    std::string_view decl_source,
+                                    std::string_view decl_prefix,
+                                    std::string_view other_reference = "") {
+    SCOPED_TRACE(path);
+    const auto decl_offset = decl_source.find(absl::StrCat(decl_prefix, name));
+    const auto use_offset = top_source.find(path);
+    ASSERT_NE(decl_offset, std::string_view::npos);
+    ASSERT_NE(use_offset, std::string_view::npos);
+    const auto decl_start = decl_offset + decl_prefix.size();
+    const auto use_start = use_offset + path.size() - name.size();
+    const auto decl = position(decl_source, decl_start);
+    const auto use = position(top_source, use_start);
+    ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, use.line, use.column)));
+    CheckDefinitionResponseSingleDefinition(
+        json::parse(GetResponse()), 2, decl,
+        position(decl_source, decl_start + name.size()), decl_uri);
+    ASSERT_OK(SendRequest(ReferencesRequest(top_uri, 3, use.line, use.column)));
+    json references = json::array({ReferenceEntry(
+        use, position(top_source, use_start + name.size()), top_uri)});
+    if (!other_reference.empty()) {
+      const auto other_offset = decl_source.find(other_reference);
+      ASSERT_NE(other_offset, std::string_view::npos);
+      const auto other_start =
+          other_offset + other_reference.size() - name.size();
+      references.push_back(ReferenceEntry(
+          position(decl_source, other_start),
+          position(decl_source, other_start + name.size()), decl_uri));
+    }
+    CheckReferenceResults(json::parse(GetResponse())["result"], references);
+  };
+  ASSERT_OK(SendRequest(DidOpenRequest(types_uri, types_source)));
+  CheckNoSyntaxErrors(GetResponse());
+  check_navigation("obj.public_field", "public_field", types_uri, types_source,
+                   "int ");
+  check_navigation("payload.decoded.word", "word", types_uri, types_source,
+                   "[31:0] ");
+  check_navigation("cov.combo", "combo", top_uri, top_source, "");
+  check_navigation("cov.axis", "axis", top_uri, top_source, "    ",
+                   "cross axis");
+  check_navigation("cov.right", "right", top_uri, top_source, "coverpoint ",
+                   "cross axis, right");
+  check_navigation("coverpoint right", "right", top_uri, top_source, "left, ");
+  check_navigation("cross axis, right, extra", "extra", top_uri, top_source,
+                   "right, ");
+  check_navigation("objects[0].measurements.value", "value", types_uri,
+                   types_source, "      ");
+  check_navigation("objects[0].title", "title", types_uri, types_source,
+                   "text_t ");
+
+  const auto check_completion =
+      [&](const std::string &uri, std::string_view source,
+          std::string_view original, std::string_view expression,
+          const json &expected) {
+        SCOPED_TRACE(expression);
+        const auto offset = source.find(original);
+        ASSERT_NE(offset, std::string_view::npos);
+        std::string edited(source);
+        edited.replace(offset, original.size(), expression);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", edited}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        const auto cursor = position(edited, offset + expression.size());
+        ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 4, cursor.line, cursor.column)));
+        const json result = json::parse(GetResponse())["result"];
+        ASSERT_TRUE(result.is_array()) << result;
+        json labels = json::array();
+        for (const auto &item : result) {
+          static const std::map<std::string_view, CompletionItemKind> kinds = {
+              {"axis", CompletionItemKind::kProperty},
+              {"combo", CompletionItemKind::kProperty},
+              {"right", CompletionItemKind::kProperty},
+              {"value", CompletionItemKind::kProperty},
+              {"decoded", CompletionItemKind::kField},
+              {"raw", CompletionItemKind::kField},
+              {"word", CompletionItemKind::kField},
+              {"field", CompletionItemKind::kField},
+              {"measurements", CompletionItemKind::kField},
+              {"own_field", CompletionItemKind::kField},
+              {"public_field", CompletionItemKind::kField},
+              {"local_field", CompletionItemKind::kField},
+              {"protected_field", CompletionItemKind::kField},
+              {"base_access", CompletionItemKind::kFunction},
+              {"base_view", CompletionItemKind::kFunction},
+              {"child_access", CompletionItemKind::kFunction},
+              {"title", CompletionItemKind::kFunction},
+              {"version", CompletionItemKind::kFunction},
+              {"local_method", CompletionItemKind::kFunction},
+              {"protected_method", CompletionItemKind::kFunction},
+          };
+          const auto kind = kinds.find(item["label"].get<std::string_view>());
+          const auto expected_kind =
+              kind == kinds.end() ? CompletionItemKind::kMethod : kind->second;
+          ASSERT_TRUE(item["kind"].is_number_integer()) << item;
+          EXPECT_EQ(item["kind"], static_cast<int>(expected_kind)) << item;
+          labels.push_back(item["label"]);
+          const auto label = item["label"].get<std::string_view>();
+          const bool callable = expected_kind == CompletionItemKind::kMethod ||
+                                expected_kind == CompletionItemKind::kFunction;
+          EXPECT_EQ(item["textEdit"]["newText"],
+                    absl::StrCat(label, callable ? "()" : ""));
+        }
+        EXPECT_EQ(labels, expected);
+      };
+  const auto complete_top = [&](std::string_view expression,
+                                const json &expected) {
+    check_completion(top_uri, top_source, "obj.public_field", expression,
+                     expected);
+  };
+  complete_top("payload.", json::array({"decoded", "raw"}));
+  complete_top("payload.decoded.", json::array({"word"}));
+  complete_top("payloads[0].decoded.", json::array({"word"}));
+  complete_top("unpacked_cells[0].so", json::array({"sort"}));
+  complete_top("unpacked_cells[0].de", json::array());
+  complete_top("unpacked_cells[0].decoded.", json::array());
+  complete_top("unpacked_cells[0][1].decoded.", json::array({"word"}));
+  complete_top("packed_cells.", json::array());
+  complete_top("packed_cells[0].", json::array());
+  complete_top("packed_cells[0][1].", json::array({"decoded", "raw"}));
+  complete_top("packed_cells[0][1][0].", json::array());
+  complete_top("packed_bits.", json::array());
+  complete_top("packed_bits[0].", json::array());
+  complete_top("packed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0].su", json::array({"sum"}));
+  complete_top("mixed_bits[0][1].", json::array());
+  complete_top("mixed_bits[0][1][0].", json::array());
+  complete_top("mixed_cells[0].so", json::array({"sort"}));
+  complete_top("mixed_cells[0][1].", json::array());
+  complete_top("mixed_cells[0][1][0].", json::array());
+  complete_top("mixed_cells[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("UNPACKED_ROW.su", json::array({"sum"}));
+  complete_top("UNPACKED_ROW.so", json::array());
+  complete_top("UNPACKED_ROW[0].decoded.", json::array({"word"}));
+  complete_top("UNPACKED.de", json::array());
+  complete_top("UNPACKED[0].su", json::array({"sum"}));
+  complete_top("UNPACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED[0].", json::array());
+  complete_top("PACKED[0][1].decoded.", json::array({"word"}));
+  complete_top("MIXED[0].su", json::array({"sum"}));
+  complete_top("MIXED[0][1][0].", json::array());
+  complete_top("MIXED[0][1][0][1].decoded.", json::array({"word"}));
+  complete_top("PACKED_BITS[0].", json::array());
+  complete_top("obj.", json::array({"base_access", "base_view", "child_access",
+                                    "measurements", "own_field", "public_field",
+                                    "title", "version"}));
+  complete_top("objects[0].title().le", json::array({"len"}));
+  complete_top("objects[0].measurements.sa", json::array({"sample"}));
+  complete_top("objects[0].measurements.va", json::array({"value"}));
+  complete_top("broken_handle.", json::array({"field"}));
+  complete_top("cov.", json::array({"axis", "combo", "get_coverage",
+                                    "get_inst_coverage", "right", "sample",
+                                    "set_inst_name", "start", "stop"}));
+  complete_top("rows[0].si", json::array({"size"}));
+  complete_top("rows.si", json::array());
+  complete_top("rows[0][1].si", json::array());
+  complete_top("pending.pu", json::array({"push_back", "push_front"}));
+  complete_top("lookup.ne", json::array({"next"}));
+  complete_top("keyed.ne", json::array({"next"}));
+  complete_top("by_integral.ne", json::array());
+  complete_top("fixed.si", json::array());
+  complete_top("fixed.so", json::array({"sort"}));
+  complete_top("fixed.find",
+               json::array({"find", "find_first", "find_first_index",
+                            "find_index", "find_last", "find_last_index"}));
+  complete_top("message.le", json::array({"len"}));
+  complete_top("messages[0].le", json::array({"len"}));
+  complete_top("message[0].le", json::array());
+  complete_top("state.na", json::array({"name"}));
+  complete_top("states[0].na", json::array({"name"}));
+  complete_top("cg.sa", json::array());
+  check_completion(top_uri, top_source, "build.raw", "build.r",
+                   json::array({"raw"}));
+  check_completion(types_uri, types_source, "peer.local_field", "peer.lo",
+                   json::array({"local_field", "local_method"}));
+  check_completion(types_uri, types_source, "this.protected_field", "this.pr",
+                   json::array({"protected_field", "protected_method"}));
+  check_completion(types_uri, types_source, "super.protected_field", "super.pr",
+                   json::array({"protected_field", "protected_method"}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, CompletionKindsInDesignHierarchy) {
+  constexpr std::string_view design_source = R"(package diagnostics;
+  typedef struct packed { logic enabled; } settings_t;
+  settings_t settings;
+endpackage
+
+interface control_if;
+  logic data;
+  task send(input logic bit_value);
+    data = bit_value;
+  endtask
+  modport host(output data, import send);
+endinterface
+
+module legacy_output(status);
+  output wire status;
+endmodule
+
+module endpoint(control_if.host bus);
+endmodule
+
+module controller(input logic clk, reset_n);
+  typedef event event_t;
+  typedef event_t notification_t;
+  notification_t completed;
+  legacy_output output_stage(clk);
+  control_if control();
+  endpoint bridge(control);
+  virtual control_if virtual_control;
+  wire enabled, gated_reset;
+  and gate_enable(enabled, clk, reset_n);
+  buf (gated_reset, reset_n);
+  missing_vendor_ip vendor_core();
+  missing_type pending_value;
+  covergroup activity @(posedge clk);
+    coverpoint reset_n;
+  endgroup
+  activity coverage = new;
+  covergroup boot_activity @(posedge clk);
+    coverpoint (reset_n && clk);
+  endgroup
+  boot_activity boot_coverage = new;
+  initial begin : startup
+    static int retries;
+    retries = 0;
+  end
+endmodule
+)";
+  constexpr std::string_view top_prefix = R"(module top;
+  logic clk, reset_n;
+  controller dut(clk, reset_n);
+  initial if ()";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "top.sv\nz_controller.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile design_file(
+      root_dir, design_source, "z_controller.sv");
+  constexpr std::string_view top_suffix = ") begin end\nendmodule\n";
+  const auto top_source = absl::StrCat(top_prefix, "dut.completed", top_suffix);
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const auto uri = PathToLSPUri(top_file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, top_source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check = [&](std::string_view receiver, std::string_view name,
+                         int wire_kind) {
+    SCOPED_TRACE(absl::StrCat(receiver, name));
+    // Check both an existing reference and a partial edit in an unsaved buffer.
+    for (const bool partial : {false, true}) {
+      SCOPED_TRACE(partial);
+      const auto prefix =
+          name.substr(0, partial ? name.size() - 1 : name.size());
+      const auto expression = absl::StrCat(top_prefix, receiver, prefix);
+      const auto source = absl::StrCat(expression, top_suffix);
+      const json change = {
+          {"jsonrpc", "2.0"},
+          {"method", "textDocument/didChange"},
+          {"params",
+           {{"textDocument", {{"uri", uri}}},
+            {"contentChanges", json::array({{{"text", source}}})}}}};
+      ASSERT_OK(SendRequest(change.dump()));
+      GetResponse();
+      const auto cursor = verible::LineColumnMap(source).GetLineColAtOffset(
+          source, expression.size());
+      ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+          "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+      const json response = json::parse(GetResponse());
+      ASSERT_TRUE(response.contains("result")) << response;
+      const auto &result = response["result"];
+      ASSERT_EQ(result.size(), 1) << result;
+      EXPECT_EQ(result.front()["label"], json(name));
+      ASSERT_TRUE(result.front()["kind"].is_number_integer());
+      EXPECT_EQ(result.front()["kind"], wire_kind);
+      EXPECT_EQ(result.front()["sortText"], absl::StrCat("0", name));
+      const bool callable =
+          wire_kind == static_cast<int>(CompletionItemKind::kMethod);
+      EXPECT_EQ(result.front()["textEdit"]["newText"],
+                absl::StrCat(name, callable ? "()" : ""));
+      EXPECT_EQ(
+          result.front()["textEdit"]["range"],
+          (json{
+              {"start",
+               {{"line", cursor.line},
+                {"character", cursor.column - prefix.size()}}},
+              {"end", {{"line", cursor.line}, {"character", cursor.column}}}}));
+    }
+  };
+  check("dut.", "reset_n", 10);
+  check("dut.", "completed", 23);
+  check("dut.", "output_stage", 9);
+  check("dut.output_stage.", "status", 10);
+  check("dut.", "control", 8);
+  check("dut.bridge.", "bus", 10);
+  check("dut.", "virtual_control", 6);
+  check("dut.control.", "host", 8);
+  check("dut.control.host.", "send", 2);
+  check("dut.", "gate_enable", 9);
+  check("dut.", "vendor_core", 1);
+  check("dut.", "pending_value", 6);
+  check("dut.", "activity", 7);
+  check("dut.", "coverage", 6);
+  check("dut.boot_coverage.", "sample", 2);
+  check("diagnostics::settings.", "enabled", 5);
+  check("dut.", "startup", 9);
+  check("dut.startup.", "retries", 6);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpForBusTransactions) {
+  constexpr std::string_view package_source = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count = 4);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view interface_source = R"(interface bus_if;
+  task automatic send(input int address = 0, input int payload = 0);
+  endtask
+  task automatic flush();
+  endtask
+endinterface
+)";
+  constexpr std::string_view source = R"(class bus_driver;
+  function int mask(input int start_bit, input int bit_count);
+    return ((1 << bit_count) - 1) << start_bit;
+  endfunction
+endclass
+module bus_test;
+  import bus_pkg::*;
+  bus_if bus();
+  bus_driver driver;
+  int byte_mask;
+  function bus_driver active_driver();
+    return driver;
+  endfunction
+  function int lane(input int channel, input int lane_count);
+    return channel % lane_count;
+  endfunction
+  initial begin
+    bus.send(encode(lane(3, 2), 6), 99);
+    bus.send(.payload(8), .address(64));
+    bus.send(, 32);
+    bus.send({8'h00, 8'h10}, /* high, low */ 41);
+    bus.send(bus_pkg::encode(16, 8), 55);
+    bus.send(64, 1, 2);
+    bus.send(.unknown(10));
+    bus.flush();
+    byte_mask = active_driver().mask(2, 4);
+    unresolved(4);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\nbus_if.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(
+      root_dir, package_source, "bus_pkg.sv");
+  const verible::file::testing::ScopedTestFile interface_file(
+      root_dir, interface_source, "bus_if.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["signatureHelpProvider"]
+                ["triggerCharacters"],
+            json::array({"(", ","}));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_signature = [&](std::string_view prefix) {
+    const auto offset = source.find(prefix);
+    if (offset == std::string_view::npos) {
+      ADD_FAILURE() << prefix;
+      return json();
+    }
+    const auto position = verible::LineColumnMap(source).GetLineColAtOffset(
+        source, offset + prefix.size());
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto check_signature = [&](std::string_view prefix,
+                                   std::string_view label, int parameter) {
+    const auto help = request_signature(prefix);
+    ASSERT_FALSE(help.is_null()) << prefix;
+    EXPECT_EQ(help.at("signatures").at(0).at("label"), json(label));
+    EXPECT_EQ(help.at("activeParameter"), parameter);
+  };
+  constexpr std::string_view send =
+      "task automatic send(input int address = 0, input int payload = 0)";
+  constexpr std::string_view encode =
+      "function automatic int encode(input int address, input int byte_count = "
+      "4)";
+  check_signature("bus.send(", send, 0);
+  check_signature("lane(3, ",
+                  "function int lane(input int channel, input int lane_count)",
+                  1);
+  check_signature("encode(lane(3, 2), ", encode, 1);
+  check_signature("encode(lane(3, 2), 6), ", send, 1);
+  check_signature("send(.payload(", send, 1);
+  check_signature(".payload(8), .address(", send, 0);
+  check_signature("send(, ", send, 1);
+  check_signature("{8'h00, ", send, 0);
+  check_signature("/* high,", send, 1);
+  check_signature("bus_pkg::encode(16, ", encode, 1);
+  check_signature("active_driver().mask(2, ",
+                  "function int mask(input int start_bit, input int bit_count)",
+                  1);
+
+  const auto help = request_signature("send(.payload(");
+  ASSERT_FALSE(help.is_null());
+  const auto &parameters = help.at("signatures").at(0).at("parameters");
+  ASSERT_EQ(parameters.size(), 2);
+  EXPECT_EQ(parameters.at(0).at("label"), "input int address = 0");
+  EXPECT_EQ(parameters.at(1).at("label"), "input int payload = 0");
+  const auto flush = request_signature("bus.flush(");
+  ASSERT_FALSE(flush.is_null());
+  EXPECT_EQ(flush.at("signatures").at(0).at("label"), "task automatic flush()");
+  EXPECT_FALSE(flush.contains("activeParameter"));
+  EXPECT_TRUE(request_signature("send(64, 1, ").is_null());
+  EXPECT_TRUE(request_signature("send(.unknown(").is_null());
+  EXPECT_TRUE(request_signature("unresolved(").is_null());
+  EXPECT_TRUE(request_signature("bus_if bus(").is_null());
+  EXPECT_TRUE(request_signature("bus.flush();").is_null());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, SignatureHelpWhileEditingBusCall) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function automatic int encode(input int address, input int byte_count);
+    return address + byte_count;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view preamble = R"(module bus_test;
+  logic [7:0] values [2];
+  int payload;
+  task automatic send(input int address = 0, input int word = 0);
+  endtask
+  initial begin
+    )";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"byte_count", "width"}}))));
+  GetResponse();
+
+  std::string source = absl::StrCat(preamble, "send(\n  end\nendmodule\n");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto request_help = [&](verible::LineColumn position) {
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                position.line, position.column))
+                    .ok());
+    return json::parse(GetResponse()).at("result");
+  };
+  const auto get_position = [&](size_t offset) {
+    return verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+  };
+  const auto change = [&](const json &content_change) {
+    const json request = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({content_change})}}}};
+    ASSERT_OK(SendRequest(request.dump()));
+    GetResponse();
+  };
+  const auto check = [&](size_t offset, int active,
+                         std::string_view parameter) {
+    const auto help = request_help(get_position(offset));
+    ASSERT_FALSE(help.is_null()) << source;
+    EXPECT_EQ(help.at("activeParameter"), active);
+    EXPECT_EQ(
+        help.at("signatures").at(0).at("parameters").at(active).at("label"),
+        json(parameter));
+  };
+  constexpr size_t open_call =
+      preamble.size() + std::string_view("send(").size();
+  check(open_call, 0, "input int address = 0");
+  const auto caret = get_position(open_call);
+  const json position = {{"line", caret.line}, {"character", caret.column}};
+  change(
+      {{"range", {{"start", position}, {"end", position}}}, {"text", "8, "}});
+  source.insert(open_call, "8, ");
+  check(open_call + 3, 1, "input int word = 0");
+
+  const auto replace_statement = [&](std::string_view statement,
+                                     std::string_view suffix =
+                                         "\n  end\nendmodule\n") {
+    ASSERT_NE(statement.find('|'), std::string_view::npos);
+    source = absl::StrCat(preamble, statement, suffix);
+    source.erase(preamble.size() + statement.find('|'), 1);
+    change({{"text", source}});
+  };
+  const auto check_statement = [&](std::string_view statement, int active,
+                                   std::string_view parameter) {
+    replace_statement(statement);
+    check(preamble.size() + statement.find('|'), active, parameter);
+  };
+  check_statement("send(8, bus_pkg::encode(16, |);", 1, "input int width");
+  check_statement("send(.word(|", 1, "input int word = 0");
+  check_statement("send(8, pay|load", 1, "input int word = 0");
+  check_statement("send(8, {values[0], values[1|", 1, "input int word = 0");
+  check_statement("send(8, payload|)", 1, "input int word = 0");
+  replace_statement("send(8, |", "");
+  check(source.size(), 1, "input int word = 0");
+
+  for (const std::string_view statement :
+       {"send(8, /* pending | payload */", "if (payload|);\n    send(",
+        "if (payload|", "missing_task(|"}) {
+    replace_statement(statement);
+    EXPECT_TRUE(
+        request_help(get_position(preamble.size() + statement.find('|')))
+            .is_null())
+        << source;
+  }
+  EXPECT_TRUE(request_help({-1, 0}).is_null());
+  EXPECT_TRUE(request_help({0, 1000}).is_null());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, InlayHintsForBusTransactions) {
+  constexpr std::string_view package = R"(package bus_pkg;
+  function int encode(input int base, input int width);
+    return base + width;
+  endfunction
+endpackage
+)";
+  constexpr std::string_view source = R"(interface bus_if;
+  task send(input int address = 0, input int payload = 0);
+  endtask
+endinterface
+module bus_test;
+  bus_if bus();
+  int address, payload;
+  initial begin
+    bus.send(address, payload);
+    bus.send(address, 7);
+    bus.send(42, .payload(91));
+    bus.send(, 33);
+    bus.send(12, 34, 95);
+    bus.send(/* )"
+                                      "\xc2\xb5"
+                                      R"( */ 81,
+             bus_pkg::encode(16, 4));
+    bus.send(23,
+`ifdef BUS_DEBUG
+             100
+`else
+             110
+`endif
+             );
+    missing_task(2);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, package,
+                                                            "bus_pkg.sv");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "bus_test.sv"));
+  const json init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["inlayHintProvider"], true);
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto position = [&](std::string_view text) {
+    const auto offset = source.find(text);
+    EXPECT_NE(offset, std::string_view::npos) << text;
+    const auto loc =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    return verible::lsp::Position{.line = loc.line, .character = loc.column};
+  };
+  const auto hint = [](verible::lsp::Position anchor, std::string_view label) {
+    return json{{"position", anchor},
+                {"label", label},
+                {"kind", verible::lsp::InlayHintKind::kParameter},
+                {"paddingRight", true}};
+  };
+  const auto hints = [&](const verible::lsp::Position &start,
+                         const verible::lsp::Position &end,
+                         const std::string &document) {
+    const verible::lsp::InlayHintParams params{
+        .textDocument = {.uri = document},
+        .range = {.start = start, .end = end}};
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", 2},
+                          {"method", "textDocument/inlayHint"},
+                          {"params", params}};
+    EXPECT_TRUE(SendRequest(request.dump()).ok());
+    return json::parse(GetResponse()).at("result");
+  };
+
+  const auto encode = position("bus_pkg::encode");
+  const auto base = position("16, 4");
+  const auto width = position("4));");
+  EXPECT_EQ(hints({0, 0}, position("endmodule"), uri),
+            json::array({hint(position("7);"), "payload:"),
+                         hint(position("42, .payload"), "address:"),
+                         hint(position("33);"), "payload:"),
+                         hint(position("12, 34"), "address:"),
+                         hint(position("34, 95"), "payload:"),
+                         hint({13, 21}, "address:"), hint(encode, "payload:"),
+                         hint(base, "base:"), hint(width, "width:")}));
+  EXPECT_EQ(hints(encode, width, uri),
+            json::array({hint(encode, "payload:"), hint(base, "base:")}));
+  EXPECT_EQ(hints(encode, width, PathToLSPUri("unknown.sv")), json::array());
+
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(PathToLSPUri(package_file.filename()),
+                     absl::StrReplaceAll(package, {{"width", "byte_count"}}))));
+  CheckNoSyntaxErrors(GetResponse());
+  EXPECT_EQ(hints(width, position("bus.send(23"), uri),
+            json::array({hint(width, "byte_count:")}));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, AmbiguousMemberCompletion) {
+  constexpr std::string_view source = R"(package first_pkg;
+  typedef struct packed { int first; } value_t;
+endpackage
+package second_pkg;
+  typedef struct packed { int second; } value_t;
+endpackage
+module top;
+  import first_pkg::*;
+  import second_pkg::*;
+  value_t item;
+  first_pkg::value_t duplicate;
+  second_pkg::value_t duplicate;
+  assign out = item.;
+  assign out = duplicate.;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 12, 20)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 13, 25)));
+  EXPECT_EQ(json::parse(GetResponse())["result"], json::array());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, InterfaceModportNavigation) {
+  constexpr std::string_view bus_source = R"(interface bus_if;
+  logic data;
+  modport reader(input data, .alias_data(data));
+endinterface
+)";
+  constexpr std::string_view top_source = R"(module top(bus_if.reader bus);
+  wire plain_data = bus.data;
+  wire renamed_data = bus.alias_data;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "bus_if.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile bus_file(root_dir, bus_source,
+                                                        "bus_if.sv");
+  const verible::file::testing::ScopedTestFile top_file(root_dir, top_source,
+                                                        "top.sv");
+  const std::string bus_uri = PathToLSPUri(bus_file.filename());
+  const std::string top_uri = PathToLSPUri(top_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 2, 0, 20)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2,
+                                          {2, 10}, {2, 16}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 3, 1, 26)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {1, 8},
+                                          {1, 12}, bus_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(top_uri, 4, 2, 28)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {2, 30}, {2, 40}, bus_uri);
+
+  ASSERT_OK(SendRequest(DidOpenRequest(bus_uri, bus_source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 5, 2, 11)));
+  const json modport_refs = json::parse(GetResponse());
+  ASSERT_EQ(modport_refs["id"], 5);
+  CheckReferenceResults(
+      modport_refs["result"],
+      json::array({ReferenceEntry({0, 18}, {0, 24}, top_uri)}));
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 6, 1, 9)));
+  const json signal_refs = json::parse(GetResponse());
+  ASSERT_EQ(signal_refs["id"], 6);
+  CheckReferenceResults(signal_refs["result"],
+                        {ReferenceEntry({2, 23}, {2, 27}, bus_uri),
+                         ReferenceEntry({2, 41}, {2, 45}, bus_uri),
+                         ReferenceEntry({1, 24}, {1, 28}, top_uri)});
+
+  ASSERT_OK(SendRequest(ReferencesRequest(bus_uri, 7, 2, 31)));
+  const json alias_refs = json::parse(GetResponse());
+  ASSERT_EQ(alias_refs["id"], 7);
+  CheckReferenceResults(
+      alias_refs["result"],
+      json::array({ReferenceEntry({2, 26}, {2, 36}, top_uri)}));
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {

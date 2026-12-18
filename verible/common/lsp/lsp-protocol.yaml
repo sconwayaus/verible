@@ -33,7 +33,7 @@ InitializeParams:
   rootPath?: string
   rootUri?: string
   # initializationOptions
-  # capabilities
+  capabilities?: object
   # trace
   # workspaceFolders
 
@@ -113,13 +113,40 @@ FullDocumentDiagnosticReport:
   items+: Diagnostic
 
 # -- textDocument/codeAction
+CodeActionContext:
+  only?+: string
+
 CodeActionParams:
   textDocument: TextDocumentIdentifier
   range: Range
+  context?: CodeActionContext
 
 TextEdit:
   range: Range
   newText: string
+
+# -- textDocument/completion
+CompletionContext:
+  triggerCharacter?: string
+
+CompletionParams:
+  <: TextDocumentPositionParams
+  context?: CompletionContext
+
+CompletionItemLabelDetails:
+  detail?: string
+  description?: string
+
+CompletionItem:
+  label: string
+  labelDetails?: CompletionItemLabelDetails
+  kind: integer  # CompletionItemKind enum
+  detail?: string
+  documentation?: object  # string or MarkupContent
+  filterText?: string
+  insertTextFormat?: integer  # InsertTextFormat enum
+  sortText: string
+  textEdit: TextEdit
 
 WorkspaceEdit:
   #changes?: string->TextEdit+   # Map of file URI to associated edits...
@@ -219,6 +246,18 @@ RenameParams:
   newName: string
 
 # Response: Range[]
+
+# -- textDocument/signatureHelp
+ParameterInformation:
+  label: string
+
+SignatureInformation:
+  label: string
+  parameters+: ParameterInformation
+
+SignatureHelp:
+  signatures+: SignatureInformation
+  activeParameter?: integer
 
 # -- textDocument/inlayHint
 InlayHintParams:

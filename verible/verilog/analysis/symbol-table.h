@@ -20,6 +20,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -29,6 +30,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "verible/common/strings/compare.h"
+#include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/util/map-tree.h"
 #include "verible/common/util/vector-tree.h"
@@ -63,9 +65,17 @@ enum class SymbolMetaType {
   kFunction,  // includes constructors
   kTask,
   kStruct,
+  kUnion,
   kEnumType,
   kEnumConstant,
   kInterface,
+  kModport,
+  kClocking,
+  kProperty,
+  kSequence,
+  kAssertion,
+  kCovergroup,
+  kCoverageItem,
   kGenvar,
   kGenerateLoop,
 
@@ -73,7 +83,7 @@ enum class SymbolMetaType {
   // and are used for validating metatypes of symbol references.
 
   kUnspecified,  // matches all of the above (any type)
-  kCallable,     // matches only kFunction or kTask
+  kCallable,     // matches functions, tasks, properties, and sequences
 };
 
 std::ostream &operator<<(std::ostream &, SymbolMetaType);
@@ -92,6 +102,18 @@ enum class ReferenceType {
   // upward search.  This is suitable for out-of-line definitions, where the
   // base (in "base::member") must be resolved in only the enclosing scope.
   kImmediate,
+
+  // The package name in an import declaration is resolved at the root.
+  kPackageImport,
+
+  // A package export starts at the root. A named export must match an import
+  // in the exporting package.
+  kPackageExport,
+  kPackageExportMember,
+
+  // A member exposed by a modport or clocking block, declared in its
+  // enclosing scope.
+  kEnclosingScopeMember,
 
   // ::id (for packages, and class static members)
   // These symbols are resolved by searching in the parent symbol's
@@ -142,6 +164,26 @@ struct ReferenceComponent {
   // This should only be set by ResolveSymbol().
   // TODO: privatize this member.
   const SymbolTableNode *resolved_symbol = nullptr;
+
+  // A following dot selects a member of the call result.
+  bool is_call = false;
+
+  // The parser recognized this component as part of a declared type.
+  bool is_type_reference = false;
+  bool is_instantiation_type = false;
+
+  // Names introduced by a dot in a named association list.
+  bool is_named_port = false;
+  bool is_named_parameter = false;
+
+  // A simple cover cross operand prefers a coverpoint over a variable.
+  bool is_cover_cross_item = false;
+
+  // Number of single-element subscripts applied to this component.
+  size_t selected_dimensions = 0;
+
+  // Source provenance for imports, including imports in the shared root.
+  const VerilogSourceFile *import_source = nullptr;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
@@ -244,6 +286,10 @@ struct DeclarationTypeInfo {
   // which can be recovered by StringSpanOfSymbol(const verible::Symbol&).
   const verible::Symbol *syntax_origin = nullptr;
 
+  // Unpacked dimensions written on this declaration, before following aliases.
+  const verible::SyntaxTreeNode *unpacked_dimensions = nullptr;
+  size_t packed_dimensions = 0;
+
   // holds optional string_view describing direction of the port
   std::string_view direction;
 
@@ -273,12 +319,19 @@ struct DeclarationTypeInfo {
   //    to default implicit type.
   bool implicit = false;
 
+  // An explicit variable lifetime qualifier, if present.
+  std::optional<bool> has_automatic_lifetime = std::nullopt;
+
+  bool is_const = false;
+
  public:
   // Structural consistency check.
   void VerifySymbolTableRoot(const SymbolTableNode *root) const;
 };
 
 std::ostream &operator<<(std::ostream &, const DeclarationTypeInfo &);
+
+enum class ClassMemberVisibility { kPublic, kProtected, kLocal };
 
 // This data type holds information about what each SystemVerilog symbol is.
 // An alternative implementation could be done using an abstract base class,
@@ -295,10 +348,33 @@ struct SymbolInfo {
   // text in VerilogProject (StringSpanOfSymbol(*syntax_origin)).
   const VerilogSourceFile *file_origin = nullptr;
 
+  struct IncludeSite {
+    const char *includer_buffer;
+    size_t offset;
+  };
+
+  struct CompilationUnitSource {
+    const VerilogSourceFile *file;
+    std::vector<IncludeSite> include_sites;
+  };
+
+  // Populated on the root only, keyed by the start of each source buffer.
+  // Include sites give header declarations a position in each including unit.
+  std::map<const char *, CompilationUnitSource> compilation_unit_sources;
+
   // Pointer to the syntax tree origin.
   // An easy way to view this text is StringSpanOfSymbol(*syntax_origin).
   // Reminder: Parts of the syntax tree may originate from included files.
   const verible::Symbol *syntax_origin = nullptr;
+
+  // Enclosing declaration when syntax_origin identifies only a declarator.
+  const verible::SyntaxTreeNode *declaration_syntax = nullptr;
+
+  // Explicit parameter or enum value, as written in the source.
+  const verible::Symbol *initializer = nullptr;
+
+  // Name supplied by the typedef that introduces an anonymous aggregate type.
+  std::string_view defining_typedef;
 
   // vector to additional definition entries, e.g. for port definitions
   // TODO (glatosinski): I guess we should include more information here rather
@@ -308,6 +384,18 @@ struct SymbolInfo {
 
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
+
+  bool is_ansi_port = false;
+  bool is_type_parameter = false;
+
+  // Multiple declarations of the same name in this scope.
+  bool has_conflicting_declaration = false;
+
+  ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
+  bool is_static_class_member = false;
+
+  // A modport or clocking alias of a single signal in the enclosing scope.
+  std::string_view aliased_signal;
 
   // What is the type associated with this symbol?
   // Only applicable to typed elements: variables, nets, instances,
@@ -327,18 +415,29 @@ struct SymbolInfo {
   // TODO(fangism): symbol attributes
   // visibility: is this symbol (as a member of its parent) public?
   //   ports and parameters can be public, whereas local variables are not.
-  // Is this class-member static or non-static?
   // Is this definition complete or only a forward declaration?
 
-  // TODO(fangism): imported symbols and namespaces
-  // Applicable to packages, classes, modules.
-  // These should be looked up when searching for symbols (without copying).
+  // Roots of package import references owned by local_references_to_bind.
+  // An explicit import has one child naming the imported member.
+  std::vector<const ReferenceComponentNode *> package_imports;
+
+  struct PackageExport {
+    std::string_view package;  // "*" for export *::*.
+    std::string_view name;     // "*" for a wildcard export.
+  };
+  std::vector<PackageExport> package_exports;
 
   // For elements with inheritance only: this points to a base class.
   // Currently limited to single-inheritance.
   // TODO: extend to support multiple-implementation and interface-class
   // multiple inheritance.
   DeclarationTypeInfo parent_type;
+
+  // Unaliased members exposed by a modport or clocking block. Keep the
+  // reference to the enclosing declaration so external uses share its
+  // definition and reference locations.
+  std::map<std::string_view, const ReferenceComponent *, std::less<>>
+      forwarded_members;
 
   // Collection of references to resolve and bind that appear in the same
   // context. There is no sequential ordering dependency among these references,
@@ -428,6 +527,36 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
+struct MemberCandidate {
+  std::string_view name;
+  // Built-in methods have no declaration.
+  const SymbolTableNode *declaration = nullptr;
+  bool is_forwarded = false;
+};
+
+// Complete members of a resolved scope or object type.
+std::vector<MemberCandidate> GetMemberCandidates(
+    const ReferenceComponentNode &ref, const SymbolTableNode &context);
+
+// Complete the ports or parameters of the instantiated design unit.
+std::vector<MemberCandidate> GetNamedAssociationCandidates(
+    const ReferenceComponentNode &association);
+
+// Enumerate names from a lexical scope or a resolved package/class qualifier.
+std::vector<MemberCandidate> GetScopeCompletionCandidates(
+    const SymbolTableNode &context, const ReferenceComponent &reference,
+    const SymbolTableNode *qualifier, std::string_view prefix);
+
+// Returns the declaring package's name if a resolved reference can be
+// explicitly package-qualified from its lexical scope, or an empty view.
+std::string_view GetPackageQualifier(const ReferenceComponent &reference,
+                                     const SymbolTableNode &context);
+
+// Return the declaration behind a scope-visible enum constant alias.
+const SymbolTableNode *GetEnumConstantDeclaration(const SymbolTableNode &alias);
+
+const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
+
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,
 // or in a unified table across all translation units.
@@ -485,8 +614,10 @@ class SymbolTable {
   // not attempt to resolve the symbols.
   // The ordering of translation units processing is implementation defined,
   // and should not be relied upon, but this only maatters when there are
-  // duplicate definitions among translation units.
-  void Build(std::vector<absl::Status> *diagnostics);
+  // duplicate definitions among translation units. An optional replacement
+  // supplies a temporary parse for the translation unit with the same path.
+  void Build(std::vector<absl::Status> *diagnostics,
+             VerilogSourceFile *replacement = nullptr);
 
   // Lookup all symbol references, and bind references where successful.
   // Only attempt to resolve after merging symbol tables.

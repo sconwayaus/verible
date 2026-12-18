@@ -24,7 +24,8 @@
 
 namespace verible {
 namespace lsp {
-void JsonRpcDispatcher::DispatchMessage(std::string_view data) {
+void JsonRpcDispatcher::DispatchMessage(std::string_view data,
+                                        const RequestError &request_error) {
   nlohmann::json request;
   try {
     request = nlohmann::json::parse(data);
@@ -51,7 +52,7 @@ void JsonRpcDispatcher::DispatchMessage(std::string_view data) {
   if (is_notification) {
     handled = CallNotification(request, method);
   } else {
-    handled = CallRequestHandler(request, method);
+    handled = CallRequestHandler(request, method, request_error);
   }
   ++statistic_counters_[method + (handled ? "" : " (unhandled)") +
                         (is_notification ? "  ev" : " RPC")];
@@ -85,7 +86,8 @@ bool JsonRpcDispatcher::CallNotification(const nlohmann::json &req,
 }
 
 bool JsonRpcDispatcher::CallRequestHandler(const nlohmann::json &req,
-                                           const std::string &method) {
+                                           const std::string &method,
+                                           const RequestError &request_error) {
   const auto &found = handlers_.find(method);
   if (found == handlers_.end()) {
     SendReply(CreateError(req, kMethodNotFound,
@@ -95,7 +97,17 @@ bool JsonRpcDispatcher::CallRequestHandler(const nlohmann::json &req,
   }
   const auto &fun_to_call = found->second;
   try {
-    SendReply(MakeResponse(req, fun_to_call(ExtractParams(req))));
+    const auto reply_if_obsolete = [&] {
+      const int error = request_error ? request_error() : 0;
+      if (!error) return false;
+      SendReply(CreateError(req, error,
+                            error == kRequestCancelled ? "Request cancelled"
+                                                       : "Document changed"));
+      return true;
+    };
+    if (reply_if_obsolete()) return true;
+    const auto result = fun_to_call(ExtractParams(req));
+    if (!reply_if_obsolete()) SendReply(MakeResponse(req, result));
     return true;
   } catch (const std::exception &e) {
     ++exception_count_;

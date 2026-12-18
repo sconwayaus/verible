@@ -57,6 +57,11 @@ class JsonRpcDispatcher {
   static constexpr int kParseError = -32700;
   static constexpr int kMethodNotFound = -32601;
   static constexpr int kInternalError = -32603;
+  static constexpr int kRequestCancelled = -32800;
+  static constexpr int kContentModified = -32801;
+
+  // Returns an LSP error code when a queued request is obsolete, or zero.
+  using RequestError = std::function<int()>;
 
   // A notification receives a request, but does not return anything
   using RPCNotification = std::function<void(const nlohmann::json &r)>;
@@ -95,7 +100,8 @@ class JsonRpcDispatcher {
   // Dispatch incoming message, a string view with json data.
   // Call this with the content of exactly one message.
   // If this is an RPC call, response will call WriteFun.
-  void DispatchMessage(std::string_view data);
+  void DispatchMessage(std::string_view data,
+                       const RequestError &request_error = {});
 
   // Send a notification to the client side. Parameters will be wrapped
   // in a JSON-RPC message and pushed out to the WriteFun
@@ -114,7 +120,8 @@ class JsonRpcDispatcher {
 
  private:
   bool CallNotification(const nlohmann::json &req, const std::string &method);
-  bool CallRequestHandler(const nlohmann::json &req, const std::string &method);
+  bool CallRequestHandler(const nlohmann::json &req, const std::string &method,
+                          const RequestError &request_error);
   void SendReply(const nlohmann::json &response);
 
   static nlohmann::json CreateError(const nlohmann::json &request, int code,
