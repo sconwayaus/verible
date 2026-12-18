@@ -214,7 +214,7 @@
   );
   ```
 
-  The equivalent declaration should pass with one signal per line.
+  The equivalent declaration should pass with one signal per line and an explicit direction. This lint task is separate from the token-preserving modport formatter expansion in [the formatter plan](doc/formatter-plan.md).
 
   ```systemverilog
   modport initiator (
@@ -253,7 +253,9 @@
 
 - [ ] Add an autofix for missing parameter directions and types when they can be resolved from SystemVerilog's inheritance and default rules without changing the declaration's meaning. Both violations above should produce the accepted declaration. This can be a separate PR.
 
-- [ ] Add an opt-in `verible-verilog-format` style for multiline parameterized module instantiations. Put the instance name and opening port parenthesis on a new, indented line. Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
+- [ ] Implement the opt-in formatting features in the [formatter guide and branch plan](doc/formatter-plan.md), in the proposed dependency order. Keep column placement independent of existing alignment policies and reconcile expected fixtures with the agreed settings.
+
+- [ ] Add an opt-in `verible-verilog-format` style for module instantiations. For parameterized instances, allow the instance name and opening port parenthesis on a new, indented line. Keep unparameterized instance names on the module type line and expand even single-port lists in the new style. See the [instance layout settings](doc/formatter-plan.md#instantiation-layout). Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
 
   Expected output with four-space indentation and an eight-space continuation from the module type line.
 

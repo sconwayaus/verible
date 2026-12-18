@@ -1,0 +1,374 @@
+# SystemVerilog formatting guide and branch plan
+
+This is a design for review. Only flags in the [formatter CLI guide](../verible/verilog/tools/formatter/README.md)
+or identified below as tested are available today. Keep the
+[current flag file](../verible/verilog/tools/formatter/formatter-baseline/.verible-format.rules)
+as the reference for reproducing the baseline.
+
+## Agreed design
+
+All new features are opt-in. Existing CLI flags and their defaults retain
+their behavior unless the user enables a new option. The fork's preferred
+settings will be recorded in its own flag file once implemented.
+
+Use spaces for padding on tab stops measured from the start of each line.
+The stop width follows `indentation_spaces`. Support this for every existing
+alignable context and for the new alignment contexts in this plan.
+
+Use a global column placement mode independently of the existing alignment
+policies. The preferred profile selects tab stops, and each existing policy
+continues to decide whether its group aligns. Exact CLI flag spellings in
+this guide are design proposals.
+
+## What the examples establish
+
+The [input](../verible/verilog/tools/formatter/formatter-corpus),
+[baseline](../verible/verilog/tools/formatter/formatter-baseline) and
+[expected](../verible/verilog/tools/formatter/formatter-expected) trees each
+contain 27 SystemVerilog files across 23 categories. The rules files in the
+last two trees are identical. Using the local Verible binaries, all 26 valid
+inputs reproduced the baseline byte for byte. All 26 corresponding baseline
+and expected files parsed. All 27 expected files differ from baseline.
+
+Keep the 200-column limit, four-space indentation, eight-space continuation,
+automatic line endings, compact indexing and existing line-break penalties
+as the starting point. Keep blank lines and separator comments as alignment
+boundaries where supported. Creating blank lines is a separate decision.
+
+### What current flags can do
+
+Tests on the original inputs produced these results with overrides applied
+after the flag file.
+
+| Override | Result |
+| --- | --- |
+| `--case_items_alignment=flush-left` | Matches the single space after case labels in `06_control_flow/case.sv`. The space before the selector still needs a separate rule. |
+| `--named_parameter_indentation=wrap` | Moves `.W` to the same eight-space offset as the ports in example 12. The closing delimiters stay on separate lines. |
+| `--named_parameter_alignment=align --named_port_alignment=align` | Still produces `.W(8)` and `.a(a)`. A minimum gap must also apply to a one-row group. |
+| `--formal_parameters_alignment=align --port_declarations_alignment=align` | Lines up the equals signs and port names in `01_modules/ansi.sv`, but at different columns from the target. In `12`, inherited `z` stays at the left margin of the list. |
+| `--module_net_variable_alignment=align` | Pads dimensions in `02_declarations/arrays.sv`, including `[ 7:0]`. The target moves only the identifier and keeps `mem[0:N-1]` intact. |
+
+### Alignment policy and column placement
+
+The existing policies control whether the formatter aligns a group.
+
+| Existing policy | Meaning |
+| --- | --- |
+| `align` | Attempt alignment even for previously unaligned input. |
+| `infer` | Infer alignment, flush-left or preservation from original spacing. |
+| `flush-left` | Use normal minimum token spacing without column alignment. |
+| `preserve` | Preserve the original spacing of the group. |
+
+The agreed global `--alignment_column_mode={exact-column,tab-stop}`, defaulting
+to `exact-column`, controls where aligned columns land. For example, at
+four-space indentation with a minimum gap of one, exact-column and tab-stop
+placement differ when the longest name ends between stops.
+
+```systemverilog
+    // exact-column
+    .abc (a),
+    .d   (b)
+
+    // tab-stop
+    .abc    (a),
+    .d      (b)
+```
+
+Here the longest name ends at offset 8, and the earliest common parenthesis
+is at 9. The next four-space stop is 12. With a separate column mode, a
+group using `infer` still might choose flush-left or preserve. Set a group
+to `align` to request alignment regardless of its original whitespace.
+
+Keep inference based on the existing alignment heuristics before rounding
+the selected columns. Apply the selected placement mode when a group
+chooses alignment. A group that chooses flush-left or preservation keeps
+the corresponding spacing policy.
+
+The preferred instance profile explicitly selects alignment for named
+parameters and ports, including single-row lists.
+
+```ini
+--alignment_column_mode=tab-stop
+--named_parameter_alignment=align
+--named_port_alignment=align
+```
+
+The column-placement mode applies to all other alignable groups as well.
+Their existing per-context policies and the new declaration field controls
+determine which columns align.
+
+### Review the fixtures before using exact comparisons
+
+Comparing raw lexer token kinds and spellings, excluding whitespace tokens,
+originally found three differences between valid inputs and expected output. All valid
+baseline token streams matched the inputs.
+
+* [11_interfaces](../verible/verilog/tools/formatter/formatter-expected/11_interfaces/interface.sv)
+  originally added `input` before both `data` and `clk` in `sink`. The
+  agreed fixture retains the inherited direction once and aligns the
+  remaining identifiers underneath `valid`. A separate lint task already
+  covers requiring explicit directions on individual signals.
+* [13_preprocessor](../verible/verilog/tools/formatter/formatter-expected/13_preprocessor/macros.sv)
+  changes whitespace **inside** a `PP_define_body` token. Treat macro
+  continuation indentation separately from ordinary statements.
+* [14_comments](../verible/verilog/tools/formatter/formatter-expected/14_comments/comments.sv)
+  moves the interior lines of a `TK_COMMENT_BLOCK` with its opener.
+  Preserve the relative indentation and the Unicode diagram.
+
+The original expected files contain trailing spaces (01 non-ANSI, 09, 11,
+12, 17 collections, 19, 21 and 22). The cleanup option below covers these
+spaces, including the one after `leaf #(8)`. Review exact fixture columns
+after choosing alignment policies. Update assertion line-break expectations
+and remove time declaration padding where those were the only requested
+changes.
+Keep `23_edge_cases/incomplete.sv` as a syntax-error test. Its edited
+`if(` cannot be verified by normal formatting of a valid parse.
+
+## Parentheses and statement spacing
+
+Use five independent spacing switches, each supporting the current behavior
+and the desired spacing. Match syntax contexts in the token annotator.
+
+| Context | Proposed switch | Examples |
+| --- | --- | --- |
+| Conditions and loops | `space_before_control_paren` | `if(en)`, `case(op)`, `for(int i …)`, `foreach(dynamic_array[i])`, `repeat(3)` |
+| Assertions | `space_before_assertion_paren` | `disable iff(!rst_n)`, `assert property(handshake)`, `cover property(@(posedge clk) …)` |
+| Declaration headers | `space_before_declaration_paren` | `module legacy(`, `interface tb_if(`, `program automatic stimulus(` |
+| Modport headers | `space_before_modport_paren` | `modport source(` |
+| Instance port lists | `space_before_instance_paren` | `leaf u0 (` or `leaf u0(` |
+
+Keep the instance spacing independent of named connection padding. Retain
+spacing for `module leaf #(`, `) (`, `always_ff @(` and `max(a, b)`
+according to their existing rules.
+
+Test generate and constraint conditions as well as procedural code.
+Add negative tests for calls, casts, event controls, comments, escaped
+identifiers and macro invocations. Check `while`, `wait`, `casex` and
+`casez` scope explicitly before extending beyond the examples.
+
+## Instantiation layout
+
+[Example 12](../verible/verilog/tools/formatter/formatter-expected/12_module_instantiation/instances.sv)
+shows two instances inside a module. The first uses named connections,
+the second positional connections. The ANSI **declaration** of `leaf`
+still closes its lists on separate lines.
+
+```systemverilog
+    leaf #(
+            .W  (8))
+        u0 (
+            .a  (a),
+            .y  (y));
+
+    leaf #(8)
+        u1 (
+            a,
+            z);
+```
+
+Unparameterized instances keep the module and instance names on one line.
+Expand port lists even for a single connection when the new style is enabled.
+
+```systemverilog
+    leaf u0 (
+            .a  (a),
+            .y  (y));
+    leaf u1 (
+            .a  (a));
+```
+
+These are design names and preferred values for the new instance style.
+Use legacy behavior by default for the formatter as a whole.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `alignment` | `tabStop` | Use the global `alignment_column_mode` for the opening `(` within each aligned named list. `exact-column` uses the earliest common column that satisfies the gap. |
+| `minimumGap` | `1` | Minimum spaces after each connection name, including the longest. |
+| `moduleIndent` | `0` | Extra levels beyond the enclosing scope for the module type. |
+| `instanceIndent` | legacy | Indentation of an instance name when it begins a line. Current output keeps the name on the parameter-close line or module-type line. Retain legacy indentation by default, and use a one-level offset in the preferred split layout. |
+| `parameterIndent` | `2` | Levels from the module type to expanded parameter rows. |
+| `portIndent` | `2` | Levels from the module type to expanded port rows, independent of the instance name. |
+| `parameterCloseOnNewLine` | `false` | Attach the outer `)` to the final parameter. True breaks before it and aligns it with the line that opened the list. |
+| `portCloseOnNewLine` | `false` | Attach `);` to the final port. True breaks before it and aligns it with the line that opened the list. |
+| `instanceOnParameterCloseLine` | `false` | Break before the instance name. True keeps it after the outer `)` with one space. |
+
+For a named last parameter, the two parameter switches give four distinct
+boundaries. The symbol ↵ denotes a line break.
+
+| Separate close | Same-line instance | Boundary |
+| --- | --- | --- |
+| false | false | `.W  (8)) ↵ u0 (` |
+| false | true | `.W  (8)) u0 (` |
+| true | false | `.W  (8) ↵ ) ↵ u0 (` |
+| true | true | `.W  (8) ↵ ) u0 (` |
+
+When both closes use separate lines, align them with the respective
+opening lines, as agreed.
+
+```systemverilog
+    leaf #(
+            .W  (8)
+    )
+        u0 (
+            .a  (a),
+            .y  (y)
+        );
+```
+
+Exercise each row with both port-close settings. A trailing `//` must
+force a safe newline before any following delimiter. Keep positional
+arguments in order and never synthesize parentheses for `.name` or `.*`.
+
+### How to check a tab stop
+
+Measure from the start of the physical line. With four-space stops and a
+gap of one, a dot at offset 12 followed by `W` ends just before offset 14.
+The earliest legal opening parenthesis is at 15. The first eligible stop
+is 16, giving `.W  (8)`. For `.ab`, one space already reaches 16.
+For `.abc`, the gap pushes the target to 17, so use 20. Pad every
+eligible row to the same target, computing parameters and ports separately.
+In `exactColumn` mode the latter group would use 17.
+
+Include indentation and any preceding aligned fields in the calculation.
+Check the rounded width including trailing comments against the column limit
+before applying padding. Test an empty list, a single row, nested expressions,
+empty `.name()` connections, directives, disabled ranges and multiple
+instances in a declaration. Preserve the required lexical separator after
+escaped identifiers even when a configured gap is zero.
+
+## Declaration alignment
+
+Provide independent alignment controls for direction, data type, packed
+dimensions, identifier and assignment columns. Support the new column
+placement mode for all alignable constructs. Keep the interior of packed
+and unpacked dimensions compact, and retain the existing packed and unpacked
+dimension controls. In the new declaration style, always align names that
+inherit directions and types under the identifier column of their
+declaration, including across line breaks.
+
+```systemverilog
+    input logic [7:0]   a,
+                        b,
+    output logic        valid
+```
+
+Review 01, 02, 03–06, 10–15, 20, 22 and 23. Under the new style, update
+07 and 16 to align inherited identifiers too. The expected files currently
+include a mix of compact and padded direction/type columns, and some
+identifier columns fall off the four-space grid. Use the selected column
+controls to reconcile those fixtures.
+
+## Modports
+
+Expand modports to one signal per line, align their directions and names,
+and close with `);` on its own line. Preserve inherited directions.
+
+```systemverilog
+    modport sink(
+        input   valid,
+                data,
+                clk,
+        output  ready
+    );
+```
+
+The existing lint-rule task in [TODO.md](../TODO.md) requires each signal
+to have an explicit direction on its own line. Implement that separately
+so teams can enforce explicit directions through lint while formatting
+preserves the original tokens.
+
+## Blank lines
+
+Provide an independent option for each of the following boundaries.
+The proposed switches insert an empty line when enabled, and preserve
+existing formatter behavior by default. Retain existing blank lines and
+keep comments with their associated declarations.
+
+| Proposed switch | Boundary |
+| --- | --- |
+| `blank_line_between_design_units` | Module and interface declarations |
+| `blank_line_between_instances` | Module instances |
+| `blank_line_between_procedural_blocks` | Procedural blocks |
+| `blank_line_between_subprograms` | Functions and tasks |
+| `blank_line_between_typedefs` | Type declarations |
+| `blank_line_between_modports` | Modport declarations |
+| `blank_line_between_declarations_and_statements` | Declaration and implementation sections |
+
+Test 04, 05, 09–12, 15, 18 and 22, including comments and preprocessing
+directives at boundaries.
+
+## Other accepted formatting rules
+
+| Feature | Proposed behavior |
+| --- | --- |
+| Case items | Provide a case-item body spacing option that selects legacy behavior or one space after the colon, independently of selector parenthesis spacing. The one-space setting takes precedence over alignment padding immediately after the colon. The existing `flush-left` alignment policy already achieves this in 06. |
+| Named blocks | Add an option for spacing before the label colon, supporting `begin: label` and `begin : label`. Test named generate blocks and closing block labels. |
+| Block comments | Shift internal lines by the opener's indentation change, retaining their relative layout. Test the block comment in 14 and preserve the Unicode diagram. |
+| Multiline macros | Provide configurable continuation indentation, preserving existing behavior by default. Use a configurable indent in levels from the directive column. Test 13, continuation backslashes, token concatenation, macro quoting and expansion-sensitive whitespace. |
+| Trailing whitespace | Provide an opt-in cleanup option and a separate option to preserve trailing whitespace inside comments, including multiline comments and whitespace at the end of line comments. Respect disabled formatting ranges and preserve multiline literal and macro semantics. |
+
+Keep the existing enum expansion in 09 and 22, short single-statement
+bodies, compact coverpoint in 20 and separate `end` / `else` in 08.
+Assertion action layout and time declaration alignment are outside the
+agreed feature set. Assertion parenthesis spacing remains supported.
+
+## Proposed branch sequence
+
+Keep this guide and the three example trees on `my_master_merge_script`.
+Use self-contained C++ regression cases on feature branches so tests run
+without the fork's corpus. Each row is a proposed review unit for an agreed feature.
+
+| Branch | Base | Work and exit test |
+| --- | --- | --- |
+| `format_paren_spacing` | `master` | Implement all five context switches in `token-annotator.cc`. Verify both modes in `token-annotator_test.cc` and end-to-end tests. |
+| `format_tab_stops` | `master` | Add optional column rounding for all alignable contexts in common formatting and named-list gap handling in Verilog `align.cc`. Test singletons, unequal names, exact stops, limits and unchanged legacy groups. |
+| `format_instance_layout` | `format_tab_stops` | Reshape parameter lists, gate instances and port lists in `tree-unwrapper.cc`. Combine both features for example 12 and the longer ROM example in [TODO](../TODO.md). Test unparameterized and single-port instances, indentation, and all eight break combinations in `formatter_module_test.cc`. |
+| `format_declaration_columns` | `format_tab_stops` | Add independent direction, type, packed dimension, identifier and assignment alignment controls without padding dimension contents. Test inherited names and group boundaries in `formatter_align_test.cc`. |
+| `format_modport_lists` | `format_declaration_columns` | Expand and align modport rows while preserving tokens. Test grouped and repeated directions as separate inputs. |
+| `format_section_spacing` | `master` | Add the seven independently selectable blank-line boundaries. Test existing blank lines, documentation comments and directives. |
+| `format_named_block_spacing` | `master` | Add optional label colon spacing in named blocks and test generate and procedural block labels. |
+| `format_case_item_spacing` | `master` | Add case-item body spacing control and test interaction with case alignment. |
+| `format_block_comments` | `master` | Investigate safe uniform reindentation and verification for 14 before changing comment text. |
+| `format_macro_indentation` | `master` | Add configurable macro continuation indentation and verify macro-sensitive whitespace. |
+| `format_trailing_whitespace` | `master` | Add cleanup and comment-whitespace preservation switches. Test comments, literals, disabled formatting and line endings. |
+
+For each accepted feature, wire flags through `format-style.h` and
+`format-style-init.cc`, update the [CLI guide](../verible/verilog/tools/formatter/README.md)
+and follow the [formatter developer guide](formatter.md). Common alignment
+currently returns early for fewer than two rows in
+[`CalculateAlignmentSpacings`](../verible/common/formatting/align.cc).
+Handle single named connections explicitly without changing unrelated lists.
+
+When branches exist, register each in `BRANCHES_TO_UPDATE` in
+[update_origin.sh](../update_origin.sh), with its base following its name
+for dependencies, e.g. `"format_instance_layout format_tab_stops"`.
+Add corresponding `"origin/format_instance_layout"` entries to
+`BRANCHES_TO_MERGE` in [merge.sh](../merge.sh), bases first. Check the
+combined output on `my_master`. Leave publication to the maintainer.
+
+## Verification for each branch
+
+1. Test the changed context with the option off and on. Run
+   `bazel test //verible/common/formatting:align_test //verible/verilog/formatting/... //verible/verilog/tools/formatter/...`
+   for integration coverage.
+2. From the repository root, compare stdout with the baseline without
+   modifying fixtures. For example, after building the CLI, run
+
+   ```bash
+   set -eo pipefail
+   d=verible/verilog/tools/formatter
+   file=12_module_instantiation/instances.sv
+   bazel-bin/"$d"/verible-verilog-format --failsafe_success=false \
+       --flagfile="$d/formatter-baseline/.verible-format.rules" \
+       "$d/formatter-corpus/$file" | diff -u "$d/formatter-baseline/$file" -
+   ```
+
+3. Repeat across valid inputs with the baseline flags and then the chosen
+   overrides. Compare only approved changes on each branch. At integration,
+   compare against the reviewed expected files. Never run the in-place
+   `format.sh` in the expected tree to generate reference answers.
+4. Parse each result, compare raw token kinds and spellings excluding
+   whitespace, and require byte-identical output on a second pass. Keep
+   macro bodies and comments in the comparison, allowing only the explicitly
+   enabled and verified whitespace changes within these tokens. Test the incomplete buffer
+   separately with strict failure reporting and unchanged input on disk.

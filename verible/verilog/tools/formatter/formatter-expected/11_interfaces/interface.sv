@@ -3,17 +3,22 @@ interface stream_if #(
 ) (
     input logic clk
 );
-    logic               valid, ready;
+    logic               valid,
+                        ready;
     logic [WIDTH-1:0]   data;
 
     modport source(
-        output valid, data, 
-        input ready, clk
+        output  valid,
+                data,
+        input   ready,
+                clk
     );
 
     modport sink(
-        input valid, data, clk, 
-        output ready
+        input   valid,
+                data,
+                clk,
+        output  ready
     );
 endinterface : stream_if
 

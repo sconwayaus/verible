@@ -13,10 +13,10 @@ module instances(
                         z
 );
     leaf #(
-            .W(8))
+            .W  (8))
         u0 (
-            .a(a),
-            .y(y));
+            .a  (a),
+            .y  (y));
 
     leaf #(8) 
         u1 (
