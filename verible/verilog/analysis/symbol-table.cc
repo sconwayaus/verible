@@ -418,6 +418,14 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kGateInstance:
         DeclareInstance(node);
         break;
+      case NodeEnum::kPrimitiveGateInstance:
+        if (const auto *name = verible::MaybeLeaf(node.front().get())) {
+          EmplaceElementInCurrentScope(
+              node, name->get().text(),
+              SymbolMetaType::kDataNetVariableInstance);
+        }
+        Descend(node);
+        break;
       case NodeEnum::kVariableDeclarationAssignment:
         DeclareVariable(node);
         break;
@@ -869,7 +877,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
     if (Context().DirectParentIs(NodeEnum::kTypeAssignment)) {
       // This identifier declares a type parameter.
-      EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter);
+      EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter)
+          ->Value()
+          .is_type_parameter = true;
       return;
     }
     // If identifier is within ModulePortDeclaration, add port identifier to the
@@ -912,8 +922,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
                                     NodeEnum::kPropertyPortItem}) ||
         Context().DirectParentsAre({NodeEnum::kDataTypeImplicitBasicId,
                                     NodeEnum::kSequencePortItem})) {
-      EmplaceTypedElementInCurrentScope(
+      auto &port = EmplaceTypedElementInCurrentScope(
           leaf, text, SymbolMetaType::kDataNetVariableInstance);
+      port.Value().is_ansi_port =
+          Context().DirectParentsAre(
+              {NodeEnum::kUnqualifiedId, NodeEnum::kPortDeclaration}) ||
+          Context().DirectParentsAre(
+              {NodeEnum::kUnqualifiedId,
+               NodeEnum::kDataTypeImplicitBasicIdDimensions,
+               NodeEnum::kPortItem});
       // TODO(fangism): Add attributes to distinguish public ports from
       // private internals members.
       return;
@@ -2054,9 +2071,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
         if (name != nullptr) {
           const ValueSaver<DeclarationTypeInfo *> save_type(
               &declaration_type_info_, &type);
-          EmplaceTypedElementInCurrentScope(
+          auto &port = EmplaceTypedElementInCurrentScope(
               *name, name->get().text(),
               SymbolMetaType::kDataNetVariableInstance);
+          port.Value().is_ansi_port = true;
         }
       }
       child->Accept(this);
@@ -2092,9 +2110,14 @@ class SymbolTable::Builder : public TreeContextVisitor {
       if (const auto *qualifiers =
               GetQualifiersOfDataDeclaration(data_decl_node)) {
         for (const auto &qualifier : qualifiers->children()) {
-          decl_type_info.has_automatic_lifetime =
-              ReadAutomaticLifetime(qualifier.get());
-          if (decl_type_info.has_automatic_lifetime.has_value()) break;
+          if (!decl_type_info.has_automatic_lifetime.has_value()) {
+            decl_type_info.has_automatic_lifetime =
+                ReadAutomaticLifetime(qualifier.get());
+          }
+          const auto *leaf = verible::MaybeLeaf(qualifier.get());
+          if (leaf && leaf->get().token_enum() == TK_const) {
+            decl_type_info.is_const = true;
+          }
         }
       }
     }
@@ -2568,7 +2591,6 @@ std::ostream &operator<<(std::ostream &stream,
   return stream << *dep_refs.components;
 }
 
-static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
 static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
                                              const SymbolTableNode &context);
 
@@ -3124,7 +3146,7 @@ static const SymbolTableNode *LookupTypePath(const ReferenceComponentNode &type,
   return nullptr;
 }
 
-static const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node) {
+const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node) {
   const auto *ref = node.Value().declared_type.user_defined_type;
   if (ref == nullptr || node.Parent() == nullptr) return nullptr;
   if (ref->Value().resolved_symbol != nullptr)
@@ -3381,8 +3403,8 @@ static BuiltinMembers GetBuiltinMembers(const ReferenceComponent &ref,
   return {};
 }
 
-std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
-                                             const SymbolTableNode &context) {
+std::vector<MemberCandidate> GetMemberCandidates(
+    const ReferenceComponentNode &ref, const SymbolTableNode &context) {
   // A reference can be bound to the first declaration even when its name
   // conflicts. Check the entire receiver chain before suggesting members.
   const SymbolTableNode *type = nullptr;
@@ -3405,9 +3427,17 @@ std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
     if (part == &ref) type = scope;
   }
   const auto builtins = GetBuiltinMembers(ref.Value(), context);
-  std::set<std::string_view> names(builtins.names.begin(),
-                                   builtins.names.end());
-  if (type == nullptr || builtins.is_array) return {names.begin(), names.end()};
+  std::map<std::string_view, MemberCandidate> candidates;
+  const auto complete_candidates = [&]() {
+    for (const auto name : builtins.names) {
+      candidates.try_emplace(name, MemberCandidate{name});
+    }
+    std::vector<MemberCandidate> result;
+    result.reserve(candidates.size());
+    for (const auto &entry : candidates) result.push_back(entry.second);
+    return result;
+  };
+  if (type == nullptr || builtins.is_array) return complete_candidates();
   switch (type->Value().metatype) {
     case SymbolMetaType::kModule:
     case SymbolMetaType::kInterface:
@@ -3424,14 +3454,14 @@ std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
     case SymbolMetaType::kTask:
       break;
     default:
-      return {names.begin(), names.end()};
+      return complete_candidates();
   }
 
   if (type->Value().metatype == SymbolMetaType::kCovergroup) {
     if (const auto *items = GetCoverageItems(*type))
       type = items;
     else
-      return {names.begin(), names.end()};
+      return complete_candidates();
   }
   std::set<std::string_view> seen;
   std::set<const SymbolTableNode *> visited;
@@ -3459,7 +3489,7 @@ std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
               !member.Value().has_conflicting_declaration &&
               IsHierarchicallyVisible(*scope, member) &&
               IsClassMemberVisible(member, context))
-            names.insert(name);
+            candidates.try_emplace(name, MemberCandidate{name, &member});
           break;
         default:
           break;
@@ -3469,10 +3499,11 @@ std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
   for (const auto &[name, reference] : type->Value().forwarded_members) {
     if (reference->resolved_symbol &&
         !reference->resolved_symbol->Value().has_conflicting_declaration) {
-      names.insert(name);
+      candidates.try_emplace(
+          name, MemberCandidate{name, reference->resolved_symbol, true});
     }
   }
-  return {names.begin(), names.end()};
+  return complete_candidates();
 }
 
 // This is the primary function that resolves references.

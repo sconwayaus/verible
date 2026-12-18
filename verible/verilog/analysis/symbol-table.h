@@ -310,6 +310,8 @@ struct DeclarationTypeInfo {
   // An explicit variable lifetime qualifier, if present.
   std::optional<bool> has_automatic_lifetime = std::nullopt;
 
+  bool is_const = false;
+
  public:
   // Structural consistency check.
   void VerifySymbolTableRoot(const SymbolTableNode *root) const;
@@ -347,6 +349,9 @@ struct SymbolInfo {
 
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
+
+  bool is_ansi_port = false;
+  bool is_type_parameter = false;
 
   // Multiple declarations of the same name in this scope.
   bool has_conflicting_declaration = false;
@@ -487,9 +492,18 @@ struct SymbolInfo {
 using MacroSymbolMap =
     std::map<std::string_view, SymbolInfo, verible::StringViewCompare>;
 
-// Complete member names of a resolved scope or object type.
-std::vector<std::string_view> GetMemberNames(const ReferenceComponentNode &ref,
-                                             const SymbolTableNode &context);
+struct MemberCandidate {
+  std::string_view name;
+  // Built-in methods have no declaration.
+  const SymbolTableNode *declaration = nullptr;
+  bool is_forwarded = false;
+};
+
+// Complete members of a resolved scope or object type.
+std::vector<MemberCandidate> GetMemberCandidates(
+    const ReferenceComponentNode &ref, const SymbolTableNode &context);
+
+const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,

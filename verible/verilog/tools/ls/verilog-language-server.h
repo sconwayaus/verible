@@ -90,6 +90,8 @@ class VerilogLanguageServer {
   // Handles requests relying on the symbol table
   verilog::SymbolTableHandler symbol_table_handler_;
 
+  bool completion_snippets_supported_ = false;
+
   // A flag for indicating "shutdown" request
   bool shutdown_requested_ = false;
 };

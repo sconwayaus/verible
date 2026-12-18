@@ -163,7 +163,8 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(
       "textDocument/completion",
       [this](const verible::lsp::TextDocumentPositionParams &p) {
-        return symbol_table_handler_.CompleteMembers(p, parsed_buffers_);
+        return symbol_table_handler_.CompleteMembers(
+            p, parsed_buffers_, completion_snippets_supported_);
       });
   dispatcher_.AddRequestHandler(
       "textDocument/signatureHelp",
@@ -243,6 +244,11 @@ void VerilogLanguageServer::PrintStatistics() const {
 
 verible::lsp::InitializeResult VerilogLanguageServer::InitializeRequestHandler(
     const verible::lsp::InitializeParams &p) {
+  const nlohmann::json::json_pointer snippet_support(
+      "/textDocument/completion/completionItem/snippetSupport");
+  completion_snippets_supported_ = p.capabilities.contains(snippet_support) &&
+                                   p.capabilities.at(snippet_support) == true;
+
   // set VerilogProject for the symbol table, if possible
   if (const char *override_path = getenv("VERIBLE_LS_PROJECTROOT_OVERRIDE")) {
     ConfigureProject(override_path);
