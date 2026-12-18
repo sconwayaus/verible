@@ -23,6 +23,8 @@ progress
         ([#1187](https://github.com/chipsalliance/verible/issues/1187))
         Experimental right now, enable with `--lsp_enable_hover`
   - [x] Complete module instance, interface, modport, struct, generate block, and clocking block members after `.`.
+  - [x] Complete package names in `import` declarations using packages indexed from `verible.filelist` and open buffers.
+  - [x] Complete package enum values after `package_name::` and suggest visible imported enum values by name.
   - [x] Complete static variables through named procedural blocks and task and function scopes.
   - [x] Complete union fields, visible class members, coverage items, and type-specific built-in methods.
   - [x] Show signature help while typing calls to user-defined functions and tasks with a parameter list in the declaration header.
@@ -44,6 +46,9 @@ To be able to utilize such features as going to definition, going to references,
 
 `verible.filelist` is a file containing a list of design files (listed line by line).
 It is used to collect data necessary to build a symbol table and other helper structures to allow Language Server to find symbols' origin and type to support afore-mentioned features.
+
+Package completion uses those indexed declarations. Invoke completion after
+`package_name::` or while typing a name made visible by an import.
 
 If a list of files used in design is already present, it can just be linked in the project root under name `verible.filelist`.
 Otherwise, it can be easily created using such tools as `find`, e.g.:

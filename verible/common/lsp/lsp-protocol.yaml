@@ -118,6 +118,13 @@ TextEdit:
   newText: string
 
 # -- textDocument/completion
+CompletionContext:
+  triggerCharacter?: string
+
+CompletionParams:
+  <: TextDocumentPositionParams
+  context?: CompletionContext
+
 CompletionItem:
   label: string
   kind: integer  # CompletionItemKind enum

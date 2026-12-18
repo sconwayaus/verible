@@ -2275,7 +2275,7 @@ endmodule
   const json init = json::parse(GetInitializeResponse());
   EXPECT_EQ(
       init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
-      json::array({"."}));
+      json::array({".", ":", " ", ","}));
   EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
 
   ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));
@@ -2706,6 +2706,248 @@ endmodule)")));
   check_completion(3, 16, 16, 2, members);
   insert(16, "req_a");
   check_completion(3, 16, 21, 1, {"req_addr"});
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageImportCompletion) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "indexed.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile indexed(
+      root_dir,
+      "package alpha_pkg; endpackage\n"
+      "package beta_pkg; endpackage\n"
+      "package \\escaped-pkg ; endpackage\n"
+      "module alpha_module; endmodule\n",
+      "indexed.sv");
+  const verible::file::testing::ScopedTestFile unindexed(
+      root_dir, "package alpha_unindexed; endpackage\n", "unindexed.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer(root_dir, initial,
+                                                        "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+  const std::string open_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "open.sv"));
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(open_uri, "package open_pkg; endpackage\n")));
+  GetResponse();
+
+  const auto check =
+      [&](std::string source, const std::vector<std::string_view> &labels,
+          int prefix = 0, int suffix = 0, std::string_view trigger = "") {
+        SCOPED_TRACE(source);
+        const auto offset = source.find('@');
+        ASSERT_NE(offset, std::string::npos);
+        source.erase(offset, 1);
+        const auto cursor =
+            verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+        const json change = {
+            {"jsonrpc", "2.0"},
+            {"method", "textDocument/didChange"},
+            {"params",
+             {{"textDocument", {{"uri", uri}}},
+              {"contentChanges", json::array({{{"text", source}}})}}}};
+        ASSERT_OK(SendRequest(change.dump()));
+        GetResponse();
+        json request = json::parse(TextDocumentPositionBasedRequest(
+            "textDocument/completion", uri, 2, cursor.line, cursor.column));
+        if (!trigger.empty()) {
+          request["params"]["context"] = {{"triggerKind", 2},
+                                          {"triggerCharacter", trigger}};
+        }
+        ASSERT_OK(SendRequest(request.dump()));
+        json expected = json::array();
+        const auto position = [&](int column) {
+          return json{{"line", cursor.line}, {"character", column}};
+        };
+        for (const auto label : labels) {
+          const auto insertion =
+              label.starts_with('\\') && offset + suffix == source.size()
+                  ? absl::StrCat(label, " ")
+                  : std::string(label);
+          expected.push_back(
+              {{"label", label},
+               {"kind", static_cast<int>(CompletionItemKind::kModule)},
+               {"sortText", label},
+               {"textEdit",
+                {{"range",
+                  {{"start", position(cursor.column - prefix)},
+                   {"end", position(cursor.column + suffix)}}},
+                 {"newText", insertion}}}});
+        }
+        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+      };
+
+  check("import @", {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0,
+        0, " ");
+  check("module consumer; import al@BAD::*; endmodule", {"alpha_pkg"}, 2, 3);
+  check("module consumer import beta_pkg::*, alpha_pkg::item,@",
+        {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0, 0, ",");
+  check("import \\esc@ ::*;", {"\\escaped-pkg"}, 4);
+  check("import beta_pkg::*,\n /* next */ op@", {"open_pkg"}, 2);
+  check("package local_pkg; endpackage\nmodule consumer; import loc@",
+        {"local_pkg"}, 3);
+  check("module consumer; import missing@; endmodule", {});
+  check("module consumer; import beta_pkg::@; endmodule", {});
+  check("module consumer; // import @\nendmodule", {});
+  check("import @\"DPI-C\" function void f();", {});
+  check("module consumer; initial f(beta_pkg::item, @); endmodule", {}, 0, 0,
+        " ");
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, PackageMemberCompletion) {
+  constexpr std::string_view packages = R"(package state_pkg;
+  typedef enum logic [1:0] {IDLE, BUSY, WAITING} state_t;
+  localparam int OTHER = 0;
+endpackage
+package other_pkg;
+  typedef enum logic {IDLE, READY} other_t;
+endpackage
+package public_pkg;
+  import state_pkg::*;
+  export state_pkg::BUSY;
+  export state_pkg::*;
+  localparam int USE = WAITING;
+endpackage
+package members_pkg;
+  typedef struct packed {logic valid;} packet_t;
+  typedef union packed {logic first; logic second;} word_t;
+  typedef int count_t;
+  parameter int WIDTH = 8;
+  localparam int MIN_WIDTH = 1;
+  class cfg;
+    static int max_err;
+  endclass
+  function automatic int classify(input int value);
+    return value;
+  endfunction
+  task automatic clear();
+  endtask
+  int global_count;
+  wire global_net;
+endpackage
+package members_api;
+  import members_pkg::*;
+  export members_pkg::classify, members_pkg::packet_t;
+  export members_pkg::*;
+  localparam int PUBLIC_WIDTH = WIDTH;
+endpackage
+package conflicting_pkg;
+  parameter int WIDTH = 16;
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "packages.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package_file(root_dir, packages,
+                                                            "packages.sv");
+  constexpr std::string_view initial = "module consumer; endmodule\n";
+  const verible::file::testing::ScopedTestFile consumer_file(root_dir, initial,
+                                                             "consumer.sv");
+  const std::string uri = PathToLSPUri(consumer_file.filename());
+  GetInitializeResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, initial)));
+  GetResponse();
+
+  using Kind = CompletionItemKind;
+  const std::map<std::string_view, Kind> non_enum_literals = {
+      {"MIN_WIDTH", Kind::kConstant},
+      {"OTHER", Kind::kConstant},
+      {"USE", Kind::kConstant},
+      {"WIDTH", Kind::kConstant},
+      {"cfg", Kind::kClass},
+      {"classify", Kind::kFunction},
+      {"clear", Kind::kFunction},
+      {"count_t", Kind::kReference},
+      {"global_count", Kind::kVariable},
+      {"global_net", Kind::kVariable},
+      {"other_t", Kind::kEnum},
+      {"packet_t", Kind::kStruct},
+      {"state_t", Kind::kEnum},
+      {"word_t", Kind::kStruct},
+  };
+  const auto check = [&](std::string_view body,
+                         const std::vector<std::string_view> &labels,
+                         int prefix = 0, int suffix = 0) {
+    SCOPED_TRACE(body);
+    std::string source = absl::StrCat("module consumer;\n", body);
+    const size_t offset = source.find('@');
+    ASSERT_NE(offset, std::string::npos);
+    source.erase(offset, 1);
+    const auto cursor =
+        verible::LineColumnMap(source).GetLineColAtOffset(source, offset);
+    const json change = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params",
+         {{"textDocument", {{"uri", uri}}},
+          {"contentChanges", json::array({{{"text", source}}})}}}};
+    ASSERT_OK(SendRequest(change.dump()));
+    GetResponse();
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    json expected = json::array();
+    const auto position = [&](int column) {
+      return json{{"line", cursor.line}, {"character", column}};
+    };
+    for (const auto label : labels) {
+      const auto kind = non_enum_literals.find(label);
+      expected.push_back(
+          {{"label", label},
+           {"kind",
+            static_cast<int>(kind == non_enum_literals.end() ? Kind::kEnumMember
+                                                             : kind->second)},
+           {"sortText", absl::StrCat("0", label)},
+           {"textEdit",
+            {{"range",
+              {{"start", position(cursor.column - prefix)},
+               {"end", position(cursor.column + suffix)}}},
+             {"newText", label}}}});
+    }
+    EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+  };
+
+  check("wire x = state_pkg::@;\nendmodule",
+        {"BUSY", "IDLE", "OTHER", "WAITING", "state_t"});
+  check("wire x = state_pkg::@",
+        {"BUSY", "IDLE", "OTHER", "WAITING", "state_t"});
+  check("wire x = state_pkg::B@AD;\nendmodule", {"BUSY"}, 1, 2);
+  check("wire x = state_pkg::\nB@;\nendmodule", {"BUSY"}, 1);
+  check("wire x = 0; // state_pkg::@ comment\nendmodule", {});
+  check("wire x = public_pkg::@;\nendmodule", {"BUSY", "USE", "WAITING"});
+  check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
+  check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE"});
+  check("import public_pkg::*;\nwire x = @;\nendmodule",
+        {"BUSY", "USE", "WAITING"});
+  check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"BUSY", "OTHER", "READY", "WAITING", "other_t", "state_t"});
+  check("import state_pkg::IDLE;\nimport other_pkg::*;\nwire x = @;\nendmodule",
+        {"IDLE", "READY", "other_t"});
+  check("import state_pkg::*;\nint IDLE;\nwire x = I@;\nendmodule", {}, 1);
+  check("wire x = I@;\nendmodule", {}, 1);
+
+  check("wire x = members_pkg::@",
+        {"MIN_WIDTH", "WIDTH", "cfg", "classify", "clear", "count_t",
+         "global_count", "global_net", "packet_t", "word_t"});
+  check("members_pkg::pa@cket_t packet;\nendmodule", {"packet_t"}, 2, 6);
+  check("members_pkg::wo@ packet;\nendmodule", {"word_t"}, 2);
+  check("members_pkg::cf@ driver;\nendmodule", {"cfg"}, 2);
+  check("import members_pkg::gl@;\nendmodule", {"global_count", "global_net"},
+        2);
+  check("import members_pkg::WIDTH;\nwire x = W@;\nendmodule", {"WIDTH"}, 1);
+  check("import members_pkg::*;\nwire x = gl@;\nendmodule",
+        {"global_count", "global_net"}, 2);
+  check("import members_pkg::*;\npacket_@ packet;\nendmodule", {"packet_t"}, 7);
+  check("import members_pkg::*;\ninitial cl@;\nendmodule",
+        {"classify", "clear"}, 2);
+  check("wire x = members_api::cl@;\nendmodule", {"classify"}, 2);
+  check("wire x = members_api::W@;\nendmodule", {"WIDTH"}, 1);
+  check("wire x = members_api::g@;\nendmodule", {}, 1);
+  check("import members_pkg::*;\nint WIDTH;\nwire x = W@;\nendmodule", {}, 1);
+  check(
+      "import members_pkg::*;\nimport conflicting_pkg::*;\n"
+      "wire x = W@;\nendmodule",
+      {}, 1);
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, ProceduralScopeCompletion) {
