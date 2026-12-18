@@ -15,11 +15,13 @@
 #ifndef VERIBLE_VERILOG_ANALYSIS_CHECKERS_STRUCT_UNION_NAME_STYLE_RULE_H_
 #define VERIBLE_VERILOG_ANALYSIS_CHECKERS_STRUCT_UNION_NAME_STYLE_RULE_H_
 
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
 
 #include "absl/status/status.h"
+#include "re2/re2.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/syntax-tree-lint-rule.h"
 #include "verible/common/text/symbol.h"
@@ -31,23 +33,32 @@ namespace analysis {
 
 // StructUnionNameStyleRule checks that all struct and union names use
 // lower_snake_case naming convention.
+// SignalNameStyleRule checks that signal names follow
+// a naming convention matching a regex pattern.
+// Signals are defined as "a net, variable, or port within a
+// SystemVerilog design".
 class StructUnionNameStyleRule : public verible::SyntaxTreeLintRule {
  public:
   using rule_type = verible::SyntaxTreeLintRule;
+
+  StructUnionNameStyleRule();
 
   static const LintRuleDescriptor &GetDescriptor();
 
   void HandleSymbol(const verible::Symbol &symbol,
                     const verible::SyntaxTreeContext &context) final;
 
-  absl::Status Configure(std::string_view configuration) final;
-
   verible::LintRuleStatus Report() const final;
 
- private:
-  std::set<std::string> exceptions_;
+  absl::Status Configure(std::string_view configuration) final;
 
+ private:
   std::set<verible::LintViolation> violations_;
+
+  // A regex to check the style against
+  std::unique_ptr<re2::RE2> style_regex_;
+
+  std::string kMessage;
 };
 
 }  // namespace analysis
