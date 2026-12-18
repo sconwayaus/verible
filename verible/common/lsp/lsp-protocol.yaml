@@ -109,9 +109,13 @@ FullDocumentDiagnosticReport:
   items+: Diagnostic
 
 # -- textDocument/codeAction
+CodeActionContext:
+  only?+: string
+
 CodeActionParams:
   textDocument: TextDocumentIdentifier
   range: Range
+  context?: CodeActionContext
 
 TextEdit:
   range: Range

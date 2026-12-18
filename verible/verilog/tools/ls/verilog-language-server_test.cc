@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -289,6 +290,229 @@ TEST_F(VerilogLanguageServerTest, LintErrorDetection) {
   EXPECT_EQ(diagnostic_of_fixed["method"], "textDocument/publishDiagnostics");
   EXPECT_EQ(diagnostic_of_fixed["params"]["uri"], "file://mini.sv");
   EXPECT_EQ(diagnostic_of_fixed["params"]["diagnostics"].size(), 0);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, QualifiesPackageReferences) {
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "packages.sv\n", "verible.filelist");
+  constexpr std::string_view package_source = R"(package bus_pkg;
+  typedef enum logic {IDLE, BUSY} state_t;
+  typedef struct packed {logic valid;} packet_t;
+  typedef union packed {logic a; logic b;} word_t;
+  typedef int count_t;
+  parameter int WIDTH = 8;
+  localparam int BASE = 1;
+  function automatic int clog2(input int value);
+    return $clog2(value);
+  endfunction
+  task automatic reset_count();
+  endtask
+  class driver;
+  endclass
+  class cfg;
+    static int max_err;
+  endclass
+  int global_count;
+  wire global_net;
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile packages(
+      root_dir, package_source, "packages.sv");
+
+  constexpr std::string_view source = R"(module consumer;
+  import bus_pkg::*;
+  state_t state = /*é🙂*/ IDLE;
+  packet_t packet;
+  word_t word_value;
+  count_t tally;
+  logic [WIDTH-BASE:0] data;
+  driver d;
+  int errors = cfg::max_err;
+  int count = global_count;
+  wire net_value = global_net;
+  initial begin
+    tally = clog2(17);
+    reset_count();
+  end
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "consumer.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  verible::lsp::CodeActionParams params{
+      .textDocument = {.uri = uri},
+      .range = {.start = {0, 0}, .end = {16, 0}},
+      .context = {.only = {"refactor"}, .has_only = true},
+      .has_context = true,
+  };
+  auto actions = [&](int id) {
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", id},
+                          {"method", "textDocument/codeAction"},
+                          {"params", params}};
+    EXPECT_TRUE(SendRequest(request.dump()).ok());
+    return json::parse(GetResponse()).at("result");
+  };
+
+  const auto result = actions(2);
+  ASSERT_EQ(result.size(), 1) << result;
+  EXPECT_EQ(result[0].at("kind"), "refactor.rewrite");
+  EXPECT_EQ(result[0].at("title"), "Qualify package references");
+  const auto &changes = result[0].at("edit").at("changes");
+  ASSERT_EQ(changes.size(), 1);
+  const auto &edits = changes.at(uri);
+
+  constexpr struct {
+    int line;
+    int column;
+    size_t offset;
+    std::string_view token;
+  } expected[] = {
+      {2, 2, 40, "state_t"},         // enum typedef
+      {2, 26, 67, "IDLE"},           // enum literal after a multibyte character
+      {3, 2, 75, "packet_t"},        // struct typedef
+      {4, 2, 94, "word_t"},          // union typedef
+      {5, 2, 115, "count_t"},        // basic typedef
+      {6, 9, 139, "WIDTH"},          // parameter
+      {6, 15, 145, "BASE"},          // localparam
+      {7, 2, 161, "driver"},         // class type
+      {8, 15, 186, "cfg"},           // class prefix for static member access
+      {9, 14, 214, "global_count"},  // package variable
+      {10, 19, 247, "global_net"},   // package net
+      {12, 12, 287, "clog2"},        // function
+      {13, 4, 302, "reset_count"},   // task
+  };
+  ASSERT_EQ(edits.size(), std::size(expected)) << edits;
+  std::string updated(source);
+  for (size_t i = edits.size(); i-- > 0;) {
+    const auto &[line, column, offset, token] = expected[i];
+    SCOPED_TRACE(i);
+    const json position = {{"line", line}, {"character", column}};
+    const json edit = {
+        {"range", {{"start", position}, {"end", position}}},
+        {"newText", "bus_pkg::"},
+    };
+    EXPECT_EQ(edits[i], edit);
+    EXPECT_EQ(source.substr(offset, token.size()), token);
+    updated.insert(offset, edits[i].at("newText").get<std::string>());
+  }
+
+  params.range = {.start = {2, 27}, .end = {2, 27}};
+  const auto cursor_result = actions(3);
+  ASSERT_EQ(cursor_result.size(), 1) << cursor_result;
+  EXPECT_EQ(cursor_result[0].at("edit").at("changes").at(uri),
+            json::array({edits[1]}));
+  params.context.only = {"quickfix"};
+  EXPECT_TRUE(actions(4).empty());
+
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges", json::array({{{"text", updated}}})}}},
+  };
+  ASSERT_OK(SendRequest(change.dump()));
+  const auto rewritten_diagnostics = json::parse(GetResponse());
+  for (const auto &diagnostic :
+       rewritten_diagnostics["params"]["diagnostics"]) {
+    EXPECT_NE(diagnostic["severity"], 1) << diagnostic;
+  }
+  params.context.only = {"refactor.rewrite"};
+  params.range = {.start = {0, 0}, .end = {16, 0}};
+  EXPECT_TRUE(actions(5).empty());
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       QualifiesExplicitAndReexportedImportsWithoutChangingBindings) {
+  constexpr std::string_view source = R"(package original_pkg;
+  parameter int VALUE = 1;
+  parameter int WIDTH = 1;
+  int data;
+  class cfg;
+    static int member;
+  endclass
+  localparam int local_use = VALUE;
+endpackage
+package public_pkg;
+  import original_pkg::*;
+  export original_pkg::*;
+  localparam int exposes_value = VALUE;
+endpackage
+package other_pkg;
+  parameter int VALUE = 2;
+endpackage
+package \escaped-pkg ;
+  parameter int \escaped-value = 1;
+endpackage
+module explicit_consumer;
+  import public_pkg::VALUE;
+  import \escaped-pkg ::*;
+  int imported_value = VALUE;
+  int escaped_value = \escaped-value ;
+endmodule
+module shadows #(parameter int WIDTH = 3) (input int data);
+  import original_pkg::*;
+  int shadowed_parameter = WIDTH;
+  int shadowed_port = data;
+  int qualified = original_pkg /* qualifier */ :: VALUE;
+  int member_only = original_pkg::cfg::member;
+  initial begin
+    int VALUE = 3;
+    int shadowed_local = VALUE;
+  end
+endmodule
+module ambiguous;
+  import original_pkg::*;
+  import other_pkg::*;
+  int unresolved = VALUE;
+endmodule
+module shadowed_package;
+  import original_pkg::VALUE;
+  class original_pkg;
+  endclass
+  int unchanged = VALUE;
+endmodule
+package unit_pkg;
+  parameter int UNIT_VALUE = 3;
+endpackage
+import unit_pkg::*;
+module unit_consumer;
+  int already_scoped = $unit /* qualifier */ :: UNIT_VALUE;
+  int unqualified = UNIT_VALUE;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "design.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  const json request = {
+      {"jsonrpc", "2.0"},
+      {"id", 2},
+      {"method", "textDocument/codeAction"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"range",
+         {{"start", {{"line", 0}, {"character", 0}}},
+          {"end", {{"line", 56}, {"character", 0}}}}},
+        {"context", {{"only", {"refactor.rewrite"}}}}}},
+  };
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto result = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(result.size(), 1) << result;
+  const auto &edits = result[0].at("edit").at("changes").at(uri);
+  ASSERT_EQ(edits.size(), 3) << edits;
+  const json original = {{"line", 23}, {"character", 23}};
+  const json escaped = {{"line", 24}, {"character", 22}};
+  EXPECT_EQ(edits[0], (json{{"range", {{"start", original}, {"end", original}}},
+                            {"newText", "original_pkg::"}}));
+  EXPECT_EQ(edits[1], (json{{"range", {{"start", escaped}, {"end", escaped}}},
+                            {"newText", "\\escaped-pkg ::"}}));
+  const json unit = {{"line", 54}, {"character", 20}};
+  EXPECT_EQ(edits[2], (json{{"range", {{"start", unit}, {"end", unit}}},
+                            {"newText", "unit_pkg::"}}));
 }
 
 // Tests textDocument/documentSymbol request support; expect document outline.
