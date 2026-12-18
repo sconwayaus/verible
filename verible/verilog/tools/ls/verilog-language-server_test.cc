@@ -1089,9 +1089,540 @@ endmodule
   json response = json::parse(GetResponse());
   verible::lsp::Hover hover = response["result"];
   ASSERT_EQ(hover.contents.kind, "markdown");
-  ASSERT_TRUE(
-      absl::StrContains(hover.contents.value, "data/net/var/instance sum"));
-  ASSERT_TRUE(absl::StrContains(hover.contents.value, "reg [31:0]"));
+  ASSERT_TRUE(absl::StrContains(hover.contents.value, "### port sum\n"));
+  ASSERT_TRUE(absl::StrContains(hover.contents.value, "Type: reg [31:0]"));
+  ASSERT_TRUE(absl::StrContains(hover.contents.value, "Direction: output"));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsModuleDocumentation) {
+  constexpr std::string_view definitions = R"sv(
+// TITLE: First design
+// SUMMARY: A description that
+//          wraps to the next line.
+// ----------------------------
+// -- first_module
+// ----------------------------
+// CPU cycles are counted here.
+//
+// -- A new paragraph.
+// 1. First
+// 2. Second
+//     a. Nested
+//         C. Deeply nested
+//     b. Nested sibling
+// 3. Third
+//
+// - First bullet
+//     • Nested bullet
+//         + Deeply nested bullet
+// - Second bullet
+//
+// TIMING DIAGRAM:
+// @hdlmetadata ignored
+// @hdlwave-begin
+//        ┌─┐
+// clk  ──┘ └──
+//
+// 1. Timing annotation
+// @hdlwave-end
+// BLOCK DIAGRAM:
+// @hdlblock-begin
+//   ┌───┐
+//   └───┘
+// @hdlblock-end
+// PARAMETERS:
+// @hdltable-begin
+//   │ A │
+// @hdltable-end
+// INSTANTIATION TEMPLATE:
+// first_module dut (
+//     .clk (clk));
+// ----------------------------
+`default_nettype none
+
+package definitions_pkg;
+endpackage
+import definitions_pkg::*;
+`define UNRELATED_VALUE 0
+`include "empty.svh"
+
+// Unrelated comment before first module.
+module first_module(input wire clk);
+endmodule
+
+// This comment is separated from the second module.
+
+/**
+ * OVERVIEW: The second design.
+ *
+ * Uses the same format.
+ * - Entry
+ *     • Nested entry
+ */
+module second_module;
+endmodule
+
+// Separated from the third module.
+
+module third_module;
+endmodule
+)sv";
+  constexpr std::string_view consumer = R"(module consumer(input wire clk);
+  first_module first_instance(.clk(clk));
+  second_module second_instance();
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "definitions.sv\nconsumer.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(root_dir, "\n",
+                                                      "empty.svh");
+  const verible::file::testing::ScopedTestFile definition_file(
+      root_dir, definitions, "definitions.sv");
+  const verible::file::testing::ScopedTestFile consumer_file(root_dir, consumer,
+                                                             "consumer.sv");
+  const std::string definition_uri = PathToLSPUri(definition_file.filename());
+  const std::string consumer_uri = PathToLSPUri(consumer_file.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(consumer_uri, consumer)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(consumer_uri, 2, 1, 3)));
+  const auto first =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(first.contents.value,
+            "### module first_module\n\n"
+            "**TITLE:** First design\n\n"
+            "**SUMMARY:** A description that\n"
+            "wraps to the next line.\n\n"
+            "CPU cycles are counted here.\n\n"
+            "A new paragraph.\n\n"
+            "1. First\n"
+            "2. Second\n"
+            "   1. Nested\n\n"
+            "      3. Deeply nested\n"
+            "   2. Nested sibling\n"
+            "3. Third\n\n"
+            "- First bullet\n"
+            "  - Nested bullet\n"
+            "    - Deeply nested bullet\n"
+            "- Second bullet\n\n"
+            "#### TIMING DIAGRAM\n\n"
+            "```\n"
+            "       ┌─┐\n"
+            "clk  ──┘ └──\n\n"
+            "1. Timing annotation\n"
+            "```\n\n"
+            "#### BLOCK DIAGRAM\n\n"
+            "```\n"
+            "  ┌───┐\n"
+            "  └───┘\n"
+            "```\n\n"
+            "#### PARAMETERS\n\n"
+            "```\n"
+            "  │ A │\n"
+            "```\n\n"
+            "#### INSTANTIATION TEMPLATE\n\n"
+            "```systemverilog\n"
+            "first_module dut (\n"
+            "    .clk (clk));\n"
+            "```");
+
+  ASSERT_OK(SendRequest(HoverRequest(consumer_uri, 3, 2, 3)));
+  const auto second =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(second.contents.value,
+            "### module second_module\n\n"
+            "**OVERVIEW:** The second design.\n\n"
+            "Uses the same format.\n\n"
+            "- Entry\n"
+            "  - Nested entry");
+
+  ASSERT_OK(SendRequest(DidOpenRequest(definition_uri, definitions)));
+  GetResponse();
+  struct DeclarationHover {
+    std::string_view declaration;
+    std::string_view expected;
+  };
+  const DeclarationHover cases[] = {
+      {"module first_module", first.contents.value},
+      {"module second_module", second.contents.value},
+      {"module third_module", "### module third_module\n\n"},
+  };
+  int id = 4;
+  for (const auto &test : cases) {
+    const auto offset = definitions.find(test.declaration);
+    ASSERT_NE(offset, std::string_view::npos);
+    const int line =
+        std::count(definitions.begin(), definitions.begin() + offset, '\n');
+    ASSERT_OK(SendRequest(HoverRequest(definition_uri, id++, line, 7)));
+    const auto hover =
+        json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+    EXPECT_EQ(hover.contents.value, test.expected);
+  }
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsPortTypesAndArrayShape) {
+  constexpr std::string_view source = R"(interface rv32i_imem_interface;
+  logic valid;
+  modport initiator(output valid);
+endinterface
+module top(
+  input wire reset, reset_n,
+  input wire logic [3:0] lane[2],
+  rv32i_imem_interface.initiator imem
+);
+  logic [3:0] byte_mask2[10];
+  wire [3:0] bus[4];
+endmodule
+module legacy(data);
+  output data[8];
+  reg [3:0] data[8];
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "top.sv\n",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile module(root_dir, source,
+                                                      "top.sv");
+  const std::string uri = PathToLSPUri(module.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  struct HoverCase {
+    int line;
+    int column;
+    std::string_view heading;
+    std::string_view details;
+  };
+  const HoverCase cases[] = {
+      {5, 13, "port reset", "Type: wire\n\nDirection: input"},
+      {5, 20, "port reset_n", "Type: wire\n\nDirection: input"},
+      {6, 25, "port lane",
+       "Type: wire logic [3:0]\n\nDirection: input\n\nUnpacked dimensions: "
+       "[2]"},
+      {7, 33, "port imem", "Type: rv32i_imem_interface.initiator"},
+      {9, 14, "local variable byte_mask2",
+       "Type: logic [3:0]\n\nUnpacked dimensions: [10]"},
+      {10, 13, "net bus", "Type: wire [3:0]\n\nUnpacked dimensions: [4]"},
+      {13, 9, "port data",
+       "Type: reg [3:0]\n\nDirection: output\n\nUnpacked dimensions: [8]"},
+  };
+  int request_id = 2;
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.heading);
+    ASSERT_OK(
+        SendRequest(HoverRequest(uri, request_id++, test.line, test.column)));
+    const auto response = json::parse(GetResponse());
+    const verible::lsp::Hover hover = response["result"];
+    EXPECT_EQ(hover.contents.value,
+              absl::StrCat("### ", test.heading, "\n\n---\n\n", test.details,
+                           "\n\n---"));
+  }
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsEnumAndDataKinds) {
+  constexpr std::string_view package_content = R"(package rv32i_package;
+  typedef enum logic [3:0] {
+    TRAP_INSTR_MISALIGNED = 4'd0
+  } Trap_Cause_t;
+  typedef struct packed { logic valid; } Mem_Write_Back_t;
+  typedef Mem_Write_Back_t Id_Ex_t;
+endpackage
+)";
+  constexpr std::string_view module_content = R"(module child; endmodule
+module top;
+  import rv32i_package::*;
+  Id_Ex_t decoded;
+  wire ready;
+  child u_child();
+  Trap_Cause_t cause = TRAP_INSTR_MISALIGNED;
+  Trap_Cause_t other = rv32i_package::TRAP_INSTR_MISALIGNED;
+  typedef enum {OFF, ON} state_t;
+  state_t state = ON;
+  enum logic {CLEAR, SET} flag = SET;
+  Mem_Write_Back_t mem_wb;
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "rv32i_package.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package(
+      root_dir, package_content, "rv32i_package.sv");
+  const verible::file::testing::ScopedTestFile module(root_dir, module_content,
+                                                      "top.sv");
+  const std::string module_uri = PathToLSPUri(module.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(module_uri, module_content)));
+  GetResponse();
+
+  struct HoverCase {
+    int line;
+    int column;
+    std::string_view heading;
+    std::string_view type;
+  };
+  const HoverCase cases[] = {
+      {3, 10, "local variable decoded",
+       "Id_Ex_t\n\nDefined as: typedef struct packed\n\nMembers\n\n"
+       "```systemverilog\nstruct packed { logic valid; }\n```"},
+      {4, 7, "net ready", "wire"},
+      {5, 8, "instance u_child", "child"},
+      {6, 24, "enum value TRAP_INSTR_MISALIGNED",
+       "rv32i_package::Trap_Cause_t\n\nWritten value: `4'd0`"},
+      {7, 39, "enum value TRAP_INSTR_MISALIGNED",
+       "rv32i_package::Trap_Cause_t\n\nWritten value: `4'd0`"},
+      {9, 18, "enum value ON", "state_t"},
+      {10, 14, "enum value CLEAR", "enum logic"},
+      {6, 15, "local variable cause",
+       "Trap_Cause_t\n\nDefined as: typedef enum logic [3:0]"},
+      {11, 20, "local variable mem_wb",
+       "Mem_Write_Back_t\n\nDefined as: typedef struct packed\n\nMembers\n\n"
+       "```systemverilog\nstruct packed { logic valid; }\n```"},
+  };
+  int request_id = 2;
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.heading);
+    ASSERT_OK(SendRequest(
+        HoverRequest(module_uri, request_id++, test.line, test.column)));
+    const auto response = json::parse(GetResponse());
+    const verible::lsp::Hover hover = response["result"];
+    EXPECT_EQ(hover.contents.kind, "markdown");
+    EXPECT_EQ(hover.contents.value,
+              absl::StrCat("### ", test.heading, "\n\n---\n\nType: ", test.type,
+                           "\n\n---"));
+  }
+
+  const std::string package_uri = PathToLSPUri(package.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_content)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 2, 4)));
+  const auto response = json::parse(GetResponse());
+  const verible::lsp::Hover hover = response["result"];
+  EXPECT_EQ(
+      hover.contents.value,
+      "### enum value TRAP_INSTR_MISALIGNED\n\n---\n\n"
+      "Type: rv32i_package::Trap_Cause_t\n\nWritten value: `4'd0`\n\n---");
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsSignaturesAndComments) {
+  constexpr std::string_view package_content = R"(package decoder_pkg;
+  typedef struct packed { logic valid; } Decode_t;
+  typedef logic [31:0] word_t;
+  // Description for a different section.
+  // ---- Decoder helpers
+  // -- Decodes opcode into code controls.
+  // @param instruction op code
+  // @returns signals to the core
+  // ----
+  function automatic Decode_t decode_instruction(input word_t instruction);
+    return '0;
+  endfunction
+
+  /**
+   * Copy the input word.
+   *
+   * Store it in the output argument.
+   * @param[in] value Input word.
+   */
+  task automatic transfer(input word_t value, output word_t result);
+    result = value;
+  endtask
+
+  // This describes the variable.
+  int scratch; // This is trailing.
+  int untouched;
+
+  // This comment is detached by a blank line.
+
+  task legacy;
+    input word_t value;
+    output word_t result;
+    result = value;
+  endtask
+endpackage
+)";
+  constexpr std::string_view module_content = R"(module top;
+  import decoder_pkg::*;
+  Decode_t decoded;
+  word_t word_out;
+  initial begin
+    decoded = decode_instruction('0);
+    transfer('0, word_out);
+    legacy('0, word_out);
+  end
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "decoder_pkg.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile package(
+      root_dir, package_content, "decoder_pkg.sv");
+  const verible::file::testing::ScopedTestFile module(root_dir, module_content,
+                                                      "top.sv");
+  const std::string module_uri = PathToLSPUri(module.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(module_uri, module_content)));
+  GetResponse();
+
+  struct HoverCase {
+    int line;
+    int column;
+    std::string_view contents;
+    std::string_view excluded;
+  };
+  const HoverCase calls[] = {
+      {5, 14,
+       "function automatic Decode_t decode_instruction(input word_t "
+       "instruction);\n```\n\n---\n\nType: Decode_t\n\n"
+       "Defined as: typedef struct packed\n\n---\n\n"
+       "Decodes opcode into code controls.\n\n"
+       "@param instruction op code\n\n@returns signals to the core",
+       "Description for a different section."},
+      {6, 4,
+       "```systemverilog\ntask automatic transfer(input word_t value, "
+       "output word_t result);\n```\n\n"
+       "Copy the input word.\n\nStore it in the output argument.\n\n"
+       "@param[in] value Input word.",
+       "result = value;"},
+      {7, 4,
+       "```systemverilog\ntask legacy;\n  input word_t value;\n"
+       "  output word_t result;\n```",
+       "This comment is detached"},
+  };
+  int request_id = 2;
+  for (const auto &test : calls) {
+    SCOPED_TRACE(test.contents);
+    ASSERT_OK(SendRequest(
+        HoverRequest(module_uri, request_id++, test.line, test.column)));
+    const auto response = json::parse(GetResponse());
+    const verible::lsp::Hover hover = response["result"];
+    EXPECT_TRUE(absl::StrContains(hover.contents.value, test.contents))
+        << hover.contents.value;
+    EXPECT_FALSE(absl::StrContains(hover.contents.value, test.excluded))
+        << hover.contents.value;
+  }
+
+  const std::string package_uri = PathToLSPUri(package.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(package_uri, package_content)));
+  GetResponse();
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id++, 24, 6)));
+  const auto scratch =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_TRUE(absl::StrContains(scratch.contents.value,
+                                "This describes the variable."));
+  EXPECT_FALSE(absl::StrContains(scratch.contents.value, "This is trailing."));
+
+  ASSERT_OK(SendRequest(HoverRequest(package_uri, request_id, 25, 6)));
+  const auto untouched =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(untouched.contents.value,
+            "### variable untouched\n\n---\n\nType: int\n\n---");
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverOnTypesShowsDocumentation) {
+  constexpr std::string_view source = R"(package types_pkg;
+  // -- Packet metadata for writeback.
+  typedef struct packed {
+    logic valid;
+    logic [31:0] value;
+  } writeback_t;
+
+  /** Packet processing state. */
+  class processor;
+    writeback_t result;
+  endclass
+endpackage
+)";
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "types_pkg.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile file(root_dir, source,
+                                                    "types_pkg.sv");
+  const std::string uri = PathToLSPUri(file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(HoverRequest(uri, 2, 9, 4)));
+  const auto type =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_TRUE(absl::StrContains(type.contents.value,
+                                "Members\n\n```systemverilog\nstruct packed"));
+  EXPECT_TRUE(absl::StrContains(type.contents.value, "logic valid;"));
+  EXPECT_TRUE(absl::StrContains(type.contents.value, "logic [31:0] value;"));
+  EXPECT_TRUE(
+      absl::StrContains(type.contents.value, "Packet metadata for writeback."));
+
+  ASSERT_OK(SendRequest(HoverRequest(uri, 3, 8, 8)));
+  const auto class_hover =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(class_hover.contents.value,
+            "### class processor\n\nPacket processing state.");
+
+  ASSERT_OK(SendRequest(HoverRequest(uri, 4, 9, 16)));
+  const auto field =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_TRUE(absl::StrContains(field.contents.value, "### field result"));
+  EXPECT_TRUE(absl::StrContains(field.contents.value, "logic [31:0] value;"));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, HoverShowsParameterDefaults) {
+  constexpr std::string_view source = R"(package constants_pkg;
+  parameter int BASE = 3;
+endpackage
+module child #(parameter int WIDTH = (constants_pkg::BASE + 2) * 4);
+  localparam int PAIR = WIDTH << 1, NEGATIVE = -(4 + 1);
+  localparam logic [7:0] FLAG = 8'h2a;
+  localparam UNKNOWN = 8'hxx;
+  localparam OVERFLOW = 2_000_000_000 * 2;
+  localparam CYCLE_A = CYCLE_B, CYCLE_B = CYCLE_A;
+  localparam TRUNCATED = 2'hf;
+  localparam int SIGNED_HEX = 8'shff;
+  localparam int unsigned UNSIGNED_EXPR = (2 + 4) | 1;
+endmodule
+module top;
+  child #(.WIDTH(99)) instance_with_override();
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "top.sv\n",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile file(root_dir, source, "top.sv");
+  const std::string uri = PathToLSPUri(file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const struct {
+    int line;
+    int column;
+    std::string_view written;
+    std::string_view resolved;
+  } cases[] = {
+      {1, 16, "3", ""},
+      {3, 29, "(constants_pkg::BASE + 2) * 4", "20"},
+      {4, 17, "WIDTH << 1", "40"},
+      {4, 37, "-(4 + 1)", "-5"},
+      {5, 25, "8'h2a", "42"},
+      {6, 13, "8'hxx", ""},
+      {7, 13, "2_000_000_000 * 2", ""},
+      {8, 13, "CYCLE_B", ""},
+      {9, 13, "2'hf", ""},
+      {10, 17, "8'shff", "-1"},
+      {11, 26, "(2 + 4) | 1", "7"},
+      {14, 11, "(constants_pkg::BASE + 2) * 4", "20"},
+  };
+  int request_id = 2;
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.written);
+    ASSERT_OK(
+        SendRequest(HoverRequest(uri, request_id++, test.line, test.column)));
+    const auto hover =
+        json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+    EXPECT_TRUE(
+        absl::StrContains(hover.contents.value,
+                          absl::StrCat("Written value: `", test.written, "`")))
+        << hover.contents.value;
+    if (test.resolved.empty()) {
+      EXPECT_FALSE(
+          absl::StrContains(hover.contents.value, "Resolved default:"));
+    } else {
+      EXPECT_TRUE(absl::StrContains(
+          hover.contents.value,
+          absl::StrCat("Resolved default: `", test.resolved, "`")))
+          << hover.contents.value;
+    }
+  }
 }
 
 // Checks if the hover appears on "end" token when block name is available
