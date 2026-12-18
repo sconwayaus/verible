@@ -81,7 +81,7 @@ jobs:
 
     - name: Install other Dependencies
       run: |
-        apt -qq -y install clang-tidy-11 clang-tidy-18 build-essential git wget
+        apt -qq -y install clang-tidy-11 clang-tidy-18 clang-tools-18 build-essential git wget
         source ./.github/settings.sh
         ./.github/bin/install-bazel.sh
 
@@ -106,6 +106,8 @@ jobs:
         .github/bin/make-compilation-db.sh
         cat compile_flags.txt
         echo "::endgroup::"
+
+        .github/bin/check-json-comparisons.sh
 
         # For runtime references, use clang-tidy 11 that still has it,
         # everything else: latest.
