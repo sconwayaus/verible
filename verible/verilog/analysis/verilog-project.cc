@@ -14,6 +14,11 @@
 
 #include "verible/verilog/analysis/verilog-project.h"
 
+#ifdef __linux__
+#include <sys/stat.h>
+#endif
+
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -48,9 +53,44 @@ VerilogSourceFile::VerilogSourceFile(std::string_view referenced_path,
                                      const absl::Status &status)
     : referenced_path_(referenced_path), status_(status) {}
 
+std::optional<VerilogSourceFile::DiskMetadata>
+VerilogSourceFile::ReadDiskMetadata(std::string_view path) {
+#ifdef __linux__
+  struct stat info{};
+  if (stat(std::string(path).c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+    return DiskMetadata{info.st_dev,          info.st_ino,
+                        info.st_size,         info.st_mtim.tv_sec,
+                        info.st_mtim.tv_nsec, info.st_ctim.tv_sec,
+                        info.st_ctim.tv_nsec};
+  }
+#else
+  (void)path;
+#endif
+  return std::nullopt;
+}
+
 absl::Status VerilogSourceFile::Open() {
   // Don't re-open.  analyzed_structure_ should be set/written once only.
   if (processing_state_ != ProcessingState::kInitialized) return status_;
+
+  if (copy_disk_contents_) {
+    if (disk_read_attempted_) return status_;
+    disk_read_attempted_ = true;
+    const auto before = ReadDiskMetadata(ResolvedPath());
+    std::error_code error;
+    auto content =
+        std::filesystem::is_regular_file(ResolvedPath(), error)
+            ? verible::file::GetContentAsString(ResolvedPath())
+            : absl::StatusOr<std::string>(absl::NotFoundError(ResolvedPath()));
+    status_ = content.status();
+    if (content.ok()) {
+      content_ = std::make_shared<verible::StringMemBlock>(std::move(*content));
+      processing_state_ = ProcessingState::kOpened;
+      const auto after = ReadDiskMetadata(ResolvedPath());
+      if (before == after) disk_metadata_ = after;
+    }
+    return status_;
+  }
 
   // Load file contents.
   auto content_status = verible::file::GetContentAsMemBlock(ResolvedPath());
@@ -123,6 +163,7 @@ void VerilogProject::ContentToFileIndex::Register(
     const VerilogSourceFile *file) {
   CHECK(file);
   const std::string_view content = file->GetContent();
+  if (content.empty()) return;
   string_view_map_.must_emplace(content);
   const auto map_inserted =
       buffer_to_analyzer_map_.emplace(content.begin(), file);
@@ -133,6 +174,7 @@ void VerilogProject::ContentToFileIndex::Unregister(
     const VerilogSourceFile *file) {
   CHECK(file);
   const std::string_view content = file->GetContent();
+  if (content.empty()) return;
   auto full_content_found = string_view_map_.find(content);
   if (full_content_found != string_view_map_.end()) {
     string_view_map_.erase(full_content_found);
@@ -165,10 +207,11 @@ absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenFile(
   const auto file_iter = inserted.first;
   VerilogSourceFile &file(*file_iter->second);
 
-  // Read the file's contents.
-  if (absl::Status status = file.Open(); !status.ok()) {
-    return status;
+  if (track_disk_files_) {
+    disk_files_.emplace(referenced_filename);
+    file.copy_disk_contents_ = true;
   }
+  if (absl::Status status = file.Open(); !status.ok()) return status;
 
   if (content_index_) content_index_->Register(&file);
 
@@ -179,6 +222,8 @@ bool VerilogProject::RemoveByName(const std::string &filename) {
   NameToFileMap::const_iterator found = files_.find(filename);
   if (found == files_.end()) return false;
   if (content_index_) content_index_->Unregister(found->second.get());
+  disk_files_.erase(filename);
+  include_only_files_.erase(filename);
   files_.erase(found);
   return true;
 }
@@ -202,12 +247,31 @@ bool VerilogProject::RemoveRegisteredFile(
 }
 
 std::string VerilogProject::GetRelativePathToSource(
-    const std::string_view absolute_filepath) {
+    const std::string_view absolute_filepath) const {
   // TODO add check if the absolute_filepath is out of the VerilogProject
   std::filesystem::path absolutepath{absolute_filepath.begin(),
                                      absolute_filepath.end()};
   auto root = TranslationUnitRoot();
   std::filesystem::path projectpath{root.begin(), root.end()};
+  if (track_disk_files_) {
+    // Stable even if a file is missing, renamed or replaced.
+    auto absolute = std::filesystem::absolute(absolutepath).lexically_normal();
+    auto root_path = std::filesystem::absolute(projectpath).lexically_normal();
+#ifdef _WIN32
+    // Editors and file lists may disagree on drive and directory casing.
+    // Fold only the lookup keys. Keep the source spelling for I/O and URIs.
+    const auto fold = [](const std::filesystem::path &path) {
+      auto key = path.string();
+      for (char &c : key)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      return std::filesystem::path(key);
+    };
+    absolute = fold(absolute);
+    root_path = fold(root_path);
+#endif
+    const auto relative = absolute.lexically_relative(root_path);
+    return relative.empty() ? absolute.string() : relative.string();
+  }
   auto relative = std::filesystem::relative(absolutepath, projectpath);
   return relative.string();
 }
@@ -216,6 +280,14 @@ void VerilogProject::UpdateFileContents(
     std::string_view path, const verilog::VerilogAnalyzer *parsed) {
   constexpr std::string_view kCorpus;
   const std::string projectpath = GetRelativePathToSource(path);
+
+  if (track_disk_files_) {
+    RemoveByName(projectpath);
+    if (!parsed) {
+      (void)OpenFile(projectpath, path, Corpus());
+      return;
+    }
+  }
 
   // If we get a non-null parsed file, use that, otherwise fall back to
   // file based loading.
@@ -255,6 +327,15 @@ VerilogSourceFile *VerilogProject::LookupRegisteredFileInternal(
     return opened_file->value();
   }
 
+  if (track_disk_files_) {
+    const auto resolved =
+        include_resolutions_.find({std::string(referenced_filename), false});
+    if (resolved != include_resolutions_.end() && !resolved->second.empty()) {
+      const auto opened =
+          FindOpenedFile(GetRelativePathToSource(resolved->second));
+      if (opened && opened->ok()) return opened->value();
+    }
+  }
   // Check if this is already opened include file
   for (const auto &include_path : include_paths_) {
     const std::string resolved_filename =
@@ -281,6 +362,14 @@ VerilogProject::FindOpenedFile(std::string_view filename) const {
 
 absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenTranslationUnit(
     std::string_view referenced_filename) {
+  if (track_disk_files_) {
+    const auto path =
+        verible::file::JoinPath(TranslationUnitRoot(), referenced_filename);
+    const auto key = GetRelativePathToSource(path);
+    include_only_files_.erase(key);
+    if (const auto opened = FindOpenedFile(key)) return *opened;
+    return OpenFile(key, path, Corpus());
+  }
   // Check for a pre-existing entry to avoid duplicate files.
   {
     const auto opened_file = FindOpenedFile(referenced_filename);
@@ -317,6 +406,12 @@ absl::StatusOr<std::string> VerilogProject::ResolveIncludePath(
     return IncludeFileNotFoundError(referenced_filename);
   }
   const auto exists = [this](const std::string &path) {
+    if (track_disk_files_) {
+      const auto key = GetRelativePathToSource(path);
+      std::error_code error;
+      return (files_.count(key) && !disk_files_.count(key)) ||
+             std::filesystem::is_regular_file(path, error);
+    }
     const auto opened = FindOpenedFile(path);
     return (opened && opened->ok() &&
             std::filesystem::path(opened->value()->ResolvedPath()) == path) ||
@@ -345,6 +440,15 @@ absl::StatusOr<std::string> VerilogProject::ResolveIncludePath(
 absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenIncludedFile(
     std::string_view referenced_filename, bool angle_bracket) {
   auto resolved = ResolveIncludePath(referenced_filename, angle_bracket);
+  if (track_disk_files_) {
+    include_resolutions_[{std::string(referenced_filename), angle_bracket}] =
+        resolved.value_or("");
+    if (!resolved.ok()) return resolved.status();
+    const auto key = GetRelativePathToSource(*resolved);
+    if (const auto opened = FindOpenedFile(key)) return *opened;
+    include_only_files_.insert(key);
+    return OpenFile(key, *resolved, Corpus());
+  }
   if (!resolved.ok()) return resolved.status();
   const std::filesystem::path resolved_path(*resolved);
   if (const auto file = files_.find(*resolved);
@@ -366,6 +470,66 @@ absl::StatusOr<VerilogSourceFile *> VerilogProject::OpenIncludedFile(
     return OpenFile(key, *resolved, Corpus());
   }
   return OpenFile(referenced_filename, *resolved, Corpus());
+}
+
+bool VerilogProject::RefreshDiskFiles() {
+  bool changed = false;
+  // Check identity and change time as well as modification time. Verify bytes
+  // after metadata changes, forced invalidation, or when reliable metadata is
+  // unavailable. Owned contents make comparison safe after truncation.
+  std::vector<std::string> changed_files;
+  for (const auto &key : disk_files_) {
+    const auto &file = files_.at(key);
+    const std::string path(file->ResolvedPath());
+    const auto before = VerilogSourceFile::ReadDiskMetadata(path);
+    if (before && before == file->disk_metadata_) continue;
+    std::error_code error;
+    const bool exists = std::filesystem::is_regular_file(path, error);
+    auto content = exists
+                       ? verible::file::GetContentAsString(path)
+                       : absl::StatusOr<std::string>(absl::NotFoundError(path));
+    const bool was_open =
+        file->processing_state_ >= VerilogSourceFile::ProcessingState::kOpened;
+    if (content.ok() == was_open &&
+        (!content.ok() || *content == file->GetContent())) {
+      const auto after = VerilogSourceFile::ReadDiskMetadata(path);
+      file->disk_metadata_ =
+          content.ok() && before == after ? after : std::nullopt;
+      continue;
+    }
+    changed_files.push_back(key);
+  }
+  for (const auto &key : changed_files) {
+    const std::string path(files_.at(key)->ResolvedPath());
+    const bool include_only = IsIncludeOnly(key);
+    RemoveByName(key);
+    (void)OpenFile(key, path, Corpus());
+    if (include_only) include_only_files_.insert(key);
+    changed = true;
+  }
+  for (const auto &[name, resolved] : include_resolutions_) {
+    if (ResolveIncludePath(name.first, name.second).value_or("") != resolved)
+      changed = true;
+  }
+  return changed;
+}
+
+void VerilogProject::InvalidateDiskFile(std::string_view path) {
+  const auto key = GetRelativePathToSource(path);
+  if (disk_files_.count(key)) files_.at(key)->disk_metadata_.reset();
+}
+
+void VerilogProject::BeginIncludeScan() { include_resolutions_.clear(); }
+
+void VerilogProject::FinishIncludeScan() {
+  std::set<std::string, std::less<>> used_includes;
+  for (const auto &[name, path] : include_resolutions_) {
+    if (!path.empty()) used_includes.insert(GetRelativePathToSource(path));
+  }
+  const auto includes = include_only_files_;
+  for (const auto &key : includes) {
+    if (!used_includes.count(key)) RemoveByName(key);
+  }
 }
 
 void VerilogProject::AddVirtualFile(std::string_view resolved_filename,
