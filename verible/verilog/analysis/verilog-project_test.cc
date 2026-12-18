@@ -212,12 +212,12 @@ TEST(InMemoryVerilogSourceFileTest, ParseInvalidFile) {
 
 TEST(ParsedVerilogSourceFileTest, PreparsedValidFile) {
   constexpr std::string_view text("localparam int p = 1;\n");
-  std::unique_ptr<VerilogAnalyzer> analyzed_structure =
-      std::make_unique<VerilogAnalyzer>(text, "internal");
+  std::shared_ptr<VerilogAnalyzer> analyzed_structure =
+      std::make_shared<VerilogAnalyzer>(text, "internal");
   absl::Status status = analyzed_structure->Analyze();
   EXPECT_TRUE(status.ok());
 
-  ParsedVerilogSourceFile file("internal", "resolved", *analyzed_structure);
+  ParsedVerilogSourceFile file("internal", "resolved", analyzed_structure);
   // Parse automatically opens.
   EXPECT_TRUE(file.Parse().ok());
   EXPECT_TRUE(file.Status().ok());
@@ -241,12 +241,12 @@ TEST(ParsedVerilogSourceFileTest, PreparsedValidFile) {
 
 TEST(ParsedVerilogSourceFileTest, PreparsedInvalidValidFile) {
   constexpr std::string_view text("localp_TYPO_aram int p = 1;\n");
-  std::unique_ptr<VerilogAnalyzer> analyzed_structure =
-      std::make_unique<VerilogAnalyzer>(text, "internal");
+  std::shared_ptr<VerilogAnalyzer> analyzed_structure =
+      std::make_shared<VerilogAnalyzer>(text, "internal");
   absl::Status status = analyzed_structure->Analyze();
   EXPECT_FALSE(status.ok());
 
-  ParsedVerilogSourceFile file("internal", "resolved", *analyzed_structure);
+  ParsedVerilogSourceFile file("internal", "resolved", analyzed_structure);
   EXPECT_TRUE(file.Open().ok());    // Already successfully implicitly opened.
   EXPECT_FALSE(file.Parse().ok());  // We expect the same parse failure.
   EXPECT_FALSE(file.Status().ok());
@@ -309,9 +309,9 @@ TEST(VerilogProjectTest, UpdateFileContents) {
 
   // Push a local analyzed name under the name of the file.
   constexpr std::string_view external_content("localparam int p = 1;\n");
-  std::unique_ptr<VerilogAnalyzer> analyzed_structure =
-      std::make_unique<VerilogAnalyzer>(external_content, "internal");
-  project.UpdateFileContents(tf.filename(), analyzed_structure.get());
+  std::shared_ptr<VerilogAnalyzer> analyzed_structure =
+      std::make_shared<VerilogAnalyzer>(external_content, "internal");
+  project.UpdateFileContents(tf.filename(), analyzed_structure);
 
   // Look up the file and see that content is the external content
   from_file = *project.OpenTranslationUnit(reference_name);
@@ -353,9 +353,9 @@ TEST(VerilogProjectTest, UpdateFileContentsEmptyFile) {
 
   // Push a local analyzed name under the name of the file.
   constexpr std::string_view external_content("localparam int p = 1;\n");
-  std::unique_ptr<VerilogAnalyzer> analyzed_structure =
-      std::make_unique<VerilogAnalyzer>(external_content, "internal");
-  project.UpdateFileContents(tf.filename(), analyzed_structure.get());
+  std::shared_ptr<VerilogAnalyzer> analyzed_structure =
+      std::make_shared<VerilogAnalyzer>(external_content, "internal");
+  project.UpdateFileContents(tf.filename(), analyzed_structure);
 
   // Look up the file and see that content is the external content
   VerilogSourceFile *from_file;
@@ -373,10 +373,9 @@ TEST(VerilogProjectTest, UpdateFileContentsEmptyFile) {
   const std::string_view empty_file_reference = Basename(empty_file.filename());
 
   // Push the empty file into the project
-  std::unique_ptr<VerilogAnalyzer> analyzed_empty_structure =
-      std::make_unique<VerilogAnalyzer>(empty_file_content, "internal");
-  project.UpdateFileContents(empty_file.filename(),
-                             analyzed_empty_structure.get());
+  std::shared_ptr<VerilogAnalyzer> analyzed_empty_structure =
+      std::make_shared<VerilogAnalyzer>(empty_file_content, "internal");
+  project.UpdateFileContents(empty_file.filename(), analyzed_empty_structure);
 
   // Check the content from the two files are present
   from_file = *project.OpenTranslationUnit(reference_name);
