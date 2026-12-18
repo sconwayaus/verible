@@ -15,8 +15,13 @@
 #ifndef VERIBLE_VERILOG_ANALYSIS_CHECKERS_PARAMETER_TYPE_NAME_STYLE_RULE_H_
 #define VERIBLE_VERILOG_ANALYSIS_CHECKERS_PARAMETER_TYPE_NAME_STYLE_RULE_H_
 
+#include <memory>
 #include <set>
+#include <string>
+#include <string_view>
 
+#include "absl/status/status.h"
+#include "re2/re2.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/syntax-tree-lint-rule.h"
 #include "verible/common/text/symbol.h"
@@ -26,11 +31,13 @@
 namespace verilog {
 namespace analysis {
 
-// ParameterTypeNameStyleRule checks that each parameter type name follows the
-// correct naming convention.
+// ParameterTypeNameStyleRule checks that each parameter type name follows
+// a naming convention matching a regex pattern.
 class ParameterTypeNameStyleRule : public verible::SyntaxTreeLintRule {
  public:
   using rule_type = verible::SyntaxTreeLintRule;
+
+  ParameterTypeNameStyleRule();
 
   static const LintRuleDescriptor &GetDescriptor();
 
@@ -39,8 +46,15 @@ class ParameterTypeNameStyleRule : public verible::SyntaxTreeLintRule {
 
   verible::LintRuleStatus Report() const final;
 
+  absl::Status Configure(std::string_view configuration) final;
+
  private:
   std::set<verible::LintViolation> violations_;
+
+  // A regex to check the style against
+  std::unique_ptr<re2::RE2> style_regex_;
+
+  std::string kMessage;
 };
 
 }  // namespace analysis
