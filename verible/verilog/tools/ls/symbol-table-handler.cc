@@ -285,7 +285,7 @@ static const SymbolTableNode *ScanSymbolTreeForDefinitionReferenceComponents(
   return nullptr;
 }
 
-const SymbolTableNode *SymbolTableHandler::ScanSymbolTreeForDefinition(
+static const SymbolTableNode *ScanSymbolTreeForDefinition(
     const SymbolTableNode *context, std::string_view symbol) {
   if (!context) {
     return nullptr;
@@ -565,6 +565,7 @@ std::vector<verible::lsp::InlayHint> SymbolTableHandler::GetInlayHints(
       {params.range.start.line, params.range.start.character},
       {params.range.end.line, params.range.end.character}};
   std::vector<verible::lsp::InlayHint> hints;
+  std::shared_ptr<const ProjectSnapshot> snapshot;
   ForEachSubroutineCall(*root, [&](SubroutineCall call) {
     const auto span =
         text.GetRangeForText(verible::StringSpanOfSymbol(call.parentheses));
@@ -579,8 +580,9 @@ std::vector<verible::lsp::InlayHint> SymbolTableHandler::GetInlayHints(
       const auto anchor = text.GetRangeForText(actual).start;
       if (!requested.PositionInRange(anchor)) continue;
       if (!signature) {
+        if (!snapshot) snapshot = GetSnapshot();
         signature = GetSubroutineSignature(
-            FindDefinitionNode(call.callee.get().text()));
+            snapshot->FindDefinitionNode(call.callee.get().text()));
         if (!signature) return;
       }
       const auto formal = MatchFormalParameter(*signature, argument);
@@ -2019,11 +2021,15 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
   return locations;
 }
 
+const SymbolTableNode *ProjectSnapshot::FindDefinitionNode(
+    std::string_view symbol) const {
+  return ScanSymbolTreeForDefinition(&table_.Root(), symbol);
+}
+
 const SymbolTableNode *SymbolTableHandler::FindDefinitionNode(
     std::string_view symbol) {
   const auto snapshot = GetSnapshot();
-  if (!snapshot) return {};
-  return ScanSymbolTreeForDefinition(&snapshot->table().Root(), symbol);
+  return snapshot ? snapshot->FindDefinitionNode(symbol) : nullptr;
 }
 
 const verible::Symbol *SymbolTableHandler::FindDefinitionSymbol(

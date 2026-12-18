@@ -639,6 +639,8 @@ TEST_F(SymbolTableHandlerTest, RetainSnapshotAcrossEditCloseAndProjectReset) {
   const auto &ref = refs.front().components->Value();
   EXPECT_EQ(ref.identifier, "original");
   EXPECT_EQ(ref.resolved_symbol, &def->second);
+  EXPECT_EQ(old->FindDefinitionNode(ref.identifier), &def->second);
+  EXPECT_EQ(changed->FindDefinitionNode(ref.identifier), nullptr);
   const auto *origin = old->project().LookupFileOrigin(ref.identifier);
   ASSERT_NE(origin, nullptr);
   EXPECT_EQ(origin->Corpus(), "test-corpus");

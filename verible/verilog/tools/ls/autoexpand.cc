@@ -96,6 +96,8 @@ enum class AutoKind {
   kAutoreg,
 };
 
+using DefinitionLookup = std::function<const Symbol *(std::string_view)>;
+
 // Takes a TextStructureView and generates LSP TextEdits for AUTO expansion
 class AutoExpander {
  public:
@@ -351,16 +353,14 @@ class AutoExpander {
   };
 
   AutoExpander(const TextStructureView &text_structure,
-               SymbolTableHandler *symbol_table_handler)
-      : text_structure_(text_structure),
-        symbol_table_handler_(symbol_table_handler) {
+               const DefinitionLookup &lookup)
+      : text_structure_(text_structure), lookup_(lookup) {
     expand_span_ = text_structure_.Contents();
   }
 
   AutoExpander(const TextStructureView &text_structure,
-               SymbolTableHandler *symbol_table_handler,
-               Interval<size_t> line_range)
-      : AutoExpander(text_structure, symbol_table_handler) {
+               const DefinitionLookup &lookup, Interval<size_t> line_range)
+      : AutoExpander(text_structure, lookup) {
     size_t min = line_range.min < text_structure.Lines().size()
                      ? line_range.min
                      : text_structure.Lines().size() - 1;
@@ -374,9 +374,9 @@ class AutoExpander {
   }
 
   AutoExpander(const TextStructureView &text_structure,
-               SymbolTableHandler *symbol_table_handler,
+               const DefinitionLookup &lookup,
                const absl::flat_hash_set<AutoKind> &allowed_autos)
-      : AutoExpander(text_structure, symbol_table_handler) {
+      : AutoExpander(text_structure, lookup) {
     allowed_autos_ = allowed_autos;
   }
 
@@ -447,8 +447,8 @@ class AutoExpander {
   // Text structure of the buffer to expand AUTOs in
   const TextStructureView &text_structure_;
 
-  // Symbol table wrapper for the language server
-  SymbolTableHandler *symbol_table_handler_;
+  // Shared by all expansion variants for this request.
+  const DefinitionLookup &lookup_;
 
   // Gathered module information (module name -> module info)
   absl::node_hash_map<std::string_view, Module> modules_;
@@ -1218,8 +1218,7 @@ std::optional<AutoExpander::Expansion> AutoExpander::ExpandAutoinst(
     return std::nullopt;
   }
 
-  const Symbol *const type_def =
-      symbol_table_handler_->FindDefinitionSymbol(type_id);
+  const Symbol *const type_def = lookup_(type_id);
   if (!type_def) {
     LOG(ERROR) << "AUTOINST: No definition found for module type: " << type_id;
     return std::nullopt;
@@ -1710,11 +1709,20 @@ std::vector<CodeAction> GenerateAutoExpandCodeActions(
   const auto current = tracker->current();
   if (!current) return {};  // Can only expand if we have latest version
   const TextStructureView &text_structure = current->parser().Data();
-  AutoExpander range_expander(text_structure, symbol_table_handler, line_range);
+  // Module caches borrow syntax and text. Pin one generation for all lookups,
+  // but skip project analysis entirely for actions without AUTOINST.
+  std::shared_ptr<const ProjectSnapshot> snapshot;
+  const DefinitionLookup lookup = [&](std::string_view name) -> const Symbol * {
+    if (!snapshot) snapshot = symbol_table_handler->GetSnapshot();
+    if (!snapshot) return nullptr;
+    const auto *node = snapshot->FindDefinitionNode(name);
+    return node ? node->Value().syntax_origin : nullptr;
+  };
+  AutoExpander range_expander(text_structure, lookup, line_range);
   const auto &auto_kinds = range_expander.FindAutoKinds();
   if (auto_kinds.empty()) return {};
 
-  AutoExpander full_expander(text_structure, symbol_table_handler);
+  AutoExpander full_expander(text_structure, lookup);
   const auto &expansions_full = full_expander.Expand();
   if (expansions_full.empty()) return {};
   std::vector<CodeAction> result;
@@ -1741,7 +1749,7 @@ std::vector<CodeAction> GenerateAutoExpandCodeActions(
                                 text_structure, expansions_range)}}},
   });
 
-  AutoExpander kind_expander(text_structure, symbol_table_handler, auto_kinds);
+  AutoExpander kind_expander(text_structure, lookup, auto_kinds);
   const auto &expansions_kind = kind_expander.Expand();
   if (expansions_kind.empty() ||
       expansions_kind.size() == expansions_range.size()) {
