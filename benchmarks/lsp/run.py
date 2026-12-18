@@ -27,6 +27,7 @@ import statistics
 import subprocess
 import threading
 import time
+from urllib.parse import unquote
 
 
 def position(text, marker, offset=0):
@@ -35,6 +36,44 @@ def position(text, marker, offset=0):
         "line": text.count("\n", 0, index),
         "character": index - (text.rfind("\n", 0, index) + 1),
     }
+
+
+def peak_working_set_kib(pid):
+    """Read the native Windows process high-water mark before shutdown."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("page_fault_count", wintypes.DWORD),
+            ("peak_working_set_size", ctypes.c_size_t),
+            ("remaining_counters", ctypes.c_size_t * 7),
+        ]
+
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    process_query_information = 0x0400
+    process_vm_read = 0x0010
+    handle = kernel.OpenProcess(process_query_information | process_vm_read, False, pid)
+    if not handle:
+        raise ctypes.WinError()
+    try:
+        counters = ProcessMemoryCounters()
+        if not ctypes.windll.psapi.GetProcessMemoryInfo(
+            wintypes.HANDLE(handle), ctypes.byref(counters), ctypes.sizeof(counters)
+        ):
+            raise ctypes.WinError()
+        return counters.peak_working_set_size // 1024
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def matches_uri(uri, target):
+    if os.name == "nt" and isinstance(uri, str):
+        # Verible percent-encodes the drive colon. pathlib leaves it literal.
+        return unquote(uri).casefold() == unquote(target.as_uri()).casefold()
+    return uri == target.as_uri()
 
 
 class Client:
@@ -279,7 +318,7 @@ def benchmark(client, project, manifest, args):
         expected_end = {**expected_location, "character":
                         expected_location["character"] + len(definition["target_name"])}
         if not isinstance(locations, list) or len(locations) != 1 or (
-            locations[0].get("uri") != target.as_uri()
+            not matches_uri(locations[0].get("uri"), target)
             or locations[0].get("range") != {"start": expected_location, "end": expected_end}
         ):
             raise RuntimeError(f"definition result did not reach {target}: {locations}")
@@ -456,9 +495,13 @@ def benchmark(client, project, manifest, args):
     else:
         checks["instantiation"] = "not requested"
 
+    if os.name == "nt":
+        memory = {"peak_working_set_kib_windows": peak_working_set_kib(client.process.pid)}
+    else:
+        memory = {"peak_rss_kib_linux": client.peak_rss_kib()}
     return {
         "server_info": result.get("serverInfo"),
-        "peak_rss_kib_linux": client.peak_rss_kib(),
+        **memory,
         "checks": checks,
         "measurements": {name: summarise(samples) for name, samples in measurements.items()},
     }

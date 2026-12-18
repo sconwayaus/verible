@@ -22,5 +22,5 @@ All four sizes met the Stage 1 edit targets. Reconciliation runs on symbol
 requests and still costs time there. At 14,710 files, the cached definition
 median rose from 19.25 to 47.98 ms and p95 reached 50.14 ms. Initialization
 took 1,258 ms and the median definition after an edit took 782 ms. These
-measurements include synchronous project loading and analysis. The Windows
-fallback checks disk contents directly and needs its own timing run.
+measurements include synchronous project loading and analysis. The [native Windows results](windows/README.md) cover the standalone and
+integrated builds at all four sizes.
