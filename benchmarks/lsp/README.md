@@ -148,7 +148,9 @@ For credible p99 comparisons use at least 100 samples across repeated
 runs, without running competing workloads. Initialisation and first-open
 are single observations per invocation.
 
-The Stage 0 baseline is recorded in [results/stage0](results/stage0/README.md).
+See the [Stage 0 baseline](results/stage0/README.md),
+[Stage 1 tracking results](results/stage1/README.md) and
+[Stage 2 snapshot memory probe and ownership audit](results/stage2/README.md).
 
 To check the original design with the standalone project tool, run from
 the generated project's directory:

@@ -52,6 +52,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_macro_hover lsp_macro_completion lsp_macro_header_definition lsp_hover_details"
     "clang-json-comparison-check"
     "lsp_project_tracking"
+    "lsp_project_snapshot lsp_project_tracking"
     "check-instantiations"
 )
 
