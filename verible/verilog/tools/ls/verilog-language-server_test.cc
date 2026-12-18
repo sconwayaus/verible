@@ -1046,6 +1046,65 @@ void CheckDefinitionResponseSingleDefinition(const json &response, int id,
   CheckDefinitionEntry(response["result"][0], start, end, file_uri);
 }
 
+TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
+  const std::string uri = "file://macro_order.sv";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define WIDTH 8\n"
+                                       "module macro_order;\n"
+                                       "  localparam A = `WIDTH;\n"
+                                       "`ifdef MISSING\n"
+                                       "`undef WIDTH\n"
+                                       "`define WIDTH 64\n"
+                                       "`else\n"
+                                       "  localparam B = `WIDTH;\n"
+                                       "`endif\n"
+                                       "`undef WIDTH\n"
+                                       "  localparam C = `WIDTH;\n"
+                                       "`define WIDTH 16\n"
+                                       "`define INCR(x) ((x) + 1)\n"
+                                       "  localparam D = `INCR(`WIDTH);\n"
+                                       "endmodule\n")));
+  GetResponse();  // Ignore diagnostics.
+
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 2, 17)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {0, 8},
+                                          {0, 13}, uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 7, 18)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {0, 8},
+                                          {0, 13}, uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 4, 10, 17)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 5, 13, 17)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 5,
+                                          {12, 8}, {12, 12}, uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 6, 13, 23)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 6,
+                                          {11, 8}, {11, 13}, uri);
+}
+
+TEST_F(VerilogLanguageServerTest, MacroDefinitionUsesUnsavedBuffer) {
+  const std::string uri = "file://macro_edit.sv";
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(uri,
+                                 "`define WIDTH 8\nmodule macro_edit;\n"
+                                 "  localparam A = `WIDTH;\nendmodule\n")));
+  GetResponse();
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 2, 18)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {0, 8},
+                                          {0, 13}, uri);
+
+  ASSERT_OK(SendRequest(R"json({
+    "jsonrpc":"2.0","method":"textDocument/didChange","params":{
+      "textDocument":{"uri":"file://macro_edit.sv","version":2},
+      "contentChanges":[{"range":{"start":{"line":2,"character":0},
+                                  "end":{"line":2,"character":0}},
+                         "text":"`undef WIDTH\n`define WIDTH 16\n"}]}})json"));
+  GetResponse();
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 4, 18)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {3, 8},
+                                          {3, 13}, uri);
+}
+
 // Creates a textDocument/hover request
 std::string HoverRequest(std::string_view file, int id, int line,
                          int character) {

@@ -25,6 +25,7 @@
 #include "verible/common/lsp/lsp-text-buffer.h"
 #include "verible/common/lsp/message-stream-splitter.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
+#include "verible/verilog/tools/ls/macro-navigation.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
 namespace verilog {
@@ -55,6 +56,8 @@ class VerilogLanguageServer {
   bool include_variables = true;
 
  private:
+  MacroNavigation ScanMacroNavigation(const std::string &uri);
+
   // Creates callbacks for requests from Language Server Client
   void SetRequestHandlers();
 
