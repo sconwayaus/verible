@@ -132,8 +132,9 @@ The generated files remain unchanged.
 
 Each result contains raw latency samples, median, p95, p99 and maximum,
 project size, options, server-reported version, executable SHA-256,
-correctness checks, and Linux peak resident memory (from
-`/proc/<pid>/status`). Server stderr is saved next to the JSON.
+correctness checks, and peak resident memory. Linux uses `VmHWM` from
+`/proc/<pid>/status`. Windows uses `PeakWorkingSetSize` from
+`GetProcessMemoryInfo` and reports KiB in `peak_working_set_kib_windows`. Server stderr is saved next to the JSON.
 
 With `--phase-timings` the runner enables `VERIBLE_VLOG_DETAIL=1` and
 extracts durations for parsing previously unparsed project files,
