@@ -1,5 +1,12 @@
 # Project tasks
 
+- [ ] Investigate Windows GitHub Actions compiler and linker warnings observed in the 18 December 2026 [CI run](https://github.com/sconwayaus/verible/actions/runs/50231530441).
+
+  - Trace the MSVC C++ standard options in `.bazelrc` and the Bazel Windows toolchain. Resolve D9025, D9002, D9024 and D9027 by eliminating redundant or malformed `/std:c++20` arguments while verifying that both host tools and target code compile in C++20 mode.
+  - Investigate LNK4315 on Visual Studio 18. Check whether Bazel can request `/DEBUG:FULL` directly instead of the unsupported `/DEBUG:FASTLINK`, and measure the effect on Windows build time and cache size.
+  - Investigate C4267 in `verible/verilog/formatting/tree-unwrapper.cc` for a potentially narrowing size conversion, and LNK4001 when linking Protobuf's `protoc.exe` for the host toolchain.
+  - Reproduce the warnings on native Windows and compare against upstream `master`. Verify the optimized binaries and full Windows test suite after any fixes.
+
 - [x] Implement the opt-in `always-ff-single-clock` lint rule on branch `always_ff_rule`, based on `master`.
 
   Inspect the leading event control of each `always_ff` with multiple sensitivity-list entries. Count each distinct signal once, even when both edges appear. Exclude signals read in control conditions anywhere in the body, including nested `if` conditions, `case` selectors, and ternary predicates. Reads used only as data, such as ternary result expressions or standalone call arguments, and writes alone do not exclude a signal. Match references syntactically and skip lists containing expressions that cannot be identified as direct signal references.
