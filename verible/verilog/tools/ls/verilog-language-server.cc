@@ -92,6 +92,8 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
       {"completionProvider", {{"triggerCharacters", {"."}}}},
+      {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
+      {"inlayHintProvider", true},
       {"definitionProvider", true},  // Provide going to definition
       {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
@@ -162,6 +164,19 @@ void VerilogLanguageServer::SetRequestHandlers() {
       "textDocument/completion",
       [this](const verible::lsp::TextDocumentPositionParams &p) {
         return symbol_table_handler_.CompleteMembers(p, parsed_buffers_);
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/signatureHelp",
+      [this](
+          const verible::lsp::TextDocumentPositionParams &p) -> nlohmann::json {
+        const auto help =
+            symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
+        if (help) return *help;
+        return nullptr;
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/inlayHint", [this](const verible::lsp::InlayHintParams &p) {
+        return symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
       });
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",

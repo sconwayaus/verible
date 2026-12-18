@@ -338,6 +338,8 @@
 
   Branch `clang-json-comparison-check` adds a Clang AST check to the clang-tidy CI job for direct comparisons and GoogleTest assertions.
 
+- [x] Add signature help and positional argument inlay hints for SystemVerilog function and task calls. See the [implementation plan](CHANGES.md).
+
 - [ ] Index SystemVerilog macro definitions and invocations in the project symbol table.
 
   Resolve each backtick invocation to the active `define` so Go to Definition opens the definition and Find References lists its invocations. Cover object-like and function-like macros, conditional definitions, and `undef` followed by redefinition. Resolving macros defined in headers also depends on the include preprocessing task below.
@@ -374,3 +376,5 @@
       assign a = 1
   endmodule
   ```
+
+- [ ] Report the missing semicolon after `assign a = 1` at the insertion point in the example above.
