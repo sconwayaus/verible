@@ -575,6 +575,41 @@ TEST_F(SymbolTableHandlerTest, UpdateWithUnparseableEditorContentRegression) {
   parsed_buffers.GetSubscriptionCallback()(uri, &a_buffer);
 }
 
+TEST_F(SymbolTableHandlerTest, BackgroundOverlayCoalescingAndCancellation) {
+  SymbolTableHandler dispatch, worker;
+  dispatch.DeferAnalysis(true);
+  dispatch.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}, "test-corpus"));
+  BufferTrackerContainer buffers;
+  buffers.AddChangeListener(dispatch.CreateBufferTrackerListener());
+  const auto update = buffers.GetSubscriptionCallback();
+  const auto uri = verible::lsp::PathToLSPUri(sources_dir + "/editor.sv");
+  int version = 0;
+  const auto change = [&](const std::string &text) {
+    verible::lsp::EditTextBuffer buffer(text);
+    buffer.set_last_global_version(++version);
+    update(uri, &buffer);
+  };
+  change("module first; endmodule");
+  auto initial = worker.Analyze(dispatch.TakeChanges(), [] { return false; });
+  ASSERT_NE(initial, nullptr);
+  dispatch.Publish(initial);
+  change("module second; endmodule");
+  change("module third; endmodule");
+  auto edits = dispatch.TakeChanges();
+  ASSERT_EQ(edits.overlays.size(), 1);
+  EXPECT_EQ(worker.Analyze(edits, [] { return true; }), nullptr);
+  EXPECT_EQ(dispatch.GetSnapshot(), initial);
+  const auto retry =
+      worker.Analyze(dispatch.TakeChanges(), [] { return false; });
+  ASSERT_NE(retry, nullptr);
+  dispatch.Publish(retry);
+  const auto &root = dispatch.GetSnapshot()->table().Root();
+  EXPECT_EQ(root.Find("first"), root.end());
+  EXPECT_EQ(root.Find("second"), root.end());
+  EXPECT_NE(root.Find("third"), root.end());
+}
+
 TEST_F(SymbolTableHandlerTest, RetainSnapshotAcrossEditCloseAndProjectReset) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(sources_dir, "a.sv\nb.sv\n", "verible.filelist");

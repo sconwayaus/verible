@@ -128,6 +128,9 @@ class VerilogLanguageServer {
 
   // Owned by the request while it is dispatched. The input thread can set
   // an error without accessing the parsed buffers or symbol table.
+  // Set only while dispatching a validated worker response.
+  std::vector<verible::lsp::CompletionItem> *completion_result_ = nullptr;
+  std::optional<verible::lsp::SignatureHelp> *signature_result_ = nullptr;
   const std::atomic<int> *completion_error_ = nullptr;
 
   // A flag for indicating "shutdown" request

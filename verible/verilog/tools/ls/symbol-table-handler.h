@@ -18,11 +18,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -54,7 +56,7 @@ std::vector<std::string_view> GetLeadingDeclarationComments(
 std::vector<std::string_view> GetLeadingDeclarationComments(
     const verible::TextStructureView &text, std::string_view declaration);
 
-// A synchronous analysis generation. Keep the handle while using any node,
+// An owned analysis generation. Keep the handle while using any node,
 // token or source view. The table must be destroyed before its project.
 class ProjectSnapshot {
  public:
@@ -84,7 +86,22 @@ class ProjectSnapshot {
 // The provided information is in LSP-friendly format.
 class SymbolTableHandler {
  public:
-  SymbolTableHandler() = default;
+  // In background mode the dispatch handler records only the last overlay
+  // per path. The worker exclusively owns the mutable file tracker.
+  struct Changes {
+    std::shared_ptr<VerilogProject> project;
+    std::map<std::string, std::shared_ptr<const VerilogAnalyzer>> overlays;
+    std::set<std::string> disk;
+  };
+  bool HasCurrentAnalysis() const { return !deferred_ || !files_dirty_; }
+  void DeferAnalysis(bool enable) { deferred_ = enable; }
+  Changes TakeChanges() { return std::exchange(changes_, {}); }
+  std::shared_ptr<const ProjectSnapshot> Analyze(
+      const Changes &changes, const std::function<bool()> &cancel);
+  void Publish(std::shared_ptr<const ProjectSnapshot> snapshot);
+  void SetCancellation(std::function<bool()> cancel) {
+    cancel_ = std::move(cancel);
+  }
 
   // Sets the project for the symbol table.
   // VerilogProject requires root, include_paths and corpus to
@@ -224,7 +241,7 @@ class SymbolTableHandler {
   bool LoadProjectFileList(std::string_view current_dir);
 
   // Parse all the files in the project.
-  static void ParseProjectFiles(VerilogProject *project);
+  void ParseProjectFiles(VerilogProject *project);
 
   // Path to the filelist file for the project
   std::string filelist_path_;
@@ -238,6 +255,10 @@ class SymbolTableHandler {
   uint64_t project_revision_ = 0;
 
   // tells that symbol table should be rebuilt due to changes in files
+  Changes changes_;
+  bool deferred_ = false;
+  bool prepared_ = false;
+  std::function<bool()> cancel_;
   bool files_dirty_ = true;
 
   // current VerilogProject for which the symbol table is created
