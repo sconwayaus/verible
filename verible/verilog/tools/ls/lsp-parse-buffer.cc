@@ -58,6 +58,8 @@ ParsedBuffer::ParsedBuffer(int64_t version, std::string_view uri,
           content, uri)) {
   VLOG(1) << "Analyzed " << uri << " lex:" << parser_->LexStatus()
           << "; parser:" << parser_->ParseStatus() << std::endl;
+  // Materialize both lazy text caches before sharing editor parses.
+  (void)parser_->Data().GetLineTokenMap();
   // TODO(hzeller): should we use a filename not URI ?
   if (auto lint_result = RunLinter(uri, *parser_); lint_result.ok()) {
     lint_statuses_ = std::move(lint_result.value());

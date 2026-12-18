@@ -617,11 +617,13 @@ class SymbolTable {
   // duplicate definitions among translation units. An optional replacement
   // supplies a temporary parse for the translation unit with the same path.
   void Build(std::vector<absl::Status> *diagnostics,
-             VerilogSourceFile *replacement = nullptr);
+             VerilogSourceFile *replacement = nullptr,
+             const std::function<bool()> &cancel = {});
 
   // Lookup all symbol references, and bind references where successful.
   // Only attempt to resolve after merging symbol tables.
-  void Resolve(std::vector<absl::Status> *diagnostics);
+  void Resolve(std::vector<absl::Status> *diagnostics,
+               const std::function<bool()> &cancel = {});
 
   // A "weaker" version of Resolve() that only attempts to resolve symbol
   // references to definitions belonging to the same scope as the reference

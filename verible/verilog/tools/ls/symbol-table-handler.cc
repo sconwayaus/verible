@@ -130,6 +130,12 @@ std::string FindFileList(std::string_view current_dir) {
 
 void SymbolTableHandler::SetProject(
     const std::shared_ptr<VerilogProject> &project) {
+  if (deferred_) {
+    changes_ = {};
+    changes_.project = project;
+    Invalidate();
+    return;
+  }
   snapshot_.reset();
   curr_project_ = project;
   filelist_path_.clear();
@@ -152,6 +158,7 @@ void SymbolTableHandler::ParseProjectFiles(VerilogProject *project) {
   const absl::Time start = absl::Now();
   std::vector<absl::Status> results;
   for (auto &unit : *project) {
+    if (cancel_ && cancel_()) return;
     VerilogSourceFile *const verilog_file = unit.second.get();
     if (verilog_file->is_parsed()) continue;
     results.emplace_back(verilog_file->Parse());
@@ -177,9 +184,11 @@ std::vector<absl::Status> SymbolTableHandler::RebuildSymbolTable() {
   ParseProjectFiles(next->project_.get());
 
   std::vector<absl::Status> buildstatus;
-  next->table_.Build(&buildstatus);
+  next->table_.Build(&buildstatus, nullptr, cancel_);
+  if (cancel_ && cancel_()) return {};
   next->project_->FinishIncludeScan();
-  next->table_.Resolve(&buildstatus);
+  next->table_.Resolve(&buildstatus, cancel_);
+  if (cancel_ && cancel_()) return {};
   curr_project_->AdoptIncludeScan(next->project());
   snapshot_ = std::move(next);
   LogFullIfVLog(buildstatus);
@@ -735,12 +744,14 @@ static void CollectImportablePackages(
   for (const auto &token : verible::const_reversed_view(statement_prefix)) {
     if (token.token_enum() != TK_endpackage) continue;
     const auto contents = text.Contents();
-    const auto parsed = VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(
-        contents.substr(0, token.right(contents)), path);
+    const std::shared_ptr<const VerilogAnalyzer> parsed =
+        VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(
+            contents.substr(0, token.right(contents)), path);
     const auto relative = project->GetRelativePathToSource(path);
-    ParsedVerilogSourceFile local_source(relative, path, *parsed);
-    SymbolTable local_table(project);
-    BuildSymbolTable(local_source, &local_table, project);
+    ParsedVerilogSourceFile local_source(relative, path, parsed);
+    auto isolated = project->CreateSnapshot();
+    SymbolTable local_table(isolated.get());
+    BuildSymbolTable(local_source, &local_table, isolated.get());
     collect(local_table.Root());
     break;
   }
@@ -1270,7 +1281,7 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
   if (!source) return std::nullopt;
 
   const auto path = LSPUriToPath(params.textDocument.uri);
-  const auto recovered =
+  const std::shared_ptr<const VerilogAnalyzer> recovered =
       VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(*source, path);
   const auto &recovered_text = recovered->Data();
   const auto call = FindSubroutineCall(recovered_text, cursor);
@@ -1278,11 +1289,13 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
 
   ReconcileProject();
   const auto relative = curr_project_->GetRelativePathToSource(path);
-  ParsedVerilogSourceFile replacement(relative, path, *recovered);
-  SymbolTable temporary_table(curr_project_.get());
+  ParsedVerilogSourceFile replacement(relative, path, recovered);
+  auto isolated = curr_project_->CreateSnapshot();
+  SymbolTable temporary_table(isolated.get());
   std::vector<absl::Status> diagnostics;
-  temporary_table.Build(&diagnostics, &replacement);
-  temporary_table.Resolve(&diagnostics);
+  temporary_table.Build(&diagnostics, &replacement, cancel_);
+  temporary_table.Resolve(&diagnostics, cancel_);
+  if (cancel_ && cancel_()) return std::nullopt;
   return MakeSignatureHelp(
       ScanSymbolTreeForDefinition(&temporary_table.Root(),
                                   call->callee.get().text()),
@@ -1602,16 +1615,17 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   const auto resolve_member = [&](size_t member_start)
       -> std::optional<std::vector<verible::lsp::CompletionItem>> {
     if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
-    const auto recovered =
+    const std::shared_ptr<const VerilogAnalyzer> recovered =
         VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
     if (!recovered->Data().SyntaxTree()) return std::nullopt;
     if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
 
-    ParsedVerilogSourceFile replacement(relative, path, *recovered);
-    SymbolTable completion_table(curr_project_.get());
+    ParsedVerilogSourceFile replacement(relative, path, recovered);
+    auto isolated = curr_project_->CreateSnapshot();
+    SymbolTable completion_table(isolated.get());
     std::vector<absl::Status> diagnostics;
-    completion_table.Build(&diagnostics, &replacement);
-    completion_table.Resolve(&diagnostics);
+    completion_table.Build(&diagnostics, &replacement, cancel_);
+    completion_table.Resolve(&diagnostics, cancel_);
     if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
     const auto member =
         recovered->Data().Contents().substr(member_start, kPlaceholder.size());
@@ -1803,7 +1817,31 @@ SymbolTableHandler::GetPackageQualificationEdits(
   return edits;
 }
 
+void SymbolTableHandler::Publish(
+    std::shared_ptr<const ProjectSnapshot> snapshot) {
+  snapshot_ = std::move(snapshot);
+  curr_project_ = snapshot_ ? std::shared_ptr<VerilogProject>(
+                                  snapshot_, snapshot_->project_.get())
+                            : nullptr;
+  files_dirty_ = false;
+}
+
+std::shared_ptr<const ProjectSnapshot> SymbolTableHandler::Analyze(
+    const Changes &changes, const std::function<bool()> &cancel) {
+  prepared_ = false;
+  cancel_ = cancel;
+  if (changes.project) SetProject(changes.project);
+  for (const auto &path : changes.disk) ReloadDiskFile(path);
+  for (const auto &[path, parser] : changes.overlays)
+    UpdateFileContent(path, parser);
+  const auto result = GetSnapshot();
+  prepared_ = true;
+  cancel_ = {};
+  return cancel() ? nullptr : result;
+}
+
 void SymbolTableHandler::ReconcileProject() {
+  if (deferred_ || prepared_) return;
   if (!curr_project_) return;
   if (curr_project_->RefreshDiskFiles()) {
     Invalidate();
@@ -2091,6 +2129,7 @@ void SymbolTableHandler::CollectReferences(
 }
 
 std::shared_ptr<const ProjectSnapshot> SymbolTableHandler::GetSnapshot() {
+  if (deferred_ || prepared_) return snapshot_;
   if (!curr_project_) return nullptr;
   ReconcileProject();
   if (files_dirty_) RebuildSymbolTable();
@@ -2108,6 +2147,11 @@ void SymbolTableHandler::Invalidate() {
 }
 
 bool SymbolTableHandler::ReloadDiskFile(std::string_view path) {
+  if (deferred_ && !path.empty()) {
+    changes_.disk.emplace(path);
+    Invalidate();
+    return true;
+  }
   if (!curr_project_ || path.empty()) return false;
   // A notification may concern a new file, a missing include, or the file
   // list itself. Reconcile on demand, preserving all editor overlays.
@@ -2118,6 +2162,11 @@ bool SymbolTableHandler::ReloadDiskFile(std::string_view path) {
 
 void SymbolTableHandler::UpdateFileContent(
     std::string_view path, std::shared_ptr<const VerilogAnalyzer> parsed) {
+  if (deferred_) {
+    changes_.overlays[std::string(path)] = std::move(parsed);
+    Invalidate();
+    return;
+  }
   if (!curr_project_) return;
   Invalidate();
   const auto key = curr_project_->GetRelativePathToSource(path);

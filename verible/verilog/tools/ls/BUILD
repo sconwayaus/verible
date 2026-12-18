@@ -250,6 +250,7 @@ cc_library(
         "//verible/common/util:file-util",
         "//verible/common/util:init-command-line",
         "//verible/common/util:logging",
+        "//verible/common/util:thread-pool",
         "//verible/verilog/analysis:verilog-project",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/status",
