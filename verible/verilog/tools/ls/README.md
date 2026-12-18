@@ -38,6 +38,19 @@ progress
         ([#1190](https://github.com/chipsalliance/verible/issues/1190))
   - [ ] Rename refactor a symbol
 
+## Background project analysis
+
+The server builds project symbols on one worker. Local diagnostics, document
+outlines and formatting use the current editor text during a rebuild. A save
+or a request for project symbols schedules work immediately. Other edits
+restart a 500 ms idle timer. Set `--lsp_analysis_debounce_ms` to change the
+delay or `--lsp_background_analysis=false` to use synchronous analysis.
+
+Project requests wait for current symbols. If another edit invalidates their
+input, the server can reply with LSP error `ContentModified` (-32801).
+Cancellation uses `RequestCancelled` (-32800). Incomplete calls and member
+expressions may still require a full temporary analysis on the worker.
+
 ## SystemVerilog completion
 
 Invoke the editor's completion command while editing a SystemVerilog file.
