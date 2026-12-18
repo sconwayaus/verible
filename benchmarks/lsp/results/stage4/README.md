@@ -26,6 +26,10 @@ the shared worker before it answers requests waiting for a fresh snapshot.
 This benchmark covers one open caller and does not establish interactive
 request latency or the cost of clearing warnings in many open callers.
 
+The [follow-up measurements and native validation](followup/README.md)
+cover interactive latency, up to 100 open callers, and the Stage 5 profiling
+assessment. The conclusion is to retain opt-in checking.
+
 ## Reproduction
 
 Use the [generated projects](../../README.md) and run from the repository root.
