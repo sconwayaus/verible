@@ -33,7 +33,7 @@ TEST(FileListTest, AppendFileListFromFile) {
   const auto tempdir = ::testing::TempDir();
   const std::string file_list_content = R"(
     # A comment to ignore.
-    +incdir+/an/include_dir1
+    +incdir+/an/include_dir1+/an/include_dir1a
     // Another comment
     // on two lines
     +incdir+/an/include_dir2
@@ -50,8 +50,9 @@ TEST(FileListTest, AppendFileListFromFile) {
 
   EXPECT_THAT(result.file_paths,
               ElementsAre("/a/source/file/1.sv", "/a/source/file/2.sv"));
-  EXPECT_THAT(result.preprocessing.include_dirs,
-              ElementsAre(".", "/an/include_dir1", "/an/include_dir2"));
+  EXPECT_THAT(
+      result.preprocessing.include_dirs,
+      ElementsAre("/an/include_dir1", "/an/include_dir1a", "/an/include_dir2"));
   EXPECT_THAT(result.preprocessing.defines,
               ElementsAre(TextMacroDefinition("macro1", "a")));
 }
@@ -101,7 +102,7 @@ TEST(FileListTest, ToString) {
   const auto tempdir = ::testing::TempDir();
   const std::string file_list_content = R"(
     # A comment to ignore.
-    +incdir+/an/include_dir1
+    +incdir+/an/include_dir1+/an/include_dir1a
     // Another comment
     // on two lines
     +incdir+/an/include_dir2
@@ -119,8 +120,8 @@ TEST(FileListTest, ToString) {
 
   EXPECT_THAT(result.ToString(), Eq(R"(+define+macro1=a
 +define+macro2=a=b
-+incdir+.
 +incdir+/an/include_dir1
++incdir+/an/include_dir1a
 +incdir+/an/include_dir2
 file0
 /a/source/file/1.sv

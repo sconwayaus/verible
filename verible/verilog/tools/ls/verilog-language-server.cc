@@ -36,6 +36,7 @@
 #include "absl/status/status.h"
 #include "nlohmann/json.hpp"
 #include "verible/common/lsp/lsp-file-utils.h"
+#include "verible/common/lsp/lsp-protocol-operators.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/init-command-line.h"
@@ -45,6 +46,10 @@
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 #include "verible/verilog/tools/ls/verible-lsp-adapter.h"
+
+ABSL_FLAG(
+    std::vector<std::string>, include_dir_paths, {},
+    "Comma-separated include directories, searched before file-list entries.");
 
 ABSL_FLAG(bool, variables_in_outline, true,
           "Variables should be included into the symbol outline");
@@ -100,9 +105,11 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"completionProvider", {{"triggerCharacters", {".", ":", " ", ","}}}},
+      {"completionProvider",
+       {{"triggerCharacters", {".", ":", " ", ",", "`"}}}},
       {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
       {"inlayHintProvider", true},
+      {"documentLinkProvider", {{"resolveProvider", false}}},
       {"definitionProvider", true},  // Provide going to definition
       {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
@@ -176,6 +183,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(
       "textDocument/completion",
       [this](const verible::lsp::CompletionParams &p) {
+        if (auto macros = CompleteMacros(p)) return std::move(*macros);
         return symbol_table_handler_.Complete(
             p, parsed_buffers_, completion_capabilities_, [this] {
               return completion_error_ && completion_error_->load() != 0;
@@ -185,6 +193,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       "textDocument/signatureHelp",
       [this](
           const verible::lsp::TextDocumentPositionParams &p) -> nlohmann::json {
+        if (auto help = GetMacroSignatureHelp(p)) return *help;
         const auto help =
             symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
         if (help) return *help;
@@ -192,7 +201,19 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/inlayHint", [this](const verible::lsp::InlayHintParams &p) {
-        return symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+        auto hints = symbol_table_handler_.GetInlayHints(p, parsed_buffers_);
+        AppendMacroInlayHints(p, &hints);
+        std::stable_sort(hints.begin(), hints.end(),
+                         [](const auto &left, const auto &right) {
+                           return left.position < right.position;
+                         });
+        return hints;
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/documentLink",
+      [this](const verible::lsp::DocumentLinkParams &p) {
+        return symbol_table_handler_.FindIncludeLinks(p.textDocument.uri,
+                                                      parsed_buffers_);
       });
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",
@@ -222,6 +243,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/hover", [this](const verible::lsp::HoverParams &p) {
+        if (auto macro = HoverOnMacro(p)) return std::move(*macro);
         return CreateHoverInformation(&symbol_table_handler_, parsed_buffers_,
                                       p);
       });
@@ -433,7 +455,7 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
   proj_root =
       std::filesystem::absolute({proj_root.begin(), proj_root.end()}).string();
   std::shared_ptr<VerilogProject> proj = std::make_shared<VerilogProject>(
-      proj_root, std::vector<std::string>(), "");
+      proj_root, absl::GetFlag(FLAGS_include_dir_paths), "");
   symbol_table_handler_.SetProject(proj);
 
   // Whenever an updated buffer in editor is available, update symbol table.

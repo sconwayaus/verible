@@ -1018,6 +1018,40 @@ std::string DefinitionRequest(std::string_view file, int id, int line,
                                           line, character);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, NavigateLiteralIncludes) {
+  using verible::file::testing::ScopedTestFile;
+  constexpr std::string_view source =
+      "`include \"quoted.inc\"\n`include <standard>\n`include "
+      "\"missing.inc\"\n";
+  const ScopedTestFile quoted(root_dir, "", "quoted.inc");
+  const ScopedTestFile standard(root_dir, "", "standard");
+  const ScopedTestFile document(root_dir, source, "source.sv");
+  const auto uri = PathToLSPUri(document.filename());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();  // Published diagnostics.
+
+  const json request = {{"jsonrpc", "2.0"},
+                        {"id", 2},
+                        {"method", "textDocument/documentLink"},
+                        {"params", {{"textDocument", {{"uri", uri}}}}}};
+  // Quoted includes can also use the directory containing the project file
+  // list.
+  const ScopedTestFile filelist(root_dir, "", "verible.filelist");
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto links = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(links.size(), 2);
+  EXPECT_EQ(links[0]["target"], PathToLSPUri(quoted.filename()));
+  EXPECT_EQ(links[1]["target"], PathToLSPUri(standard.filename()));
+  EXPECT_EQ(links[1]["range"]["start"]["character"], 10);
+  EXPECT_EQ(links[1]["range"]["end"]["character"], 18);
+
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 1, 10)));
+  const auto definitions = json::parse(GetResponse()).at("result");
+  ASSERT_EQ(definitions.size(), 1);
+  EXPECT_EQ(definitions[0]["uri"], PathToLSPUri(standard.filename()));
+}
+
 // Creates a textDocument/references request
 std::string ReferencesRequest(std::string_view file, int id, int line,
                               int character) {
@@ -1044,6 +1078,133 @@ void CheckDefinitionResponseSingleDefinition(const json &response, int id,
   ASSERT_EQ(response["id"], id);
   ASSERT_EQ(response["result"].size(), 1);
   CheckDefinitionEntry(response["result"][0], start, end, file_uri);
+}
+
+TEST_F(VerilogLanguageServerTest, CompleteActiveMacrosInUnsavedSource) {
+  const std::string uri = "file://macro_completion.sv";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define BOB_MACRO 1\n"
+                                       "`define OTHER_MACRO(x) (x)\n"
+                                       "`ifdef MISSING\n"
+                                       "`define BOB_INACTIVE 2\n"
+                                       "`endif\n"
+                                       "`define BOB_REMOVED 3\n"
+                                       "`undef BOB_REMOVED\n"
+                                       "module macro_completion;\n"
+                                       "logic a = `BO_tail;\n"
+                                       "`define BOB_LATER 4\n"
+                                       "logic b = `")));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 8, 13)));
+  const auto partial = json::parse(GetResponse())["result"];
+  ASSERT_EQ(partial.size(), 1);
+  EXPECT_EQ(partial[0]["label"], "BOB_MACRO");
+  EXPECT_EQ(partial[0]["detail"], "1");
+  EXPECT_EQ(partial[0]["textEdit"]["newText"], "BOB_MACRO");
+  EXPECT_EQ(partial[0]["textEdit"]["range"]["start"]["character"], 11);
+  EXPECT_EQ(partial[0]["textEdit"]["range"]["end"]["character"], 18);
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 10, 11)));
+  const auto bare = json::parse(GetResponse())["result"];
+  ASSERT_EQ(bare.size(), 3);
+  EXPECT_EQ(bare[0]["label"], "BOB_LATER");
+  EXPECT_EQ(bare[1]["label"], "BOB_MACRO");
+  EXPECT_EQ(bare[2]["label"], "OTHER_MACRO");
+  EXPECT_EQ(bare[0]["textEdit"]["range"]["start"]["character"], 11);
+  EXPECT_EQ(bare[0]["textEdit"]["range"]["end"]["character"], 11);
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       CompleteMacrosFromIncludedHeaders) {
+  const std::string incdir = verible::file::JoinPath(root_dir, "src");
+  ASSERT_OK(verible::file::CreateDir(incdir));
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "+incdir+src/\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      incdir, "`include \"test.svh\"\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile header(
+      incdir,
+      "// A simple test macro that lives in an include file\n"
+      "`define TEST b = 1;\n"
+      "`ifdef MISSING\n"
+      "`define TEST_INACTIVE b = 2;\n"
+      "`endif\n",
+      "test.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "module top;\n"
+                                       "`TE\n"
+                                       "`include \"outer.svh\"\n"
+                                       "`TE\n"
+                                       "`undef TEST\n"
+                                       "`TE\n"
+                                       "endmodule\n")));
+  GetResponse();
+
+  const auto complete = [&](int line) -> json {
+    EXPECT_TRUE(
+        SendRequest(TextDocumentPositionBasedRequest("textDocument/completion",
+                                                     uri, line + 2, line, 3))
+            .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  EXPECT_TRUE(complete(1).empty());
+  const auto included = complete(3);
+  ASSERT_EQ(included.size(), 1);
+  EXPECT_EQ(included[0]["label"], "TEST");
+  EXPECT_EQ(included[0]["detail"], "b = 1;");
+  EXPECT_EQ(included[0]["textEdit"]["newText"], "TEST");
+  EXPECT_EQ(included[0]["textEdit"]["range"]["start"]["character"], 1);
+  EXPECT_EQ(included[0]["textEdit"]["range"]["end"]["character"], 3);
+  EXPECT_TRUE(complete(5).empty());
+
+  ASSERT_OK(SendRequest(DidOpenRequest(PathToLSPUri(header.filename()),
+                                       "`define TEST_EDITED b = 3;\n")));
+  GetResponse();
+  const auto edited = complete(3);
+  ASSERT_EQ(edited.size(), 1);
+  EXPECT_EQ(edited[0]["label"], "TEST_EDITED");
+  EXPECT_EQ(edited[0]["detail"], "b = 3;");
+
+  ASSERT_TRUE(std::filesystem::remove(header.filename()));
+  ASSERT_TRUE(std::filesystem::remove(outer.filename()));
+  ASSERT_TRUE(std::filesystem::remove(incdir));
+}
+
+TEST_F(VerilogLanguageServerTest, HoverShowsMacroDefinitionActiveAtUse) {
+  const std::string uri = "file://macro_hover.sv";
+  ASSERT_OK(
+      SendRequest(DidOpenRequest(uri,
+                                 "`define BOB_MACRO 1\n"
+                                 "module macro_hover;\n"
+                                 "logic a = `BOB_MACRO;\n"
+                                 "`undef BOB_MACRO\n"
+                                 "logic b = `BOB_MACRO;\n"
+                                 "`define BOB_MACRO(value) ((value) + 1)\n"
+                                 "logic c = `BOB_MACRO(0);\n"
+                                 "endmodule\n")));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 2, 2, 10)));
+  const auto object = json::parse(GetResponse())["result"];
+  EXPECT_EQ(object["contents"]["value"],
+            "```systemverilog\n`define BOB_MACRO 1\n```");
+  EXPECT_EQ(object["range"]["start"]["character"], 10);
+  EXPECT_EQ(object["range"]["end"]["character"], 20);
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 3, 4, 12)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"], "");
+
+  ASSERT_OK(SendRequest(
+      TextDocumentPositionBasedRequest("textDocument/hover", uri, 4, 6, 12)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["contents"]["value"],
+            "```systemverilog\n`define BOB_MACRO(value) ((value) + 1)\n```");
 }
 
 TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
@@ -3113,6 +3274,132 @@ INSTANTIATE_TEST_SUITE_P(ClientCapabilities,
                          VerilogLanguageServerMemberCompletionTest,
                          testing::Bool());
 
+TEST_P(VerilogLanguageServerMemberCompletionTest, CompleteFunctionLikeMacro) {
+  constexpr std::string_view source =
+      "`include \"add.svh\"\n"
+      "module top;\n"
+      "  int result = `A_PL;\n"
+      "  int existing = `A_PL(1, 2);\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "`define A_PLUS_B(a, b = 10) a + b\n", "add.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 2, 20)));
+  const auto items = json::parse(GetResponse())["result"];
+  ASSERT_EQ(items.size(), 1);
+  EXPECT_EQ(items[0]["label"], "A_PLUS_B");
+  EXPECT_EQ(items[0]["detail"], "`A_PLUS_B(a, b = 10) a + b");
+  EXPECT_EQ(items[0]["kind"], static_cast<int>(CompletionItemKind::kFunction));
+  EXPECT_EQ(items[0]["textEdit"]["range"]["start"]["character"], 16);
+  EXPECT_EQ(items[0]["textEdit"]["newText"],
+            GetParam() ? "A_PLUS_B(${1:a}, ${2:b})" : "A_PLUS_B()");
+  if (GetParam()) {
+    EXPECT_EQ(items[0]["insertTextFormat"], 2);
+  } else {
+    EXPECT_FALSE(items[0].contains("insertTextFormat"));
+  }
+
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 3, 3, 22)));
+  const auto existing = json::parse(GetResponse())["result"];
+  ASSERT_EQ(existing.size(), 1);
+  EXPECT_EQ(existing[0]["textEdit"]["newText"], "A_PLUS_B");
+  EXPECT_FALSE(existing[0].contains("insertTextFormat"));
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, MacroSignatureHelpAndInlayHints) {
+  constexpr std::string_view source = R"(`include "add.svh"
+module top;
+  int before = `A_PLUS_B({1, 2}, /* second */ 3);
+  int partial = `A_PLUS_B(4,
+    5);
+`undef A_PLUS_B
+  int undefined_call = `A_PLUS_B(6, 7);
+`define A_PLUS_B(left, right) left + right
+  int after = `A_PLUS_B(left, `A_PLUS_B(8, 9));
+endmodule
+)";
+  const verible::file::testing::ScopedTestFile filelist(root_dir, "",
+                                                        "verible.filelist");
+  const verible::file::testing::ScopedTestFile header(
+      root_dir, "`define A_PLUS_B(a, b = 10) a + b\n", "add.svh");
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+
+  const auto position = [&](std::string_view value) {
+    return verible::LineColumnMap(source).GetLineColAtOffset(
+        source, source.find(value));
+  };
+  const auto signature_at = [&](std::string_view value) {
+    const auto cursor = position(value);
+    EXPECT_TRUE(SendRequest(TextDocumentPositionBasedRequest(
+                                "textDocument/signatureHelp", uri, 2,
+                                cursor.line, cursor.column))
+                    .ok());
+    return json::parse(GetResponse())["result"];
+  };
+  const auto before = signature_at("3);");
+  EXPECT_EQ(before["signatures"][0]["label"], "`A_PLUS_B(a, b = 10)");
+  EXPECT_EQ(before["signatures"][0]["parameters"][1]["label"], "b = 10");
+  EXPECT_EQ(before["activeParameter"], 1);
+  EXPECT_EQ(signature_at("5);")["activeParameter"], 1);
+  EXPECT_TRUE(signature_at("6, 7").is_null());
+  const auto nested = signature_at("8, 9");
+  EXPECT_EQ(nested["signatures"][0]["label"], "`A_PLUS_B(left, right)");
+  EXPECT_EQ(nested["activeParameter"], 0);
+
+  const json request = {{"jsonrpc", "2.0"},
+                        {"id", 3},
+                        {"method", "textDocument/inlayHint"},
+                        {"params",
+                         {{"textDocument", {{"uri", uri}}},
+                          {"range",
+                           {{"start", {{"line", 0}, {"character", 0}}},
+                            {"end", {{"line", 9}, {"character", 0}}}}}}}};
+  ASSERT_OK(SendRequest(request.dump()));
+  const auto hints = json::parse(GetResponse())["result"];
+  const std::vector<std::pair<std::string_view, std::string_view>> expected = {
+      {"a:", "{1, 2}"},
+      {"b:", "3);"},
+      {"a:", "4,"},
+      {"b:", "5);"},
+      {"right:", "`A_PLUS_B(8"},
+      {"left:", "8, 9"},
+      {"right:", "9))"}};
+  ASSERT_EQ(hints.size(), expected.size()) << hints;
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const auto &[label, actual] = expected[i];
+    EXPECT_EQ(hints[i]["label"], std::string(label));
+    const auto anchor = position(actual);
+    EXPECT_EQ(hints[i]["position"]["line"], anchor.line);
+    EXPECT_EQ(hints[i]["position"]["character"], anchor.column);
+    EXPECT_EQ(hints[i]["kind"], 2);
+    EXPECT_EQ(hints[i]["paddingRight"], true);
+  }
+
+  constexpr std::string_view unfinished =
+      "`include \"add.svh\"\nmodule edit; int value = `A_PLUS_B(1, ";
+  const auto edit_uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "edit.sv"));
+  ASSERT_OK(SendRequest(DidOpenRequest(edit_uri, unfinished)));
+  GetResponse();
+  const auto end = verible::LineColumnMap(unfinished)
+                       .GetLineColAtOffset(unfinished, unfinished.size());
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/signatureHelp", edit_uri, 4, end.line, end.column)));
+  const auto help = json::parse(GetResponse())["result"];
+  EXPECT_EQ(help["activeParameter"], 1);
+}
+
 TEST_P(VerilogLanguageServerMemberCompletionTest, SubroutineCallCompletion) {
   constexpr std::string_view source = R"(module probe;
   typedef logic [31:0] word_t;
@@ -3446,7 +3733,7 @@ endmodule
   const json init = json::parse(GetInitializeResponse());
   EXPECT_EQ(
       init["result"]["capabilities"]["completionProvider"]["triggerCharacters"],
-      json::array({".", ":", " ", ","}));
+      json::array({".", ":", " ", ",", "`"}));
   EXPECT_EQ(init["result"]["capabilities"]["definitionProvider"], true);
 
   ASSERT_OK(SendRequest(DidOpenRequest(top_uri, top_source)));

@@ -80,23 +80,9 @@ std::optional<std::vector<Location>> MacroNavigation::DefinitionsAt(
 
 namespace {
 
-MacroNavigation ScanSource(const std::string &uri, std::string_view path,
-                           const verible::TextStructureView &text,
-                           const VerilogPreprocess::MacroIncludeOpener &open) {
-  // Read the current source even when it is not yet parseable. Keep the EOF
-  // token so an incomplete directive can be diagnosed by the preprocessor.
-  verible::TokenSequence tokens;
-  VerilogLexer lexer(text.Contents());
-  do {
-    tokens.push_back(lexer.DoNextToken());
-  } while (!tokens.back().isEOF());
-  verible::TokenStreamView stream;
-  verible::InitTokenStreamView(tokens, &stream);
-
-  VerilogPreprocess scanner(
-      {.filter_branches = true, .collect_macro_bindings = true});
-  const auto data = scanner.ScanMacroBindings(stream, path, open);
-
+MacroNavigation BuildMacroNavigation(const std::string &uri,
+                                     const verible::TextStructureView &text,
+                                     const VerilogPreprocessData &data) {
   struct Source {
     std::string uri;
     const verible::TextStructureView *text;
@@ -139,8 +125,8 @@ MacroNavigation ScanSource(const std::string &uri, std::string_view path,
 
 }  // namespace
 
-MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
-    const std::string &uri) {
+VerilogPreprocessData VerilogLanguageServer::ScanMacros(
+    const std::string &uri, std::string_view source) {
   namespace fs = std::filesystem;
   const std::string path = verible::lsp::LSPUriToPath(uri);
   const auto absolute_path = [](const fs::path &candidate) {
@@ -181,8 +167,11 @@ MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
     if (project) {
       const fs::path root(project->TranslationUnitRoot());
       for (const auto &directory : project->IncludePaths()) {
-        if (auto source = read(root / fs::path(directory) / include)) {
-          return source;
+        if (auto contents = read(fs::path(directory) / include)) {
+          return contents;
+        }
+        if (auto contents = read(root / fs::path(directory) / include)) {
+          return contents;
         }
       }
       return read(root / include);
@@ -190,16 +179,35 @@ MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
     return std::nullopt;
   };
 
-  const std::string root = absolute_path(path).string();
+  // Read the current source even when it is not yet parseable. Keep the EOF
+  // token so an incomplete directive can be diagnosed by the preprocessor.
+  verible::TokenSequence tokens;
+  VerilogLexer lexer(source);
+  do {
+    tokens.push_back(lexer.DoNextToken());
+  } while (!tokens.back().isEOF());
+  verible::TokenStreamView stream;
+  verible::InitTokenStreamView(tokens, &stream);
+
+  VerilogPreprocess scanner(
+      {.filter_branches = true, .collect_macro_bindings = true});
+  return scanner.ScanMacroBindings(stream, absolute_path(path).string(), open);
+}
+
+MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
+    const std::string &uri) {
   if (const auto *tracker = parsed_buffers_.FindBufferTrackerOrNull(uri)) {
     if (const auto buffer = tracker->current()) {
-      return ScanSource(uri, root, buffer->parser().Data(), open);
+      const auto &text = buffer->parser().Data();
+      return BuildMacroNavigation(uri, text, ScanMacros(uri, text.Contents()));
     }
   }
+  const std::string path = verible::lsp::LSPUriToPath(uri);
   if (path.empty() || verible::file::IsStdin(path)) return {};
   const auto contents = verible::file::GetContentAsString(path);
   if (!contents.ok()) return {};
-  return ScanSource(uri, root, verible::TextStructureView(*contents), open);
+  return BuildMacroNavigation(uri, verible::TextStructureView(*contents),
+                              ScanMacros(uri, *contents));
 }
 
 }  // namespace verilog

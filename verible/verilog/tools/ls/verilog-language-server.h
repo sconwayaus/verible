@@ -16,6 +16,7 @@
 #define VERILOG_TOOLS_LS_LS_WRAPPER_H
 
 #include <atomic>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,8 @@
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 
 namespace verilog {
+
+struct VerilogPreprocessData;
 
 // TODO add support for changing workspace
 // TODO reset symbol table on workspace change?
@@ -57,6 +60,8 @@ class VerilogLanguageServer {
   bool include_variables = true;
 
  private:
+  VerilogPreprocessData ScanMacros(const std::string &uri,
+                                   std::string_view source);
   MacroNavigation ScanMacroNavigation(const std::string &uri);
   std::vector<verible::lsp::Location> FindReferences(
       const verible::lsp::ReferenceParams &params);
@@ -71,6 +76,15 @@ class VerilogLanguageServer {
   // Returns language server capabilities in textDocument/initialize response
   // format
   verible::lsp::InitializeResult GetCapabilities();
+
+  std::optional<std::vector<verible::lsp::CompletionItem>> CompleteMacros(
+      const verible::lsp::CompletionParams &params);
+  std::optional<verible::lsp::SignatureHelp> GetMacroSignatureHelp(
+      const verible::lsp::TextDocumentPositionParams &params);
+  void AppendMacroInlayHints(const verible::lsp::InlayHintParams &params,
+                             std::vector<verible::lsp::InlayHint> *hints);
+  std::optional<verible::lsp::Hover> HoverOnMacro(
+      const verible::lsp::HoverParams &params);
 
   // sets up the VerilogProject structure for symbol table, sets listeners for
   // updating VerilogProject views for edited files
