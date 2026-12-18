@@ -161,3 +161,21 @@ verible-verilog-project check-instantiations \
 ```
 
 The expected clean-design result is an empty JSON array.
+
+## Background analysis
+
+Run the [Stage 3 benchmark](results/stage3/README.md) on Linux with the
+integrated server. The driver uses the project manifest from `generate.py`,
+reads publication events from VLOG and samples the server's RSS in procfs.
+Use the default worker settings. For synchronous comparisons with the
+original workloads, pass `--server-arg=--lsp_background_analysis=false`
+to `run.py`.
+
+```bash
+bazel build -c opt //verible/verilog/tools/ls:verible-verilog-ls
+for size in 10000 100000 500000 1000000; do
+  python3 benchmarks/lsp/background.py \
+    bazel-bin/verible/verilog/tools/ls/verible-verilog-ls \
+    "/tmp/verible-lsp-projects/sv_$size" > "/tmp/stage3-$size.json"
+done
+```
