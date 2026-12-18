@@ -48,6 +48,9 @@ class ProjectSnapshot {
         project_(project.CreateSnapshot()),
         table_(project_.get()) {}
 
+  // The token must come from a source in this generation.
+  const SymbolTableNode *FindDefinitionNode(std::string_view symbol) const;
+
   uint64_t revision() const { return revision_; }
   const VerilogProject &project() const { return *project_; }
   const SymbolTable &table() const { return table_; }
@@ -153,11 +156,6 @@ class SymbolTableHandler {
   // If given symbol name is not found, std::nullopt is returned.
   std::optional<verible::lsp::Location> GetLocationFromSymbolName(
       std::string_view symbol_name, const VerilogSourceFile *file_origin);
-
-  // Scans the symbol table tree to find a given symbol.
-  // returns pointer to table node with the symbol on success, else nullptr.
-  const SymbolTableNode *ScanSymbolTreeForDefinition(
-      const SymbolTableNode *context, std::string_view symbol);
 
   // Internal function for CollectReferences that iterates over
   // ReferenceComponentNodes

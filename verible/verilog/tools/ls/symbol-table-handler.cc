@@ -248,7 +248,7 @@ static const SymbolTableNode *ScanSymbolTreeForDefinitionReferenceComponents(
   return nullptr;
 }
 
-const SymbolTableNode *SymbolTableHandler::ScanSymbolTreeForDefinition(
+static const SymbolTableNode *ScanSymbolTreeForDefinition(
     const SymbolTableNode *context, std::string_view symbol) {
   if (!context) {
     return nullptr;
@@ -416,11 +416,15 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
   return locations;
 }
 
+const SymbolTableNode *ProjectSnapshot::FindDefinitionNode(
+    std::string_view symbol) const {
+  return ScanSymbolTreeForDefinition(&table_.Root(), symbol);
+}
+
 const SymbolTableNode *SymbolTableHandler::FindDefinitionNode(
     std::string_view symbol) {
   const auto snapshot = GetSnapshot();
-  if (!snapshot) return {};
-  return ScanSymbolTreeForDefinition(&snapshot->table().Root(), symbol);
+  return snapshot ? snapshot->FindDefinitionNode(symbol) : nullptr;
 }
 
 const verible::Symbol *SymbolTableHandler::FindDefinitionSymbol(
