@@ -98,6 +98,12 @@ class VerilogLanguageServer {
       std::unordered_map<std::string,
                          std::vector<ModuleInstantiationDiagnostic>>;
 
+  static InstantiationFindings CollectFindings(
+      const ProjectSnapshot &snapshot,
+      const ModuleInstantiationOptions &options,
+      const BufferTrackerContainer &buffers);
+  void PublishFindings(InstantiationFindings findings,
+                       std::string_view changed_uri = {});
   void RefreshDiagnostics(std::string_view changed_uri = {});
   void AppendInstantiationDiagnostics(
       std::string_view uri, int limit,

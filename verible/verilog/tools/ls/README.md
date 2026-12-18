@@ -181,8 +181,11 @@ verible-verilog-ls --rules=+line-length=length:80,-no-tabs
 
 Enable module instantiation diagnostics with
 `--lsp_check_instantiations=true` to publish findings alongside syntax and
-lint diagnostics. These checks are opt-in because resolving the project on
-each edit can delay editor requests. Set up `verible.filelist`
+lint diagnostics. Local diagnostics appear immediately. In background mode,
+edits and configuration changes clear stale findings while the worker checks
+the latest resolved project after the analysis debounce. Push notifications
+and diagnostic requests use the same results for open files. Checking is
+opt-in because it can delay requests waiting for the worker. Set up `verible.filelist`
 to discover declarations across files. Edits to open declarations, including
 unsaved changes, refresh diagnostics for open callers. Clients can also send
 `workspace/didChangeWatchedFiles` for indexed source files that change on

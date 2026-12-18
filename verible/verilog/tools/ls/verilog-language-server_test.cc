@@ -15,8 +15,10 @@
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <future>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -131,6 +133,76 @@ TEST(VerilogLanguageServerRunTest, CancelledAndObsoleteCompletions) {
     ASSERT_EQ(items.size(), 1) << items.dump();
     EXPECT_EQ(items.front()["label"], "valid");
   }
+}
+
+TEST(VerilogLanguageServerRunTest, BackgroundInstantiationDiagnostics) {
+  const std::string caller =
+      PathToLSPUri(std::filesystem::absolute("caller.sv").string());
+  const std::string child =
+      PathToLSPUri(std::filesystem::absolute("child.sv").string());
+  std::string input;
+  const auto add = [&](std::string_view method, json params, int id = 0) {
+    json message = {{"jsonrpc", "2.0"}, {"method", method}, {"params", params}};
+    if (id) message["id"] = id;
+    const auto body = message.dump();
+    absl::StrAppend(&input, "Content-Length: ", body.size(), "\r\n\r\n", body);
+  };
+  add("initialize", nullptr, 1);
+  add("workspace/didChangeConfiguration",
+      {{"settings",
+        {{"verible", {{"instantiationChecks", {{"enabled", true}}}}}}}});
+  const auto open = [&](const std::string &uri, std::string_view text) {
+    add("textDocument/didOpen",
+        {{"textDocument", {{"uri", uri}, {"version", 1}, {"text", text}}}});
+  };
+  open(caller, "module caller; child u(); endmodule\n");
+  open(child, "module child; endmodule\n");
+  add("textDocument/didChange",
+      {{"textDocument", {{"uri", child}, {"version", 2}}},
+       {"contentChanges",
+        {{{"text", "module child(input logic ready); endmodule\n"}}}}});
+
+  // Wait for the debounced publication before pulling. No project request
+  // should be needed to trigger the check.
+  std::promise<void> published;
+  std::vector<json> pushes;
+  std::map<int, json> pulls;
+  VerilogLanguageServer server(true, [&](std::string_view reply) {
+    const auto response = json::parse(reply);
+    if (response.contains("id")) {
+      const int id = response.at("id");
+      if (id == 2 || id == 3) pulls[id] = response.at("result").at("items");
+    } else if (response.at("method") == "textDocument/publishDiagnostics" &&
+               response.at("params").at("uri") == caller) {
+      pushes.push_back(response.at("params").at("diagnostics"));
+      if (pushes.size() == 2) published.set_value();
+    }
+  });
+  bool sent_shutdown = false;
+  ASSERT_OK(server.Run([&](char *data, int capacity) {
+    if (input.empty() && !sent_shutdown) {
+      EXPECT_EQ(published.get_future().wait_for(std::chrono::seconds(10)),
+                std::future_status::ready);
+      const json doc = {{"textDocument", {{"uri", caller}}}};
+      add("textDocument/diagnostic", doc, 2);
+      add("textDocument/didChange",
+          {{"textDocument", {{"uri", child}, {"version", 3}}},
+           {"contentChanges", {{{"text", "module other; endmodule\n"}}}}});
+      add("textDocument/diagnostic", doc, 3);
+      add("shutdown", nullptr, 4);
+      sent_shutdown = true;
+    }
+    const auto count = std::min(input.size(), static_cast<size_t>(capacity));
+    std::copy_n(input.begin(), count, data);
+    input.erase(0, count);
+    return static_cast<int>(count);
+  }));
+  ASSERT_EQ(pushes.size(), 3);
+  EXPECT_EQ(pushes[0], pushes[2]);
+  ASSERT_EQ(pushes[1].size(), pushes[0].size() + 1);
+  EXPECT_EQ(pushes[1].back()["code"], "instantiation-omitted-port");
+  EXPECT_EQ(pulls[2], pushes[1]);
+  EXPECT_EQ(pulls[3], pushes[2]);
 }
 
 class VerilogLanguageServerTest : public ::testing::Test {

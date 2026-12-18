@@ -497,6 +497,7 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
     std::shared_ptr<const ProjectSnapshot> snapshot;
     std::vector<verible::lsp::CompletionItem> items;
     std::optional<verible::lsp::SignatureHelp> signature;
+    std::optional<InstantiationFindings> findings;
   };
   SymbolTableHandler analysis;
   BufferTrackerContainer buffers;
@@ -539,10 +540,23 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
       buffers.CopyFrom(parsed_buffers_);
       const auto capabilities = completion_capabilities_;
       const auto changes = symbol_table_handler_.TakeChanges();
-      job = pool.ExecAsync<bool>([&, changes, capabilities, active] {
+      // Configuration changes invalidate the revision even if the worker
+      // can reuse its resolved table. Recheck on disk reconciliation too.
+      const bool check = instantiation_checks_enabled_ && text_buffers_.size();
+      const auto options = instantiation_options_;
+      const auto checked = symbol_table_handler_.HasCurrentAnalysis()
+                               ? symbol_table_handler_.GetSnapshot()
+                               : nullptr;
+      job = pool.ExecAsync<bool>([&, changes, capabilities, active, check,
+                                  options, checked] {
         try {
           result.snapshot =
               analysis.Analyze(changes, [&] { return cancel.load(); });
+          if (check && result.snapshot && result.snapshot != checked &&
+              !cancel.load()) {
+            result.findings =
+                CollectFindings(*result.snapshot, options, buffers);
+          }
           if (active && result.snapshot) {
             const auto obsolete = [&] {
               return cancel.load() || active->request_state->error.load() != 0;
@@ -601,14 +615,12 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
           // Destroy large retired tables on the same worker. The previous
           // retirement must have finished before this job could run.
           auto old = symbol_table_handler_.GetSnapshot();
-          const bool refresh = !symbol_table_handler_.HasCurrentAnalysis();
           symbol_table_handler_.Publish(std::move(result.snapshot));
           if (old && old != symbol_table_handler_.GetSnapshot()) {
             retirement = pool.ExecAsync<bool>([old] { return true; });
           }
-          if (instantiation_checks_enabled_ &&
-              (refresh || old != symbol_table_handler_.GetSnapshot()))
-            RefreshDiagnostics();
+          if (result.findings)
+            PublishFindings(std::move(*result.findings));
           VLOG(1) << "Published project revision " << revision;
         }
         if (active) {
@@ -760,46 +772,63 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
   if (proj->IncludePaths().empty()) std::cerr << "  (none)\n";
 }
 
-void VerilogLanguageServer::RefreshDiagnostics(std::string_view changed_uri) {
-  auto previous = std::exchange(instantiation_findings_, {});
-  if (instantiation_checks_enabled_ && text_buffers_.size() != 0 &&
-      symbol_table_handler_.HasCurrentAnalysis()) {
-    if (const auto snapshot = symbol_table_handler_.GetSnapshot()) {
-      for (auto &finding : CheckModuleInstantiations(snapshot->table(),
-                                                     instantiation_options_)) {
-        auto path = DiagnosticPath(finding.path);
-        instantiation_findings_[std::move(path)].push_back(std::move(finding));
-      }
-    }
+VerilogLanguageServer::InstantiationFindings
+VerilogLanguageServer::CollectFindings(
+    const ProjectSnapshot &snapshot, const ModuleInstantiationOptions &options,
+    const BufferTrackerContainer &buffers) {
+  // Retain only editor findings, keyed by the client's original URI.
+  std::map<std::string, std::string> open;
+  buffers.ForEachOpenBuffer([&](const std::string &uri, const BufferTracker *) {
+    open.emplace(DiagnosticPath(verible::lsp::LSPUriToPath(uri)), uri);
+  });
+  InstantiationFindings findings;
+  for (auto &finding : CheckModuleInstantiations(snapshot.table(), options)) {
+    const auto it = open.find(DiagnosticPath(finding.path));
+    if (it != open.end()) findings[it->second].push_back(std::move(finding));
   }
+  return findings;
+}
+
+void VerilogLanguageServer::RefreshDiagnostics(std::string_view changed_uri) {
+  // In background mode drop the previous revision immediately. Only the
+  // synchronous fallback resolves and checks here.
+  InstantiationFindings findings;
+  if (instantiation_checks_enabled_ && text_buffers_.size() &&
+      !symbol_table_handler_.AnalysisDeferred()) {
+    if (const auto snapshot = symbol_table_handler_.GetSnapshot())
+      findings =
+          CollectFindings(*snapshot, instantiation_options_, parsed_buffers_);
+  }
+  PublishFindings(std::move(findings), changed_uri);
+}
+
+void VerilogLanguageServer::PublishFindings(InstantiationFindings findings,
+                                            std::string_view changed_uri) {
+  auto previous = std::exchange(instantiation_findings_, std::move(findings));
   if (!push_diagnostics_) return;
 
-  parsed_buffers_.ForEachOpenBuffer([&](const std::string &uri,
-                                        const BufferTracker *tracker) {
-    const auto path = DiagnosticPath(verible::lsp::LSPUriToPath(uri));
-    const auto old = previous.find(path);
-    const auto current = instantiation_findings_.find(path);
-    if (uri == changed_uri ||
-        (old == previous.end()) != (current == instantiation_findings_.end()) ||
-        (old != previous.end() && current != instantiation_findings_.end() &&
-         old->second != current->second)) {
-      SendDiagnostics(uri, tracker);
-    }
-  });
+  const auto send = [&](const std::string &uri) {
+    SendDiagnostics(uri, parsed_buffers_.FindBufferTrackerOrNull(uri));
+  };
   if (!changed_uri.empty()) {
     const std::string uri(changed_uri);
-    if (!parsed_buffers_.FindBufferTrackerOrNull(uri) &&
-        previous.contains(DiagnosticPath(verible::lsp::LSPUriToPath(uri)))) {
-      SendDiagnostics(uri, nullptr);
-    }
+    if (parsed_buffers_.FindBufferTrackerOrNull(uri) || previous.contains(uri))
+      send(uri);
+  }
+  for (const auto &[uri, current] : instantiation_findings_) {
+    const auto old = previous.find(uri);
+    if (uri != changed_uri && (old == previous.end() || old->second != current))
+      send(uri);
+  }
+  for (const auto &[uri, old] : previous) {
+    if (uri != changed_uri && !instantiation_findings_.contains(uri)) send(uri);
   }
 }
 
 void VerilogLanguageServer::AppendInstantiationDiagnostics(
     std::string_view uri, int limit,
     std::vector<verible::lsp::Diagnostic> &diagnostics) const {
-  const auto found = instantiation_findings_.find(
-      DiagnosticPath(verible::lsp::LSPUriToPath(uri)));
+  const auto found = instantiation_findings_.find(std::string(uri));
   if (found == instantiation_findings_.end()) return;
 
   for (const auto &finding : found->second) {

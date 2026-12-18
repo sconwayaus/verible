@@ -94,6 +94,7 @@ class SymbolTableHandler {
     std::set<std::string> disk;
   };
   bool HasCurrentAnalysis() const { return !deferred_ || !files_dirty_; }
+  bool AnalysisDeferred() const { return deferred_; }
   void DeferAnalysis(bool enable) { deferred_ = enable; }
   Changes TakeChanges() { return std::exchange(changes_, {}); }
   std::shared_ptr<const ProjectSnapshot> Analyze(
