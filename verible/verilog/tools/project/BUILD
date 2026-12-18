@@ -17,11 +17,13 @@ cc_binary(
     features = STATIC_EXECUTABLES_FEATURE,
     visibility = ["//:__subpackages__"],
     deps = [
+        "//verible/common/strings:line-column-map",
         "//verible/common/util:init-command-line",
         "//verible/common/util:logging",
         "//verible/common/util:status-macros",
         "//verible/common/util:subcommand",
         "//verible/verilog/analysis:dependencies",
+        "//verible/verilog/analysis:module-instantiation",
         "//verible/verilog/analysis:symbol-table",
         "//verible/verilog/analysis:verilog-filelist",
         "//verible/verilog/analysis:verilog-project",
@@ -29,6 +31,7 @@ cc_binary(
         "@abseil-cpp//absl/flags:usage",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
+        "@nlohmann_json//:singleheader-json",
     ],
 )
 

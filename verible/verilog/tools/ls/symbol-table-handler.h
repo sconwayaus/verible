@@ -83,7 +83,9 @@ class SymbolTableHandler {
     std::map<std::string, std::shared_ptr<const VerilogAnalyzer>> overlays;
     std::set<std::string> disk;
   };
+  bool AnalysisDeferred() const { return deferred_; }
   void DeferAnalysis(bool enable) { deferred_ = enable; }
+  bool HasCurrentAnalysis() const { return !deferred_ || !files_dirty_; }
   Changes TakeChanges() { return std::exchange(changes_, {}); }
   std::shared_ptr<const ProjectSnapshot> Analyze(
       const Changes &changes, const std::function<bool()> &cancel);
