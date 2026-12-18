@@ -56,8 +56,12 @@ Location:
   <: TextDocumentIdentifier
   range: Range
 
+OptionalVersionedTextDocumentIdentifier:
+  <: TextDocumentIdentifier
+  version?: integer
+
 TextDocumentItem:
-  <:TextDocumentIdentifier
+  <:OptionalVersionedTextDocumentIdentifier
   text: string
 
 TextDocumentContentChangeEvent:
@@ -74,7 +78,7 @@ DidOpenTextDocumentParams:      # textDocument/didOpen
   textDocument: TextDocumentItem
 
 DidChangeTextDocumentParams:    # textDocument/didChange
-  textDocument: TextDocumentIdentifier
+  textDocument: OptionalVersionedTextDocumentIdentifier
   contentChanges+: TextDocumentContentChangeEvent
 
 DidSaveTextDocumentParams:      # textDocument/didSave
@@ -269,10 +273,6 @@ InlayHint:
   paddingRight?: boolean
 
 # -- textDcoument/rename
-
-OptionalVersionedTextDocumentIdentifier:
-  <: TextDocumentIdentifier
-  version?: integer
 
 TextDocumentEdit:
   textDocument: OptionalVersionedTextDocumentIdentifier

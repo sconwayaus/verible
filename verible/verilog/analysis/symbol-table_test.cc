@@ -2370,6 +2370,40 @@ TEST_F(BuildSymbolTableTest, ReferenceOneParameterFromRootToPackage) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, LexicalCompletionUsesBindingsAtReference) {
+  TestVerilogSourceFile source("lexical.sv", R"(
+module top;
+  int count_outer;
+  initial begin : inner_block
+    int value = count_outer;
+    int count_outer;
+  end
+  initial begin : sibling
+    int count_sibling;
+  end
+endmodule
+)");
+  ASSERT_TRUE(source.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(source, &table));
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(top, table.Root(), "top");
+  MUST_ASSIGN_LOOKUP_SYMBOL(outer, top, "count_outer");
+  MUST_ASSIGN_LOOKUP_SYMBOL(inner_block, top, "inner_block");
+  const auto references = inner_block_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(use, references, "count_outer");
+  const auto &reference = use->components->Value();
+  const auto candidates =
+      GetScopeCompletionCandidates(inner_block, reference, nullptr, "count_");
+  ASSERT_EQ(candidates.size(), 1);
+  EXPECT_EQ(candidates.front().name, "count_outer");
+  EXPECT_EQ(candidates.front().declaration, &outer);
+  EXPECT_EQ(candidates.front().declaration, reference.resolved_symbol);
+}
+
 TEST_F(BuildSymbolTableTest, PackageImportsInNestedScopes) {
   TestVerilogSourceFile src("imports.sv", R"(
 localparam int BANKS = 2;

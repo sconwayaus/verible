@@ -15,6 +15,7 @@
 #ifndef VERILOG_TOOLS_LS_LS_WRAPPER_H
 #define VERILOG_TOOLS_LS_LS_WRAPPER_H
 
+#include <atomic>
 #include <string>
 #include <string_view>
 
@@ -91,6 +92,10 @@ class VerilogLanguageServer {
   verilog::SymbolTableHandler symbol_table_handler_;
 
   verilog::SymbolTableHandler::CompletionCapabilities completion_capabilities_;
+
+  // Owned by the request while it is dispatched. The input thread can set
+  // an error without accessing the parsed buffers or symbol table.
+  const std::atomic<int> *completion_error_ = nullptr;
 
   // A flag for indicating "shutdown" request
   bool shutdown_requested_ = false;

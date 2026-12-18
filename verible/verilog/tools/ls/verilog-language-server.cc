@@ -15,13 +15,21 @@
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "absl/flags/flag.h"
@@ -168,8 +176,10 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(
       "textDocument/completion",
       [this](const verible::lsp::CompletionParams &p) {
-        return symbol_table_handler_.Complete(p, parsed_buffers_,
-                                              completion_capabilities_);
+        return symbol_table_handler_.Complete(
+            p, parsed_buffers_, completion_capabilities_, [this] {
+              return completion_error_ && completion_error_->load() != 0;
+            });
       });
   dispatcher_.AddRequestHandler(
       "textDocument/signatureHelp",
@@ -225,11 +235,132 @@ absl::Status VerilogLanguageServer::Step(const ReadFun &read_fun) {
 }
 
 absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
+  using nlohmann::json;
+  using verible::lsp::JsonRpcDispatcher;
+  struct Completion {
+    json id;
+    std::string uri;
+    std::atomic<int> error = 0;
+  };
+  struct Message {
+    std::string body;
+    std::shared_ptr<Completion> completion;
+  };
+
+  std::mutex mutex;
+  std::condition_variable ready;
+  std::deque<Message> pending;
+  std::map<json, std::shared_ptr<Completion>> completions;
+  bool input_finished = false;
+  absl::Status status;
+
+  // Only the input thread reads the transport. Buffer changes and all
+  // language operations still run serially on the dispatch thread.
+  std::vector<std::string> batch;
+  stream_splitter_.SetMessageProcessor(
+      [&](std::string_view, std::string_view body) {
+        batch.emplace_back(body);
+      });
+  std::thread input([&] {
+    std::map<std::string, int64_t> document_versions;
+    bool received_shutdown = false;
+    do {
+      status = stream_splitter_.PullFrom(read_fun);
+      std::lock_guard lock(mutex);
+      for (auto &body : batch) {
+        const auto request = json::parse(body, nullptr, false);
+        const auto method =
+            request.is_object() ? request.find("method") : request.end();
+        const auto id =
+            request.is_object() ? request.find("id") : request.end();
+        if (method != request.end() && *method == "$/cancelRequest" &&
+            id == request.end()) {
+          const json::json_pointer target("/params/id");
+          if (request.contains(target)) {
+            const auto match = completions.find(request[target]);
+            if (match != completions.end()) {
+              match->second->error.store(JsonRpcDispatcher::kRequestCancelled);
+            }
+          }
+          continue;
+        }
+        Message message{.body = std::move(body), .completion = nullptr};
+        const json::json_pointer document("/params/textDocument/uri");
+        if (method != request.end() && request.contains(document) &&
+            request[document].is_string()) {
+          const auto &uri = request[document].get_ref<const std::string &>();
+          if (*method == "textDocument/completion" && id != request.end()) {
+            auto completion = std::make_shared<Completion>();
+            completion->uri = uri;
+            completion->id = *id;
+            completions.insert_or_assign(*id, completion);
+            message.completion = std::move(completion);
+          } else if (*method == "textDocument/didOpen" ||
+                     *method == "textDocument/didChange" ||
+                     *method == "textDocument/didClose") {
+            const json::json_pointer version("/params/textDocument/version");
+            bool newer = true;
+            if (*method == "textDocument/didClose") {
+              document_versions.erase(uri);
+            } else if (request.contains(version) &&
+                       request[version].is_number_integer()) {
+              const auto v = request[version].get<int64_t>();
+              const auto old = document_versions.find(uri);
+              newer = old == document_versions.end() || old->second < v;
+              if (newer) document_versions.insert_or_assign(uri, v);
+            }
+            if (newer) {
+              for (const auto &[request_id, completion] : completions) {
+                if (completion->uri != uri) continue;
+                int active = 0;
+                completion->error.compare_exchange_strong(
+                    active, JsonRpcDispatcher::kContentModified);
+              }
+            }
+          }
+        }
+        pending.push_back(std::move(message));
+        if (method != request.end() && *method == "shutdown" &&
+            id != request.end()) {
+          received_shutdown = true;
+          break;
+        }
+      }
+      batch.clear();
+      input_finished = received_shutdown || !status.ok();
+      ready.notify_one();
+    } while (!input_finished);
+  });
+
   shutdown_requested_ = false;
-  absl::Status status = absl::OkStatus();
-  while (status.ok() && !shutdown_requested_) {
-    status = Step(read_fun);
+  while (!shutdown_requested_) {
+    Message message;
+    {
+      std::unique_lock lock(mutex);
+      ready.wait(lock, [&] { return input_finished || !pending.empty(); });
+      if (pending.empty()) break;
+      message = std::move(pending.front());
+      pending.pop_front();
+    }
+    if (const auto &completion = message.completion) {
+      completion_error_ = &completion->error;
+      dispatcher_.DispatchMessage(message.body,
+                                  [&] { return completion->error.load(); });
+      completion_error_ = nullptr;
+      std::lock_guard lock(mutex);
+      const auto found = completions.find(completion->id);
+      if (found != completions.end() && found->second == completion) {
+        completions.erase(found);
+      }
+    } else {
+      dispatcher_.DispatchMessage(message.body);
+    }
   }
+  input.join();
+  stream_splitter_.SetMessageProcessor(
+      [this](std::string_view, std::string_view body) {
+        dispatcher_.DispatchMessage(body);
+      });
   return status;
 }
 
