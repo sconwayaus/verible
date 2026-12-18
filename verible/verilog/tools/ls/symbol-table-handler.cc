@@ -134,7 +134,16 @@ void SymbolTableHandler::SetProject(
     const std::shared_ptr<VerilogProject> &project) {
   if (deferred_) {
     changes_ = {};
-    changes_.project = project;
+    if (project) {
+      // Startup reports the configured search order before the first job.
+      // Keep the worker's original command-line paths separate from the
+      // preview so reloads never accumulate file-list entries.
+      changes_.project = project->CreateSnapshot();
+      curr_project_ = project;
+      base_include_paths_ = project->IncludePaths();
+      LoadProjectFileList(project->TranslationUnitRoot());
+      curr_project_.reset();
+    }
     Invalidate();
     return;
   }
@@ -244,6 +253,10 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
     }
   }
 
+  if (deferred_) {
+    curr_project_->SetIncludePaths(include_paths, configured);
+    return content.has_value();
+  }
   if (filelist_changed) {
     Invalidate();
     curr_project_->SetIncludePaths(include_paths, configured);
