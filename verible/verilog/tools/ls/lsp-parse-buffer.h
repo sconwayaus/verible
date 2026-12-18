@@ -122,6 +122,14 @@ class BufferTracker {
 // whenever we're informed of a change in the buffer collection.
 class BufferTrackerContainer {
  public:
+  // Copy shared parser handles, never the subscriptions or mutable trackers.
+  void CopyFrom(const BufferTrackerContainer &source) {
+    buffers_.clear();
+    for (const auto &[uri, tracker] : source.buffers_) {
+      buffers_[uri] = std::make_unique<BufferTracker>(*tracker);
+    }
+  }
+
   // Return a callback that allows to subscribe to an lsp::BufferCollection
   // to update our internal state whenever the editor state changes.
   // (internally, they exercise Update() and Remove())

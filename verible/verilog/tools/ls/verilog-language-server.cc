@@ -16,16 +16,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -42,6 +45,7 @@
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/init-command-line.h"
 #include "verible/common/util/logging.h"
+#include "verible/common/util/thread-pool.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/hover.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
@@ -51,6 +55,11 @@
 ABSL_FLAG(
     std::vector<std::string>, include_dir_paths, {},
     "Comma-separated include directories, searched before file-list entries.");
+
+ABSL_FLAG(bool, lsp_background_analysis, true,
+          "Build project snapshots on one background worker.");
+ABSL_FLAG(int, lsp_analysis_debounce_ms, 500,
+          "Idle delay before refreshing project symbols after edits.");
 
 ABSL_FLAG(bool, variables_in_outline, true,
           "Variables should be included into the symbol outline");
@@ -206,6 +215,7 @@ void VerilogLanguageServer::SetRequestHandlers() {
       "textDocument/completion",
       [this](const verible::lsp::CompletionParams &p) {
         if (auto macros = CompleteMacros(p)) return std::move(*macros);
+        if (completion_result_) return std::move(*completion_result_);
         return symbol_table_handler_.Complete(
             p, parsed_buffers_, completion_capabilities_, [this] {
               return completion_error_ && completion_error_->load() != 0;
@@ -217,7 +227,9 @@ void VerilogLanguageServer::SetRequestHandlers() {
           const verible::lsp::TextDocumentPositionParams &p) -> nlohmann::json {
         if (auto help = GetMacroSignatureHelp(p)) return *help;
         const auto help =
-            symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
+            signature_result_
+                ? std::move(*signature_result_)
+                : symbol_table_handler_.GetSignatureHelp(p, parsed_buffers_);
         if (help) return *help;
         return nullptr;
       });
@@ -283,25 +295,37 @@ absl::Status VerilogLanguageServer::Step(const ReadFun &read_fun) {
 absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
   using nlohmann::json;
   using verible::lsp::JsonRpcDispatcher;
-  struct Completion {
+  using Clock = std::chrono::steady_clock;
+  const bool background = absl::GetFlag(FLAGS_lsp_background_analysis);
+  const auto delay = std::chrono::milliseconds(
+      std::max(0, absl::GetFlag(FLAGS_lsp_analysis_debounce_ms)));
+  symbol_table_handler_.DeferAnalysis(background);
+  const std::set<std::string> project_methods = {
+      "textDocument/completion",    "textDocument/signatureHelp",
+      "textDocument/definition",    "textDocument/references",
+      "textDocument/hover",         "textDocument/rename",
+      "textDocument/prepareRename", "textDocument/codeAction",
+      "textDocument/inlayHint",     "textDocument/documentLink"};
+  struct Request {
     json id;
     std::string uri;
     std::atomic<int> error = 0;
   };
   struct Message {
     std::string body;
-    std::shared_ptr<Completion> completion;
+    std::string method;
+    std::shared_ptr<Request> request_state;
   };
 
   std::mutex mutex;
   std::condition_variable ready;
   std::deque<Message> pending;
-  std::map<json, std::shared_ptr<Completion>> completions;
+  std::map<json, std::shared_ptr<Request>> requests;
   bool input_finished = false;
   absl::Status status;
 
   // Only the input thread reads the transport. Buffer changes and all
-  // language operations still run serially on the dispatch thread.
+  // publication of worker results stay on the dispatch thread.
   std::vector<std::string> batch;
   stream_splitter_.SetMessageProcessor(
       [&](std::string_view, std::string_view body) {
@@ -323,24 +347,32 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
             id == request.end()) {
           const json::json_pointer target("/params/id");
           if (request.contains(target)) {
-            const auto match = completions.find(request[target]);
-            if (match != completions.end()) {
+            const auto match = requests.find(request[target]);
+            if (match != requests.end()) {
               match->second->error.store(JsonRpcDispatcher::kRequestCancelled);
             }
           }
           continue;
         }
-        Message message{.body = std::move(body), .completion = nullptr};
+        Message message{.body = std::move(body),
+                        .method = method != request.end() && method->is_string()
+                                      ? method->get<std::string>()
+                                      : "",
+                        .request_state = nullptr};
         const json::json_pointer document("/params/textDocument/uri");
-        if (method != request.end() && request.contains(document) &&
-            request[document].is_string()) {
-          const auto &uri = request[document].get_ref<const std::string &>();
-          if (*method == "textDocument/completion" && id != request.end()) {
-            auto completion = std::make_shared<Completion>();
-            completion->uri = uri;
-            completion->id = *id;
-            completions.insert_or_assign(*id, completion);
-            message.completion = std::move(completion);
+        if (method != request.end()) {
+          const auto uri =
+              request.contains(document) && request[document].is_string()
+                  ? request[document].get<std::string>()
+                  : "";
+          if (id != request.end() &&
+              (message.method == "textDocument/completion" ||
+               (background && project_methods.count(message.method)))) {
+            auto request_state = std::make_shared<Request>();
+            request_state->uri = uri;
+            request_state->id = *id;
+            requests.insert_or_assign(*id, request_state);
+            message.request_state = std::move(request_state);
           } else if (*method == "textDocument/didOpen" ||
                      *method == "textDocument/didChange" ||
                      *method == "textDocument/didClose") {
@@ -356,10 +388,10 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
               if (newer) document_versions.insert_or_assign(uri, v);
             }
             if (newer) {
-              for (const auto &[request_id, completion] : completions) {
-                if (completion->uri != uri) continue;
+              for (const auto &[request_id, request_state] : requests) {
+                if (request_state->uri != uri) continue;
                 int active = 0;
-                completion->error.compare_exchange_strong(
+                request_state->error.compare_exchange_strong(
                     active, JsonRpcDispatcher::kContentModified);
               }
             }
@@ -378,30 +410,190 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
     } while (!input_finished);
   });
 
+  // Only dispatch writes replies. Keep requests registered with the reader
+  // until the final error check, including while waiting for a snapshot.
+  const auto dispatch = [&](const Message &message) {
+    const auto &state = message.request_state;
+    if (!state) {
+      dispatcher_.DispatchMessage(message.body);
+      return;
+    }
+    completion_error_ = &state->error;
+    dispatcher_.DispatchMessage(message.body,
+                                [&] { return state->error.load(); });
+    completion_error_ = nullptr;
+    std::lock_guard lock(mutex);
+    const auto found = requests.find(state->id);
+    if (found != requests.end() && found->second == state)
+      requests.erase(found);
+  };
+
+  struct Result {
+    std::shared_ptr<const ProjectSnapshot> snapshot;
+    std::vector<verible::lsp::CompletionItem> items;
+    std::optional<verible::lsp::SignatureHelp> signature;
+  };
+  SymbolTableHandler analysis;
+  BufferTrackerContainer buffers;
+  std::atomic<bool> cancel = false;
+  std::deque<Message> waiting;
+  std::optional<Message> active;
+  std::optional<Message> shutdown;
+  auto deadline = Clock::time_point::max();
+  uint64_t revision = 0;
+  bool finished = false;  // guarded by mutex
+  Result result;
+  verible::ThreadPool pool(background ? 1 : 0);
+  std::future<bool> job;
+  std::future<bool> retirement;
   shutdown_requested_ = false;
   while (!shutdown_requested_) {
+    // A cancelled request can be answered before a shared build finishes.
+    // The job holds its own message and observes the same atomic error.
+    if (active && active->request_state->error.load()) {
+      dispatch(*active);
+      active.reset();
+    }
+    while (!waiting.empty() && waiting.front().request_state->error.load()) {
+      dispatch(waiting.front());
+      waiting.pop_front();
+    }
+    if (shutdown && waiting.empty() && !active) {
+      cancel = true;
+      dispatch(*shutdown);
+      break;
+    }
+    if (!job.valid() && (!waiting.empty() || Clock::now() >= deadline)) {
+      if (!waiting.empty()) {
+        active = std::move(waiting.front());
+        waiting.pop_front();
+      }
+      deadline = Clock::time_point::max();
+      revision = symbol_table_handler_.project_revision();
+      cancel = false;
+      buffers.CopyFrom(parsed_buffers_);
+      const auto capabilities = completion_capabilities_;
+      const auto changes = symbol_table_handler_.TakeChanges();
+      job = pool.ExecAsync<bool>([&, changes, capabilities, active] {
+        try {
+          result.snapshot =
+              analysis.Analyze(changes, [&] { return cancel.load(); });
+          if (active && result.snapshot) {
+            const auto obsolete = [&] {
+              return cancel.load() || active->request_state->error.load() != 0;
+            };
+            analysis.SetCancellation(obsolete);
+            const auto request = json::parse(active->body);
+            if (!obsolete() && active->method == "textDocument/completion") {
+              result.items = analysis.Complete(
+                  request.at("params").get<verible::lsp::CompletionParams>(),
+                  buffers, capabilities, obsolete);
+            } else if (!obsolete() &&
+                       active->method == "textDocument/signatureHelp") {
+              result.signature = analysis.GetSignatureHelp(
+                  request.at("params")
+                      .get<verible::lsp::TextDocumentPositionParams>(),
+                  buffers);
+            }
+            analysis.SetCancellation({});
+          }
+        } catch (const std::exception &e) {
+          LOG(ERROR) << "Analysis failed: " << e.what();
+          if (active) {
+            int expected = 0;
+            active->request_state->error.compare_exchange_strong(
+                expected, JsonRpcDispatcher::kRequestCancelled);
+          }
+        }
+        std::lock_guard lock(mutex);
+        finished = true;
+        ready.notify_one();
+        return true;
+      });
+    }
+
     Message message;
     {
       std::unique_lock lock(mutex);
-      ready.wait(lock, [&] { return input_finished || !pending.empty(); });
-      if (pending.empty()) break;
+      const auto wake = [&] {
+        return finished || !pending.empty() ||
+               (input_finished && !job.valid()) ||
+               (active && active->request_state->error.load()) ||
+               (!waiting.empty() &&
+                waiting.front().request_state->error.load());
+      };
+      if (job.valid() || deadline == Clock::time_point::max()) {
+        ready.wait(lock, wake);
+      } else if (!ready.wait_until(lock, deadline, wake)) {
+        continue;
+      }
+      if (finished) {
+        finished = false;
+        lock.unlock();
+        job.get();
+        if (revision == symbol_table_handler_.project_revision() &&
+            result.snapshot) {
+          // Destroy large retired tables on the same worker. The previous
+          // retirement must have finished before this job could run.
+          auto old = symbol_table_handler_.GetSnapshot();
+          symbol_table_handler_.Publish(std::move(result.snapshot));
+          if (old && old != symbol_table_handler_.GetSnapshot()) {
+            retirement = pool.ExecAsync<bool>([old] { return true; });
+          }
+          VLOG(1) << "Published project revision " << revision;
+        }
+        if (active) {
+          if (revision != symbol_table_handler_.project_revision()) {
+            int expected = 0;
+            active->request_state->error.compare_exchange_strong(
+                expected, JsonRpcDispatcher::kContentModified);
+          }
+          completion_result_ = &result.items;
+          signature_result_ = &result.signature;
+          dispatch(*active);
+          completion_result_ = nullptr;
+          signature_result_ = nullptr;
+          active.reset();
+        }
+        result = {};
+        continue;
+      }
+      if (pending.empty()) {
+        if (job.valid()) continue;
+        break;
+      }
       message = std::move(pending.front());
       pending.pop_front();
     }
-    if (const auto &completion = message.completion) {
-      completion_error_ = &completion->error;
-      dispatcher_.DispatchMessage(message.body,
-                                  [&] { return completion->error.load(); });
-      completion_error_ = nullptr;
-      std::lock_guard lock(mutex);
-      const auto found = completions.find(completion->id);
-      if (found != completions.end() && found->second == completion) {
-        completions.erase(found);
-      }
-    } else {
-      dispatcher_.DispatchMessage(message.body);
+    if (background && message.request_state &&
+        !message.request_state->error.load()) {
+      waiting.push_back(std::move(message));
+      continue;
+    }
+    if (background && message.method == "shutdown") {
+      shutdown = std::move(message);
+      continue;
+    }
+    const auto before = symbol_table_handler_.project_revision();
+    dispatch(message);
+    if (background && before != symbol_table_handler_.project_revision()) {
+      cancel = true;
+      const auto obsolete = [](const Message &request) {
+        int expected = 0;
+        request.request_state->error.compare_exchange_strong(
+            expected, JsonRpcDispatcher::kContentModified);
+      };
+      if (active) obsolete(*active);
+      for (const auto &request : waiting) obsolete(request);
+      deadline = Clock::now() + (message.method == "textDocument/didSave"
+                                     ? std::chrono::milliseconds(0)
+                                     : delay);
     }
   }
+  cancel = true;
+  if (job.valid()) job.get();
+  if (retirement.valid()) retirement.get();
+  symbol_table_handler_.DeferAnalysis(false);
   input.join();
   stream_splitter_.SetMessageProcessor(
       [this](std::string_view, std::string_view body) {

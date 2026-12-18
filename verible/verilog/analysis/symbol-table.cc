@@ -4383,10 +4383,12 @@ void SymbolTable::CheckIntegrity() const {
       [=](const SymbolInfo &s) { s.VerifySymbolTableRoot(root); });
 }
 
-void SymbolTable::Resolve(std::vector<absl::Status> *diagnostics) {
+void SymbolTable::Resolve(std::vector<absl::Status> *diagnostics,
+                          const std::function<bool()> &cancel) {
   const absl::Time start = absl::Now();
-  symbol_table_root_.ApplyPreOrder(
-      [=](SymbolTableNode &node) { node.Value().Resolve(node, diagnostics); });
+  symbol_table_root_.ApplyPreOrder([=](SymbolTableNode &node) {
+    if (!cancel || !cancel()) node.Value().Resolve(node, diagnostics);
+  });
   VLOG(1) << "SymbolTable::Resolve took " << (absl::Now() - start);
 }
 
@@ -4429,9 +4431,11 @@ static void ParseFileAndBuildSymbolTable(
 }
 
 void SymbolTable::Build(std::vector<absl::Status> *diagnostics,
-                        VerilogSourceFile *replacement) {
+                        VerilogSourceFile *replacement,
+                        const std::function<bool()> &cancel) {
   const absl::Time start = absl::Now();
   for (auto &translation_unit : *project_) {
+    if (cancel && cancel()) return;
     if (project_->IsIncludeOnly(translation_unit.first)) continue;
     auto *source = translation_unit.second.get();
     if (replacement && source->ResolvedPath() == replacement->ResolvedPath()) {
