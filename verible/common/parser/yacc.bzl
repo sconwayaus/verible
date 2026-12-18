@@ -50,11 +50,9 @@ def record_recovered_syntax_errors(name, src, out):
         name = name,
         srcs = [src],
         outs = [out],
-        cmd = r"sed -e '/++yynerrs;/a\
-          // Automatically patched by >>record_recovered_syntax_errors<< rule:\
-          param->RecordSyntaxError(yylval);\
-          // end of automatic patch\
-          ' < $< > $@",
+        # Keep the command on one line: Bazel on Windows can flatten
+        # escaped newlines in genrule commands.
+        cmd = r"sed -e '/++yynerrs;/s|++yynerrs;|& param->RecordSyntaxError(yylval);|' < $< > $@",
     )
 
 # TODO(fangism): implement a .output (human-readable state-machine) reader.
