@@ -15,6 +15,7 @@
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -163,11 +164,18 @@ class VerilogLanguageServerSymbolTableTest : public VerilogLanguageServerTest {
       initialize_request["params"]["capabilities"]["textDocument"]["completion"]
                         ["completionItem"]["snippetSupport"] = true;
     }
+    if (SupportsRichCompletion()) {
+      auto &item = initialize_request["params"]["capabilities"]["textDocument"]
+                                     ["completion"]["completionItem"];
+      item["labelDetailsSupport"] = true;
+      item["documentationFormat"] = {"markdown", "plaintext"};
+    }
     return SendRequest(initialize_request.dump());
   }
 
  protected:
   virtual bool SupportsCompletionSnippets() const { return false; }
+  virtual bool SupportsRichCompletion() const { return false; }
 
   void SetUp() final {
     absl::SetFlag(&FLAGS_rules_config_search, true);
@@ -2364,11 +2372,160 @@ class VerilogLanguageServerMemberCompletionTest
       public testing::WithParamInterface<bool> {
  protected:
   bool SupportsCompletionSnippets() const override { return GetParam(); }
+  bool SupportsRichCompletion() const override { return GetParam(); }
 };
 
 INSTANTIATE_TEST_SUITE_P(ClientCapabilities,
                          VerilogLanguageServerMemberCompletionTest,
                          testing::Bool());
+
+TEST_P(VerilogLanguageServerMemberCompletionTest, CompletionMetadata) {
+  constexpr std::string_view source = R"(package control_pkg;
+  typedef enum logic [1:0] {
+    // Ready to receive work.
+    IDLE = 2'b00,
+    RUN = 2'b01,
+    DONE
+  } state_t;
+  typedef struct packed { logic valid; } packet_t;
+  packet_t packet;
+  class controller;
+  endclass
+  function int calculate_crc(logic [31:0] data);
+    return 0;
+  endfunction
+endpackage
+package other_pkg;
+  typedef enum logic { IDLE = 1'b1 } mode_t;
+endpackage
+interface control_if;
+endinterface
+module device #(parameter DATA_WIDTH = 32)
+    (input logic clk_in, output logic [31:0] data_out);
+  localparam int MIN_COUNT = 0, MAX_COUNT = 255;
+  logic [7:0] counter;  // Number of transfers.
+  control_pkg::state_t next_state;
+  control_if iface();
+  task reset_device();
+  endtask
+endmodule
+module top;
+  import control_pkg::IDLE;
+  device dut();
+  wire x = control_pkg::IDLE + control_pkg::RUN + control_pkg::DONE
+         + control_pkg::state_t + control_pkg::packet_t
+         + control_pkg::packet.valid + control_pkg::controller
+         + other_pkg::IDLE + IDLE + control_pkg::calculate_crc
+         + dut.clk_in + dut.data_out + dut.counter + dut.next_state
+         + dut.DATA_WIDTH + dut.MAX_COUNT + dut.reset_device + dut.iface;
+endmodule
+)";
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "metadata.sv"));
+  const auto capabilities =
+      json::parse(GetInitializeResponse())["result"]["capabilities"];
+  const auto &provider = capabilities["completionProvider"];
+  if (SupportsRichCompletion()) {
+    EXPECT_EQ(provider["completionItem"]["labelDetailsSupport"], true);
+  } else {
+    EXPECT_FALSE(provider.contains("completionItem"));
+  }
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+
+  const auto check = [&](std::string_view expression, CompletionItemKind kind,
+                         std::string_view label_detail,
+                         std::string_view description,
+                         std::string_view declaration = "",
+                         std::string_view comment = "") {
+    SCOPED_TRACE(expression);
+    const auto label = expression.substr(expression.find_last_of(".: ") + 1);
+    const auto start =
+        source.find(expression) + expression.size() - label.size();
+    // With the cursor inside the existing name, the completion must replace
+    // the whole token, including the suffix to the right of the cursor.
+    const verible::LineColumnMap line_map(source);
+    const auto first = line_map.GetLineColAtOffset(source, start);
+    const auto last = line_map.GetLineColAtOffset(source, start + label.size());
+    const auto cursor =
+        line_map.GetLineColAtOffset(source, start + label.size() - 1);
+    ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+        "textDocument/completion", uri, 2, cursor.line, cursor.column)));
+    const auto items = json::parse(GetResponse())["result"];
+    const json expected_label = label;
+    const auto match = std::find_if(
+        items.begin(), items.end(),
+        [&](const auto &item) { return item["label"] == expected_label; });
+    ASSERT_NE(match, items.end()) << items;
+    const auto &item = *match;
+    EXPECT_EQ(item["kind"], static_cast<int>(kind));
+    EXPECT_EQ(item["sortText"],
+              json(absl::StrCat(expression.starts_with("import ") ? "" : "0",
+                                label)));
+    EXPECT_EQ(
+        item["textEdit"],
+        (json{{"newText", label},
+              {"range",
+               {{"start", {{"line", first.line}, {"character", first.column}}},
+                {"end", {{"line", last.line}, {"character", last.column}}}}}}));
+    EXPECT_FALSE(item.contains("additionalTextEdits"));
+    if (SupportsRichCompletion()) {
+      EXPECT_EQ(item["labelDetails"].value("detail", ""), label_detail);
+      EXPECT_EQ(item["labelDetails"]["description"], json(description));
+      EXPECT_EQ(item["documentation"]["kind"], "markdown");
+    } else {
+      EXPECT_FALSE(item.contains("labelDetails"));
+      EXPECT_TRUE(item["documentation"].is_string());
+    }
+    if (!declaration.empty()) {
+      EXPECT_EQ(item["detail"], json(declaration));
+    }
+    const auto documentation =
+        SupportsRichCompletion()
+            ? item["documentation"]["value"].get<std::string>()
+            : item["documentation"].get<std::string>();
+    EXPECT_NE(documentation.find(item["detail"].get<std::string>()),
+              std::string::npos);
+    if (kind == CompletionItemKind::kEnumMember) {
+      EXPECT_NE(documentation.find(description), std::string::npos);
+    }
+    if (!comment.empty()) {
+      EXPECT_NE(documentation.find(comment), std::string::npos);
+    }
+  };
+  check("import control_pkg", CompletionItemKind::kModule, "", "package",
+        "package control_pkg;");
+  check("= control_pkg::IDLE", CompletionItemKind::kEnumMember, " = 2'b00",
+        "state_t", "IDLE = 2'b00", "Ready to receive work.");
+  check(" + IDLE", CompletionItemKind::kEnumMember, " = 2'b00", "state_t");
+  check("control_pkg::RUN", CompletionItemKind::kEnumMember, " = 2'b01",
+        "state_t");
+  check("control_pkg::DONE", CompletionItemKind::kEnumMember, "", "state_t",
+        "DONE");
+  check("other_pkg::IDLE", CompletionItemKind::kEnumMember, " = 1'b1",
+        "mode_t");
+  check("control_pkg::state_t", CompletionItemKind::kEnum, " enum logic [1:0]",
+        "control_pkg");
+  check("control_pkg::packet_t", CompletionItemKind::kStruct, " struct packed",
+        "control_pkg");
+  check("control_pkg::packet.valid", CompletionItemKind::kField, " logic",
+        "packet_t", "logic valid;");
+  check("control_pkg::controller", CompletionItemKind::kClass, "",
+        "control_pkg");
+  check("control_pkg::calculate_crc", CompletionItemKind::kFunction,
+        "(logic [31:0] data)", "control_pkg");
+  check("dut.clk_in", CompletionItemKind::kProperty, " logic", "input");
+  check("dut.data_out", CompletionItemKind::kProperty, " logic [31:0]",
+        "output");
+  check("dut.counter", CompletionItemKind::kVariable, " logic [7:0]", "local",
+        "logic [7:0] counter;", "Number of transfers.");
+  check("dut.next_state", CompletionItemKind::kVariable,
+        " control_pkg::state_t", "local");
+  check("dut.DATA_WIDTH", CompletionItemKind::kConstant, " = 32", "parameter");
+  check("dut.MAX_COUNT", CompletionItemKind::kConstant, " = 255", "localparam");
+  check("dut.reset_device", CompletionItemKind::kMethod, "()", "task");
+  check("dut.iface", CompletionItemKind::kInterface, " control_if", "device");
+}
 
 TEST_P(VerilogLanguageServerMemberCompletionTest,
        MemberCompletionAndDefinition) {
@@ -2674,7 +2831,6 @@ endmodule
           {"Word", CompletionItemKind::kTypeParameter},
           {"magic", CompletionItemKind::kConstant},
           {"cb", CompletionItemKind::kModule},
-          {"clk", CompletionItemKind::kField},
           {"lane", CompletionItemKind::kModule},
           {"bank$lanes", CompletionItemKind::kModule},
           {"link", CompletionItemKind::kInterface},
@@ -2687,7 +2843,7 @@ endmodule
           {"monitor_cb", CompletionItemKind::kModule},
           {"sample_header", CompletionItemKind::kField},
           {"selected", CompletionItemKind::kModule},
-          {"start", CompletionItemKind::kFunction},
+          {"start", CompletionItemKind::kMethod},
           {"status", CompletionItemKind::kFunction},
           {"active", CompletionItemKind::kVariable},
           {"length", CompletionItemKind::kField},
@@ -2903,7 +3059,13 @@ endinterface
                    {"end", position(line, end)}}},
                  {"newText", label}}}});
         }
-        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+        auto result = json::parse(GetResponse())["result"];
+        for (auto &item : result) {
+          EXPECT_FALSE(item.contains("labelDetails"));
+          item.erase("detail");
+          item.erase("documentation");
+        }
+        EXPECT_EQ(result, expected);
       };
 
   ASSERT_OK(SendRequest(DidOpenRequest(uri, R"(module fetch(
@@ -3000,7 +3162,13 @@ TEST_F(VerilogLanguageServerSymbolTableTest, PackageImportCompletion) {
                    {"end", position(cursor.column + suffix)}}},
                  {"newText", insertion}}}});
         }
-        EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+        auto result = json::parse(GetResponse())["result"];
+        for (auto &item : result) {
+          EXPECT_FALSE(item.contains("labelDetails"));
+          item.erase("detail");
+          item.erase("documentation");
+        }
+        EXPECT_EQ(result, expected);
       };
 
   check("import @", {"\\escaped-pkg", "alpha_pkg", "beta_pkg", "open_pkg"}, 0,
@@ -3030,7 +3198,9 @@ package other_pkg;
 endpackage
 package public_pkg;
   import state_pkg::*;
+  import state_pkg::state_t;
   export state_pkg::BUSY;
+  export state_pkg::state_t;
   export state_pkg::*;
   localparam int USE = WAITING;
 endpackage
@@ -3128,7 +3298,13 @@ endpackage
                {"end", position(cursor.column + suffix)}}},
              {"newText", label}}}});
     }
-    EXPECT_EQ(json::parse(GetResponse())["result"], expected);
+    auto result = json::parse(GetResponse())["result"];
+    for (auto &item : result) {
+      EXPECT_FALSE(item.contains("labelDetails"));
+      item.erase("detail");
+      item.erase("documentation");
+    }
+    EXPECT_EQ(result, expected);
   };
 
   check("wire x = state_pkg::@;\nendmodule",
@@ -3138,11 +3314,12 @@ endpackage
   check("wire x = state_pkg::B@AD;\nendmodule", {"BUSY"}, 1, 2);
   check("wire x = state_pkg::\nB@;\nendmodule", {"BUSY"}, 1);
   check("wire x = 0; // state_pkg::@ comment\nendmodule", {});
-  check("wire x = public_pkg::@;\nendmodule", {"BUSY", "USE", "WAITING"});
+  check("wire x = public_pkg::@;\nendmodule",
+        {"BUSY", "USE", "WAITING", "state_t"});
   check("import state_pkg::*;\nwire x = I@;\nendmodule", {"IDLE"}, 1);
   check("import state_pkg::IDLE;\nwire x = @;\nendmodule", {"IDLE"});
   check("import public_pkg::*;\nwire x = @;\nendmodule",
-        {"BUSY", "USE", "WAITING"});
+        {"BUSY", "USE", "WAITING", "state_t"});
   check("import state_pkg::*;\nimport other_pkg::*;\nwire x = @;\nendmodule",
         {"BUSY", "OTHER", "READY", "WAITING", "other_t", "state_t"});
   check("import state_pkg::IDLE;\nimport other_pkg::*;\nwire x = @;\nendmodule",
@@ -3535,6 +3712,13 @@ endmodule
               {"public_field", CompletionItemKind::kField},
               {"local_field", CompletionItemKind::kField},
               {"protected_field", CompletionItemKind::kField},
+              {"base_access", CompletionItemKind::kFunction},
+              {"base_view", CompletionItemKind::kFunction},
+              {"child_access", CompletionItemKind::kFunction},
+              {"title", CompletionItemKind::kFunction},
+              {"version", CompletionItemKind::kFunction},
+              {"local_method", CompletionItemKind::kFunction},
+              {"protected_method", CompletionItemKind::kFunction},
           };
           const auto kind = kinds.find(item["label"].get<std::string_view>());
           const auto expected_kind =
@@ -3726,15 +3910,15 @@ endmodule
               {"end", {{"line", cursor.line}, {"character", cursor.column}}}}));
     }
   };
-  check("dut.", "reset_n", 5);
+  check("dut.", "reset_n", 10);
   check("dut.", "completed", 23);
   check("dut.", "output_stage", 9);
-  check("dut.output_stage.", "status", 5);
+  check("dut.output_stage.", "status", 10);
   check("dut.", "control", 8);
-  check("dut.bridge.", "bus", 5);
+  check("dut.bridge.", "bus", 10);
   check("dut.", "virtual_control", 6);
   check("dut.control.", "host", 8);
-  check("dut.control.host.", "send", 3);
+  check("dut.control.host.", "send", 2);
   check("dut.", "gate_enable", 9);
   check("dut.", "vendor_core", 1);
   check("dut.", "pending_value", 6);

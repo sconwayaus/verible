@@ -177,6 +177,7 @@ cc_library(
         "//verible/common/lsp:lsp-protocol",
         "//verible/common/lsp:lsp-protocol-enums",
         "//verible/common/lsp:lsp-protocol-operators",
+        "//verible/common/strings:comment-utils",
         "//verible/common/strings:line-column-map",
         "//verible/common/strings:utf8",
         "//verible/common/text:concrete-syntax-leaf",
@@ -184,6 +185,7 @@ cc_library(
         "//verible/common/text:symbol",
         "//verible/common/text:text-structure",
         "//verible/common/text:token-info",
+        "//verible/common/text:token-stream-view",
         "//verible/common/text:tree-utils",
         "//verible/common/util:file-util",
         "//verible/common/util:iterator-adaptors",
@@ -206,8 +208,10 @@ cc_library(
         "@abseil-cpp//absl/log:vlog_is_on",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/time",
+        "@nlohmann_json//:singleheader-json",
     ],
 )
 
