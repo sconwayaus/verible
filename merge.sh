@@ -61,6 +61,7 @@ BRANCHES_TO_MERGE=(
     "origin/port_name_style_rule"
     "origin/lsp_project_tracking"
     "origin/lsp_project_snapshot"
+    "origin/lsp_background_analysis"
     "origin/check-instantiations"
 )
 

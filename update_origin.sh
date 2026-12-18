@@ -53,6 +53,7 @@ BRANCHES_TO_UPDATE=(
     "clang-json-comparison-check"
     "lsp_project_tracking"
     "lsp_project_snapshot lsp_project_tracking"
+    "lsp_background_analysis lsp_project_snapshot lsp_scope_completion"
     "check-instantiations"
 )
 
