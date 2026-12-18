@@ -1723,6 +1723,56 @@ endmodule
   ASSERT_TRUE(absl::StrContains(hover.contents.value, "Name: addition"));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest,
+       MacroDefinitionFollowsIncludesInSourceOrder) {
+  const std::string incdir = verible::file::JoinPath(root_dir, "headers");
+  ASSERT_OK(verible::file::CreateDir(incdir));
+  const verible::file::testing::ScopedTestFile filelist(
+      root_dir, "+incdir+headers\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile outer(
+      incdir, "`ifdef SELECT\n`include \"nested.svh\"\n`endif\n", "outer.svh");
+  const verible::file::testing::ScopedTestFile nested(
+      incdir, "`include \"outer.svh\"\n`undef WIDTH\n`define WIDTH 32\n",
+      "nested.svh");
+  const verible::file::testing::ScopedTestFile inactive(
+      incdir, "`define WIDTH 64\n", "inactive.svh");
+
+  const std::string uri =
+      PathToLSPUri(verible::file::JoinPath(root_dir, "top.sv"));
+  const std::string nested_uri = PathToLSPUri(nested.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define SELECT\n"
+                                       "`define WIDTH 8\n"
+                                       "module top;\n"
+                                       "localparam A = `WIDTH;\n"
+                                       "`include \"outer.svh\"\n"
+                                       "`ifdef MISSING\n"
+                                       "`include \"inactive.svh\"\n"
+                                       "`endif\n"
+                                       "`include \"missing.svh\"\n"
+                                       "localparam B = `WIDTH;\n"
+                                       "endmodule\n")));
+  GetResponse();
+
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 3, 17)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {1, 8},
+                                          {1, 13}, uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 9, 17)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3, {2, 8},
+                                          {2, 13}, nested_uri);
+
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(nested_uri, "\n\n\n`undef WIDTH\n`define WIDTH 48\n")));
+  GetResponse();
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 4, 9, 17)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4, {4, 8},
+                                          {4, 13}, nested_uri);
+  ASSERT_TRUE(std::filesystem::remove(outer.filename()));
+  ASSERT_TRUE(std::filesystem::remove(nested.filename()));
+  ASSERT_TRUE(std::filesystem::remove(inactive.filename()));
+  ASSERT_TRUE(std::filesystem::remove(incdir));
+}
+
 // Performs simple textDocument/definition request with no VerilogProject set
 TEST_F(VerilogLanguageServerSymbolTableTest, DefinitionRequestNoProjectTest) {
   std::string definition_request = DefinitionRequest("file://b.sv", 2, 3, 18);
