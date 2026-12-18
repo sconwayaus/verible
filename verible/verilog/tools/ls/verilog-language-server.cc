@@ -566,9 +566,9 @@ void VerilogLanguageServer::ConfigureProject(std::string_view project_root) {
 void VerilogLanguageServer::RefreshDiagnostics(std::string_view changed_uri) {
   auto previous = std::exchange(instantiation_findings_, {});
   if (instantiation_checks_enabled_ && text_buffers_.size() != 0) {
-    if (const auto *table = symbol_table_handler_.GetResolvedSymbolTable()) {
-      for (auto &finding :
-           CheckModuleInstantiations(*table, instantiation_options_)) {
+    if (const auto snapshot = symbol_table_handler_.GetSnapshot()) {
+      for (auto &finding : CheckModuleInstantiations(snapshot->table(),
+                                                     instantiation_options_)) {
         auto path = DiagnosticPath(finding.path);
         instantiation_findings_[std::move(path)].push_back(std::move(finding));
       }

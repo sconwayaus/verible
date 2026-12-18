@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -574,6 +575,111 @@ TEST_F(SymbolTableHandlerTest, UpdateWithUnparseableEditorContentRegression) {
   parsed_buffers.GetSubscriptionCallback()(uri, &a_buffer);
 }
 
+TEST_F(SymbolTableHandlerTest, RetainSnapshotAcrossEditCloseAndProjectReset) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "a.sv\nb.sv\n", "verible.filelist");
+  const ScopedTestFile disk(sources_dir, "module disk; endmodule\n", "a.sv");
+  const ScopedTestFile user(sources_dir, "module b; original u(); endmodule\n",
+                            "b.sv");
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}, "test-corpus"));
+  BufferTrackerContainer buffers;
+  buffers.AddChangeListener(handler.CreateBufferTrackerListener());
+  const auto update = buffers.GetSubscriptionCallback();
+  const auto uri = verible::lsp::PathToLSPUri(disk.filename());
+  verible::lsp::EditTextBuffer initial("\nmodule original; endmodule\n");
+  initial.set_last_global_version(1);
+  update(uri, &initial);
+  auto old = handler.GetSnapshot();
+  ASSERT_NE(old, nullptr);
+  EXPECT_EQ(old, handler.GetSnapshot());
+  EXPECT_EQ(old->table().Project(), &old->project());
+  std::weak_ptr<const ProjectSnapshot> retired = old;
+  std::weak_ptr<const VerilogAnalyzer> parser =
+      buffers.FindBufferTrackerOrNull(uri)->current()->shared_parser();
+
+  verible::lsp::EditTextBuffer edit("module changed; endmodule\n");
+  edit.set_last_global_version(2);
+  update(uri, &edit);
+  const auto changed = handler.GetSnapshot();
+  EXPECT_GT(changed->revision(), old->revision());
+  const auto &root = changed->table().Root();
+  EXPECT_EQ(root.Find("original"), root.end());
+  EXPECT_NE(root.Find("changed"), root.end());
+  EXPECT_EQ(changed->project().LookupRegisteredFile("b.sv"),
+            old->project().LookupRegisteredFile("b.sv"));
+  EXPECT_NE(changed->project().LookupRegisteredFile("a.sv"),
+            old->project().LookupRegisteredFile("a.sv"));
+
+  update(uri, nullptr);
+  const auto closed = handler.GetSnapshot();
+  EXPECT_NE(closed->table().Root().Find("disk"), closed->table().Root().end());
+  EXPECT_EQ(closed->table().Root().Find("changed"),
+            closed->table().Root().end());
+  handler.SetProject(nullptr);
+  EXPECT_EQ(handler.GetSnapshot(), nullptr);
+  ASSERT_FALSE(parser.expired());
+  const auto &before = old->table().Root();
+  const auto def = before.Find("original");
+  ASSERT_NE(def, before.end());
+  const auto *file = old->project().LookupFileOrigin(def->first);
+  ASSERT_NE(file, nullptr);
+  EXPECT_EQ(file, def->second.Value().file_origin);
+  EXPECT_EQ(closed->project().LookupFileOrigin(def->first), nullptr);
+  const auto range = file->GetTextStructure()->GetRangeForText(def->first);
+  EXPECT_EQ(range.start.line, 1);
+  EXPECT_EQ(range.start.column, 7);
+  EXPECT_EQ(range.end.column, 15);
+  const auto use = before.Find("b");
+  ASSERT_NE(use, before.end());
+  const auto &refs = use->second.Value().local_references_to_bind;
+  ASSERT_FALSE(refs.empty());
+  ASSERT_NE(refs.front().components, nullptr);
+  const auto &ref = refs.front().components->Value();
+  EXPECT_EQ(ref.identifier, "original");
+  EXPECT_EQ(ref.resolved_symbol, &def->second);
+  const auto *origin = old->project().LookupFileOrigin(ref.identifier);
+  ASSERT_NE(origin, nullptr);
+  EXPECT_EQ(origin->Corpus(), "test-corpus");
+  old.reset();
+  EXPECT_TRUE(retired.expired());
+  EXPECT_TRUE(parser.expired());
+}
+
+TEST_F(SymbolTableHandlerTest, SnapshotMatchesIndependentFullBuild) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "a.sv\nb.sv\n", "verible.filelist");
+  const ScopedTestFile definition(sources_dir, "module a; endmodule\n", "a.sv");
+  const ScopedTestFile user(sources_dir, "module b; a u(); endmodule\n",
+                            "b.sv");
+  SymbolTableHandler handler;
+  handler.SetProject(std::make_shared<VerilogProject>(
+      sources_dir, std::vector<std::string>{}));
+  const auto first = handler.GetSnapshot();
+  auto dump = [](const SymbolTable &table) {
+    std::ostringstream out;
+    table.PrintSymbolDefinitions(out);
+    table.PrintSymbolReferences(out);
+    return out.str();
+  };
+  for (const auto *source :
+       {"module a; endmodule\n", "module other; endmodule\n"}) {
+    ASSERT_TRUE(verible::file::SetContents(definition.filename(), source).ok());
+    VerilogProject project(sources_dir, {});
+    project.EnableFileTracking();
+    ASSERT_TRUE(project.OpenTranslationUnit("a.sv").ok());
+    ASSERT_TRUE(project.OpenTranslationUnit("b.sv").ok());
+    SymbolTable reference(&project);
+    std::vector<absl::Status> diagnostics;
+    reference.Build(&diagnostics);
+    reference.Resolve(&diagnostics);
+    EXPECT_EQ(handler.BuildProjectSymbolTable(), diagnostics);
+    EXPECT_EQ(dump(handler.GetSnapshot()->table()), dump(reference));
+  }
+  EXPECT_NE(first->table().Root().Find("a"), first->table().Root().end());
+}
+
 TEST_F(SymbolTableHandlerTest, ReconcileDiskAndFileListChanges) {
   const verible::file::testing::ScopedTestFile filelist(sources_dir, "a.sv\n",
                                                         "verible.filelist");
@@ -677,10 +783,12 @@ TEST_F(SymbolTableHandlerTest, ReconcileIncludesAndSearchPaths) {
   };
 
   EXPECT_FALSE(has("header"));
+  std::shared_ptr<const ProjectSnapshot> retained;
   {
     const verible::file::testing::ScopedTestFile header(
         incdir, "module header; endmodule\n", "definitions.svh");
     EXPECT_TRUE(has("header"));
+    retained = handler.GetSnapshot();
     ASSERT_TRUE(verible::file::SetContents(header.filename(),
                                            "module changed; endmodule\n")
                     .ok());
@@ -694,6 +802,12 @@ TEST_F(SymbolTableHandlerTest, ReconcileIncludesAndSearchPaths) {
     EXPECT_TRUE(has("changed"));
   }
   EXPECT_FALSE(has("changed"));
+  const auto &root = retained->table().Root();
+  const auto header = root.Find("header");
+  ASSERT_NE(header, root.end());
+  const auto *origin = retained->project().LookupFileOrigin(header->first);
+  ASSERT_NE(origin, nullptr);
+  EXPECT_EQ(origin->GetContent(), "module header; endmodule\n");
   std::filesystem::remove(incdir);
 }
 

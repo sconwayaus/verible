@@ -54,6 +54,26 @@ std::vector<std::string_view> GetLeadingDeclarationComments(
 std::vector<std::string_view> GetLeadingDeclarationComments(
     const verible::TextStructureView &text, std::string_view declaration);
 
+// A synchronous analysis generation. Keep the handle while using any node,
+// token or source view. The table must be destroyed before its project.
+class ProjectSnapshot {
+ public:
+  ProjectSnapshot(const VerilogProject &project, uint64_t revision)
+      : revision_(revision),
+        project_(project.CreateSnapshot()),
+        table_(project_.get()) {}
+
+  uint64_t revision() const { return revision_; }
+  const VerilogProject &project() const { return *project_; }
+  const SymbolTable &table() const { return table_; }
+
+ private:
+  friend class SymbolTableHandler;
+  const uint64_t revision_;
+  const std::unique_ptr<VerilogProject> project_;
+  SymbolTable table_;
+};
+
 // A class interfacing the SymbolTable with the LSP messages.
 // It manages the SymbolTable and its necessary components,
 // and provides such information as symbol definitions
@@ -66,7 +86,7 @@ class SymbolTableHandler {
   // Sets the project for the symbol table.
   // VerilogProject requires root, include_paths and corpus to
   // create a base of files that may contain definitions for symbols.
-  // Once the project's root is set, a new SymbolTable is created.
+  // The next symbol request builds the first snapshot.
   void SetProject(const std::shared_ptr<VerilogProject> &project);
 
   struct CompletionCapabilities {
@@ -104,7 +124,7 @@ class SymbolTableHandler {
       const verible::lsp::TextDocumentPositionParams &params,
       const verilog::BufferTrackerContainer &parsed_buffers);
 
-  // Finds the node of the symbol table with definition for a given symbol.
+  // Definition pointers are borrowed until the next rebuild or project change.
   const SymbolTableNode *FindDefinitionNode(std::string_view symbol);
 
   // Finds the symbol of the definition for the given identifier.
@@ -140,6 +160,8 @@ class SymbolTableHandler {
   // Creates a symbol table for entire project (public: needed in unit-test)
   std::vector<absl::Status> BuildProjectSymbolTable();
 
+  std::shared_ptr<const ProjectSnapshot> GetSnapshot();
+  // Borrowed until the next rebuild or project change.
   const SymbolTable *GetResolvedSymbolTable();
 
   // Project generation, advanced for editor events and reconciled disk changes.
@@ -150,20 +172,15 @@ class SymbolTableHandler {
   // Provide parsed editor content. A nullptr closes the overlay, restoring
   // a listed disk source or removing an unlisted file.
   void UpdateFileContent(std::string_view path,
-                         const verilog::VerilogAnalyzer *parsed);
+                         std::shared_ptr<const VerilogAnalyzer> parsed);
 
   // Create a listener to be wired up to a buffer tracker. Whenever we
   // there is a change in the editor, this will update our internal project.
   BufferTrackerContainer::ChangeCallback CreateBufferTrackerListener();
 
  private:
-  // prepares structures for symbol-based requests
-  void Prepare();
   void ReconcileProject();
 
-  // Creates a new symbol table given the VerilogProject in setProject
-  // method.
-  void ResetSymbolTable();
   std::vector<absl::Status> RebuildSymbolTable();
 
   // Returns a range in which a token exists in the file by the LSP request
@@ -209,7 +226,7 @@ class SymbolTableHandler {
   bool LoadProjectFileList(std::string_view current_dir);
 
   // Parse all the files in the project.
-  void ParseProjectFiles();
+  static void ParseProjectFiles(VerilogProject *project);
 
   // Path to the filelist file for the project
   std::string filelist_path_;
@@ -227,7 +244,7 @@ class SymbolTableHandler {
 
   // current VerilogProject for which the symbol table is created
   std::shared_ptr<VerilogProject> curr_project_;
-  std::unique_ptr<SymbolTable> symbol_table_;
+  std::shared_ptr<const ProjectSnapshot> snapshot_;
 };
 
 };  // namespace verilog

@@ -50,6 +50,9 @@ class ParsedBuffer {
     return parser_->LexStatus().ok() && parser_->ParseStatus().ok();
   }
 
+  std::shared_ptr<const VerilogAnalyzer> shared_parser() const {
+    return parser_;
+  }
   const verilog::VerilogAnalyzer &parser() const { return *parser_; }
   const std::vector<verible::LintRuleStatus> &lint_result() const {
     return lint_statuses_;
@@ -61,7 +64,7 @@ class ParsedBuffer {
  private:
   const int64_t version_;
   const std::string uri_;
-  const std::unique_ptr<verilog::VerilogAnalyzer> parser_;
+  const std::shared_ptr<const verilog::VerilogAnalyzer> parser_;
   std::vector<verible::LintRuleStatus> lint_statuses_;
 };
 

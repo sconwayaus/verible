@@ -151,7 +151,7 @@ class VerilogSourceFile {
 
   // The corpus to which this file belongs to (e.g.,
   // github.com/chipsalliance/verible).
-  const std::string_view corpus_;
+  const std::string corpus_;
 
   // Linear progression of analysis.
   ProcessingState processing_state_ = ProcessingState::kInitialized;
@@ -221,15 +221,15 @@ class ParsedVerilogSourceFile final : public VerilogSourceFile {
  public:
   // Construct with an already existing VerilogAnalyzer that already
   // parsed its content.
-  // Ownership if "analyzer" is not taken over, must outlive this objet.
+  // Keep its source storage alive for every project using this file.
   ParsedVerilogSourceFile(std::string_view referenced_path,
                           std::string_view resolved_path,
-                          const verilog::VerilogAnalyzer &analyzer,
+                          std::shared_ptr<const VerilogAnalyzer> analyzer,
                           std::string_view corpus = "")
       : VerilogSourceFile(referenced_path, resolved_path, corpus),
-        not_owned_analyzer_(&analyzer) {
+        analyzer_(std::move(analyzer)) {
     processing_state_ = ProcessingState::kParsed;  // Advance to full parsed.
-    status_ = analyzer.ParseStatus();
+    status_ = analyzer_->ParseStatus();
   }
 
   // Do nothing (file contents already loaded)
@@ -240,18 +240,16 @@ class ParsedVerilogSourceFile final : public VerilogSourceFile {
 
   // Return TextStructureView provided previously in constructor
   const verible::TextStructureView *GetTextStructure() const final {
-    return &not_owned_analyzer_->Data();
+    return &analyzer_->Data();
   }
 
   // Return string-view content range of text structure.
   std::string_view GetContent() const final {
-    return not_owned_analyzer_->Data().Contents();
+    return analyzer_->Data().Contents();
   }
 
  private:
-  // TODO: make some sort of owned/non-owned version so that we don't have
-  // two different types.
-  const verilog::VerilogAnalyzer *const not_owned_analyzer_;
+  const std::shared_ptr<const VerilogAnalyzer> analyzer_;
 };
 
 // VerilogProject represents a set of files as a cohesive unit of compilation.
@@ -262,7 +260,7 @@ class VerilogProject {
   // Collection of per-file metadata and analyzer objects
   // key: referenced file name (as opposed to resolved filename)
   using NameToFileMap =
-      std::map<std::string, std::unique_ptr<VerilogSourceFile>,
+      std::map<std::string, std::shared_ptr<VerilogSourceFile>,
                VerilogSourceFile::Less>;
 
  public:
@@ -283,7 +281,14 @@ class VerilogProject {
                            ? std::make_optional<ContentToFileIndex>()
                            : std::nullopt) {}
 
-  VerilogProject(const VerilogProject &) = delete;
+  // Copy the registry and origin index, retaining each source generation.
+  // Only use on the dispatch thread. Parsing and lazy text caches are mutable.
+  std::unique_ptr<VerilogProject> CreateSnapshot() const {
+    return std::unique_ptr<VerilogProject>(new VerilogProject(*this));
+  }
+
+  // Carry include discoveries from a synchronous build back to the tracker.
+  void AdoptIncludeScan(const VerilogProject &snapshot);
   VerilogProject(VerilogProject &&) = delete;
   VerilogProject &operator=(const VerilogProject &) = delete;
   VerilogProject &operator=(VerilogProject &&) = delete;
@@ -346,13 +351,11 @@ class VerilogProject {
 
   // Updates file from external source with an already parsed content.
   // (e.g. Language Server).
-  // "parsed" needs to be a VerilogAnalyzer that is valid until the given
-  // path is removed.
   // If "parsed" is nullptr, the old parsed file is removed and replaced
   // with a standard VerilogSourceFile, reading from a filesystem.
   // (TODO: this is a fairly specific functionality; make this composed).
   void UpdateFileContents(std::string_view path,
-                          const verilog::VerilogAnalyzer *parsed);
+                          std::shared_ptr<const VerilogAnalyzer> parsed);
 
   // Enable disk reconciliation for a long-lived editor project. Disk contents
   // are owned copies, so an external write cannot invalidate parsed tokens.
@@ -392,6 +395,8 @@ class VerilogProject {
   }
 
  private:
+  VerilogProject(const VerilogProject &) = default;
+
   absl::StatusOr<VerilogSourceFile *> OpenFile(
       std::string_view referenced_filename, std::string_view resolved_filename,
       std::string_view corpus);

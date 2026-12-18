@@ -132,7 +132,7 @@ std::string FindFileList(std::string_view current_dir) {
 
 void SymbolTableHandler::SetProject(
     const std::shared_ptr<VerilogProject> &project) {
-  symbol_table_.reset();
+  snapshot_.reset();
   curr_project_ = project;
   filelist_path_.clear();
   filelist_content_.reset();
@@ -146,21 +146,14 @@ void SymbolTableHandler::SetProject(
     base_include_paths_ = curr_project_->IncludePaths();
     ReconcileProject();
   }
-  ResetSymbolTable();
 }
 
-void SymbolTableHandler::ResetSymbolTable() {
-  symbol_table_ = std::make_unique<SymbolTable>(curr_project_.get());
-}
-
-void SymbolTableHandler::ParseProjectFiles() {
-  if (!curr_project_) return;
-
+void SymbolTableHandler::ParseProjectFiles(VerilogProject *project) {
   // Parse all files separate from SymbolTable::Build() to report parse duration
   VLOG(1) << "Parsing project files...";
   const absl::Time start = absl::Now();
   std::vector<absl::Status> results;
-  for (auto &unit : *curr_project_) {
+  for (auto &unit : *project) {
     VerilogSourceFile *const verilog_file = unit.second.get();
     if (verilog_file->is_parsed()) continue;
     results.emplace_back(verilog_file->Parse());
@@ -180,14 +173,17 @@ std::vector<absl::Status> SymbolTableHandler::BuildProjectSymbolTable() {
 }
 
 std::vector<absl::Status> SymbolTableHandler::RebuildSymbolTable() {
-  ResetSymbolTable();
-  curr_project_->BeginIncludeScan();
-  ParseProjectFiles();
+  auto next =
+      std::make_shared<ProjectSnapshot>(*curr_project_, project_revision_);
+  next->project_->BeginIncludeScan();
+  ParseProjectFiles(next->project_.get());
 
   std::vector<absl::Status> buildstatus;
-  symbol_table_->Build(&buildstatus);
-  curr_project_->FinishIncludeScan();
-  symbol_table_->Resolve(&buildstatus);
+  next->table_.Build(&buildstatus);
+  next->project_->FinishIncludeScan();
+  next->table_.Resolve(&buildstatus);
+  curr_project_->AdoptIncludeScan(next->project());
+  snapshot_ = std::move(next);
   LogFullIfVLog(buildstatus);
 
   files_dirty_ = false;
@@ -772,10 +768,11 @@ static void CollectImportablePackages(
   for (const auto &token : verible::const_reversed_view(statement_prefix)) {
     if (token.token_enum() != TK_endpackage) continue;
     const auto contents = text.Contents();
-    const auto parsed = VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(
-        contents.substr(0, token.right(contents)), path);
+    const std::shared_ptr<const VerilogAnalyzer> parsed =
+        VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(
+            contents.substr(0, token.right(contents)), path);
     const auto relative = project->GetRelativePathToSource(path);
-    ParsedVerilogSourceFile local_source(relative, path, *parsed);
+    ParsedVerilogSourceFile local_source(relative, path, parsed);
     SymbolTable local_table(project);
     BuildSymbolTable(local_source, &local_table, project);
     collect(local_table.Root());
@@ -1311,7 +1308,7 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
   if (!source) return std::nullopt;
 
   const auto path = LSPUriToPath(params.textDocument.uri);
-  const auto recovered =
+  const std::shared_ptr<const VerilogAnalyzer> recovered =
       VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(*source, path);
   const auto &recovered_text = recovered->Data();
   const auto call = FindSubroutineCall(recovered_text, cursor);
@@ -1319,7 +1316,7 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
 
   ReconcileProject();
   const auto relative = curr_project_->GetRelativePathToSource(path);
-  ParsedVerilogSourceFile replacement(relative, path, *recovered);
+  ParsedVerilogSourceFile replacement(relative, path, recovered);
   SymbolTable temporary_table(curr_project_.get());
   std::vector<absl::Status> diagnostics;
   temporary_table.Build(&diagnostics, &replacement);
@@ -1473,11 +1470,11 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   }
   if (package_import) {
     if (next_kind == TK_StringLiteral) return {};  // DPI import
-    Prepare();
+    const auto snapshot = GetSnapshot();
     if (obsolete()) return {};
     std::map<std::string, verible::lsp::CompletionItem> packages;
     CollectImportablePackages(
-        symbol_table_->Root(), text, statement_prefix, prefix,
+        snapshot->table().Root(), text, statement_prefix, prefix,
         curr_project_.get(), LSPUriToPath(params.textDocument.uri),
         [&](std::string_view name, const SymbolTableNode &symbol) {
           auto [entry, inserted] = packages.try_emplace(std::string(name));
@@ -1620,9 +1617,9 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
 
   bool retry_as_statement = false;
   if (has_member && text.SyntaxTree()) {
-    Prepare();
+    const auto snapshot = GetSnapshot();
     if (obsolete()) return {};
-    if (const auto ref = FindCompletionReference(symbol_table_->Root(),
+    if (const auto ref = FindCompletionReference(snapshot->table().Root(),
                                                  contents.substr(start, length),
                                                  reference_type)) {
       if (auto items = make_items(*ref)) return std::move(*items);
@@ -1643,12 +1640,12 @@ std::vector<verible::lsp::CompletionItem> SymbolTableHandler::Complete(
   const auto resolve_member = [&](size_t member_start)
       -> std::optional<std::vector<verible::lsp::CompletionItem>> {
     if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
-    const auto recovered =
+    const std::shared_ptr<const VerilogAnalyzer> recovered =
         VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(source, path);
     if (!recovered->Data().SyntaxTree()) return std::nullopt;
     if (obsolete()) return std::vector<verible::lsp::CompletionItem>{};
 
-    ParsedVerilogSourceFile replacement(relative, path, *recovered);
+    ParsedVerilogSourceFile replacement(relative, path, recovered);
     SymbolTable completion_table(curr_project_.get());
     std::vector<absl::Status> diagnostics;
     completion_table.Build(&diagnostics, &replacement);
@@ -1786,7 +1783,7 @@ std::vector<verible::lsp::TextEdit>
 SymbolTableHandler::GetPackageQualificationEdits(
     const verible::TextStructureView &text, const verible::lsp::Range &range) {
   if (!curr_project_ || range.end < range.start) return {};
-  Prepare();
+  const auto snapshot = GetSnapshot();
 
   const auto &tokens = text.GetTokenStreamView();
   const std::string_view contents = text.Contents();
@@ -1794,7 +1791,7 @@ SymbolTableHandler::GetPackageQualificationEdits(
   // The same source token can be indexed in more than one context via
   // includes. Edit it only if all its bindings agree on the qualifier.
   std::map<verible::lsp::Position, std::string_view> qualifiers;
-  symbol_table_->Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
+  snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     for (const auto &reference : scope.Value().local_references_to_bind) {
       if (reference.Empty()) continue;
       const auto &component = reference.components->Value();
@@ -1842,12 +1839,6 @@ SymbolTableHandler::GetPackageQualificationEdits(
     });
   }
   return edits;
-}
-
-void SymbolTableHandler::Prepare() {
-  if (!curr_project_) return;
-  ReconcileProject();
-  if (files_dirty_) RebuildSymbolTable();
 }
 
 void SymbolTableHandler::ReconcileProject() {
@@ -1932,8 +1923,8 @@ std::optional<verible::lsp::Location>
 SymbolTableHandler::GetLocationFromSymbolName(
     std::string_view symbol_name, const VerilogSourceFile *file_origin) {
   // TODO (glatosinski) add iterating over multiple definitions
-  if (!file_origin && curr_project_) {
-    file_origin = curr_project_->LookupFileOrigin(symbol_name);
+  if (!file_origin && snapshot_) {
+    file_origin = snapshot_->project().LookupFileOrigin(symbol_name);
   }
   if (!file_origin) return std::nullopt;
 
@@ -1993,23 +1984,25 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
     }
   }
   // TODO add iterating over multiple definitions
-  Prepare();
+  const auto snapshot = GetSnapshot();
+  if (!snapshot) return {};
   const std::string filepath = LSPUriToPath(params.textDocument.uri);
-  std::string relativepath = curr_project_->GetRelativePathToSource(filepath);
+  std::string relativepath =
+      snapshot->project().GetRelativePathToSource(filepath);
   std::optional<verible::TokenInfo> token =
       GetTokenAtTextDocumentPosition(params, parsed_buffers);
   if (!token) return {};
   std::string_view symbol = token->text();
 
   VLOG(1) << "Looking for symbol:  " << symbol;
-  VerilogSourceFile *reffile =
-      curr_project_->LookupRegisteredFile(relativepath);
+  const VerilogSourceFile *reffile =
+      snapshot->project().LookupRegisteredFile(relativepath);
   if (!reffile) {
     VLOG(1) << "Unable to lookup " << params.textDocument.uri;
     return {};
   }
 
-  const SymbolTableNode &root = symbol_table_->Root();
+  const SymbolTableNode &root = snapshot->table().Root();
 
   const SymbolTableNode *node = ScanSymbolTreeForDefinition(&root, symbol);
   // Symbol not found
@@ -2028,8 +2021,9 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
 
 const SymbolTableNode *SymbolTableHandler::FindDefinitionNode(
     std::string_view symbol) {
-  Prepare();
-  return ScanSymbolTreeForDefinition(&symbol_table_->Root(), symbol);
+  const auto snapshot = GetSnapshot();
+  if (!snapshot) return {};
+  return ScanSymbolTreeForDefinition(&snapshot->table().Root(), symbol);
 }
 
 const verible::Symbol *SymbolTableHandler::FindDefinitionSymbol(
@@ -2052,12 +2046,13 @@ static const SymbolTableNode *CanonicalReferenceTarget(
 std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
     const verible::lsp::ReferenceParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
-  Prepare();
+  const auto snapshot = GetSnapshot();
+  if (!snapshot) return {};
   std::optional<verible::TokenInfo> token =
       GetTokenAtTextDocumentPosition(params, parsed_buffers);
   if (!token) return {};
   const std::string_view symbol = token->text();
-  const SymbolTableNode &root = symbol_table_->Root();
+  const SymbolTableNode &root = snapshot->table().Root();
   const SymbolTableNode *node = ScanSymbolTreeForDefinition(&root, symbol);
   if (!node) {
     return {};
@@ -2071,13 +2066,14 @@ std::optional<verible::lsp::Range>
 SymbolTableHandler::FindRenameableRangeAtCursor(
     const verible::lsp::PrepareRenameParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
-  Prepare();
+  const auto snapshot = GetSnapshot();
+  if (!snapshot) return {};
 
   std::optional<verible::TokenInfo> symbol =
       GetTokenInfoAtTextDocumentPosition(params, parsed_buffers);
   if (symbol) {
     verible::TokenInfo token = symbol.value();
-    const SymbolTableNode &root = symbol_table_->Root();
+    const SymbolTableNode &root = snapshot->table().Root();
     const SymbolTableNode *node =
         ScanSymbolTreeForDefinition(&root, token.text());
     if (!node) return {};
@@ -2091,12 +2087,13 @@ verible::lsp::WorkspaceEdit
 SymbolTableHandler::FindRenameLocationsAndCreateEdits(
     const verible::lsp::RenameParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
-  Prepare();
+  const auto snapshot = GetSnapshot();
+  if (!snapshot) return {};
   std::optional<verible::TokenInfo> token =
       GetTokenAtTextDocumentPosition(params, parsed_buffers);
   if (!token) return {};
   std::string_view symbol = token->text();
-  const SymbolTableNode &root = symbol_table_->Root();
+  const SymbolTableNode &root = snapshot->table().Root();
   const SymbolTableNode *node = ScanSymbolTreeForDefinition(&root, symbol);
   if (!node) return {};
   std::optional<verible::lsp::Location> location =
@@ -2167,10 +2164,16 @@ void SymbolTableHandler::CollectReferences(
   }
 }
 
-const SymbolTable *SymbolTableHandler::GetResolvedSymbolTable() {
+std::shared_ptr<const ProjectSnapshot> SymbolTableHandler::GetSnapshot() {
   if (!curr_project_) return nullptr;
-  Prepare();
-  return symbol_table_.get();
+  ReconcileProject();
+  if (files_dirty_) RebuildSymbolTable();
+  return snapshot_;
+}
+
+const SymbolTable *SymbolTableHandler::GetResolvedSymbolTable() {
+  const auto snapshot = GetSnapshot();
+  return snapshot ? &snapshot->table() : nullptr;
 }
 
 void SymbolTableHandler::Invalidate() {
@@ -2188,7 +2191,7 @@ bool SymbolTableHandler::ReloadDiskFile(std::string_view path) {
 }
 
 void SymbolTableHandler::UpdateFileContent(
-    std::string_view path, const verilog::VerilogAnalyzer *parsed) {
+    std::string_view path, std::shared_ptr<const VerilogAnalyzer> parsed) {
   if (!curr_project_) return;
   Invalidate();
   const auto key = curr_project_->GetRelativePathToSource(path);
@@ -2216,11 +2219,10 @@ SymbolTableHandler::CreateBufferTrackerListener() {
       LOG(ERROR) << "Could not convert LS URI to path:  " << uri;
       return;
     }
-    // Note, if we actually got any result we must use it here to update
-    // the file content, as the old one will be deleted.
-    // So must use current() as last_good() might be nullptr.
-    UpdateFileContent(
-        path, buffer_tracker ? &buffer_tracker->current()->parser() : nullptr);
+    // Preserve token identity even when the current edit has syntax errors.
+    UpdateFileContent(path, buffer_tracker
+                                ? buffer_tracker->current()->shared_parser()
+                                : nullptr);
   };
 }
 
