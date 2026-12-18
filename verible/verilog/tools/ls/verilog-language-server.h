@@ -18,6 +18,7 @@
 #include <atomic>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "verible/common/lsp/json-rpc-dispatcher.h"
@@ -57,6 +58,8 @@ class VerilogLanguageServer {
 
  private:
   MacroNavigation ScanMacroNavigation(const std::string &uri);
+  std::vector<verible::lsp::Location> FindReferences(
+      const verible::lsp::ReferenceParams &params);
 
   // Creates callbacks for requests from Language Server Client
   void SetRequestHandlers();

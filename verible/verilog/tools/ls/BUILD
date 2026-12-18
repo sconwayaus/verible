@@ -264,6 +264,7 @@ cc_library(
     name = "verilog-language-server",
     srcs = [
         "macro-navigation.cc",
+        "macro-references.cc",
         "verilog-language-server.cc",
     ],
     hdrs = [
