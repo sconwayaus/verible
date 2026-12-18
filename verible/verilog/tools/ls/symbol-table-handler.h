@@ -53,6 +53,11 @@ class SymbolTableHandler {
   // Once the project's root is set, a new SymbolTable is created.
   void SetProject(const std::shared_ptr<VerilogProject> &project);
 
+  // Completes a dot member at the current buffer position.
+  std::vector<verible::lsp::CompletionItem> CompleteMembers(
+      const verible::lsp::TextDocumentPositionParams &params,
+      const BufferTrackerContainer &parsed_buffers);
+
   // Finds the definition for a symbol provided in the DefinitionParams
   // message delivered i.e. in textDocument/definition message.
   // Provides a list of locations with symbol's definitions.

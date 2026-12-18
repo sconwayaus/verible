@@ -91,8 +91,9 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"documentRangeFormattingProvider", true},  // Format selection
       {"documentFormattingProvider", true},       // Full file format
       {"documentHighlightProvider", true},        // Highlight same symbol
-      {"definitionProvider", true},               // Provide going to definition
-      {"referencesProvider", true},               // Provide going to references
+      {"completionProvider", {{"triggerCharacters", {"."}}}},
+      {"definitionProvider", true},  // Provide going to definition
+      {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
       {"hoverProvider", enable_hover},  // Hover info over cursor
       {"renameProvider", true},         // Provide symbol renaming
@@ -156,6 +157,11 @@ void VerilogLanguageServer::SetRequestHandlers() {
       [this](const verible::lsp::DocumentFormattingParams &p) {
         return verilog::FormatRange(
             parsed_buffers_.FindBufferTrackerOrNull(p.textDocument.uri), p);
+      });
+  dispatcher_.AddRequestHandler(
+      "textDocument/completion",
+      [this](const verible::lsp::TextDocumentPositionParams &p) {
+        return symbol_table_handler_.CompleteMembers(p, parsed_buffers_);
       });
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",

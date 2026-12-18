@@ -117,6 +117,12 @@ TextEdit:
   range: Range
   newText: string
 
+# -- textDocument/completion
+CompletionItem:
+  label: string
+  sortText: string
+  textEdit: TextEdit
+
 WorkspaceEdit:
   #changes?: string->TextEdit+   # Map of file URI to associated edits...
   # ...not yet supported by jcxxgen. Let's use object and directly add JSON

@@ -16,12 +16,14 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/base/attributes.h"
@@ -157,13 +159,14 @@ TEST(ReferenceComponentTest, MatchesMetatypeTest) {
       EXPECT_TRUE(status.ok()) << status.message();
     }
   }
-  {  // kCallable matches only kFunction and kTask
+  {  // kCallable matches subroutines and assertions
     const ReferenceComponent component{
         .identifier = "",
         .ref_type = ReferenceType::kUnqualified,
         .required_metatype = SymbolMetaType::kCallable};
     for (const auto &other :
-         {SymbolMetaType::kFunction, SymbolMetaType::kTask}) {
+         {SymbolMetaType::kFunction, SymbolMetaType::kTask,
+          SymbolMetaType::kProperty, SymbolMetaType::kSequence}) {
       const auto status = component.MatchesMetatype(other);
       EXPECT_TRUE(status.ok()) << status.message();
     }
@@ -843,21 +846,16 @@ TEST_F(BuildSymbolTableTest, GenerateForVariableScope) {
 
   MUST_ASSIGN_LOOKUP_SYMBOL(module_node, root_symbol, "m");
 
-  // Module has one child: the generate for loop scope (anonymous).
+  // The generated block is addressable by name in the enclosing module.
   ASSERT_EQ(module_node.Children().size(), 1);
-  const SymbolTableNode &for_scope(module_node.Children().begin()->second);
-  EXPECT_EQ(for_scope.Value().metatype, SymbolMetaType::kGenerateLoop);
+  MUST_ASSIGN_LOOKUP_SYMBOL(for_scope, module_node, "gen_blk");
+  EXPECT_EQ(for_scope_info.metatype, SymbolMetaType::kGenerateLoop);
 
   // 'i' is declared in the for-loop scope.
   MUST_ASSIGN_LOOKUP_SYMBOL(var_i, for_scope, "i");
   EXPECT_EQ(var_i_info.metatype, SymbolMetaType::kGenvar);
 
-  // The generate for-loop body (begin...end) creates another nested scope
-  // containing 'j'.
-  MUST_ASSIGN_LOOKUP_SYMBOL(body_block, for_scope, "gen_blk");
-  EXPECT_EQ(body_block_info.metatype, SymbolMetaType::kGenerate);
-
-  MUST_ASSIGN_LOOKUP_SYMBOL(var_j, body_block, "j");
+  MUST_ASSIGN_LOOKUP_SYMBOL(var_j, for_scope, "j");
   EXPECT_EQ(var_j_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 
   {
@@ -941,14 +939,10 @@ TEST_F(BuildSymbolTableTest, ForLoopVariableScope) {
 
   MUST_ASSIGN_LOOKUP_SYMBOL(module_node, root_symbol, "m");
 
-  // Module has one child: the initial block scope.
+  // The unnamed initial block has no declarations, so the loop scope is
+  // directly under the module.
   ASSERT_EQ(module_node.Children().size(), 1);
-  const SymbolTableNode &init_block(module_node.Children().begin()->second);
-  EXPECT_EQ(init_block.Value().metatype, SymbolMetaType::kProceduralBlock);
-
-  // The initial block has one child: the for-loop scope.
-  ASSERT_EQ(init_block.Children().size(), 1);
-  const SymbolTableNode &for_scope(init_block.Children().begin()->second);
+  const SymbolTableNode &for_scope(module_node.Children().begin()->second);
   EXPECT_EQ(for_scope.Value().metatype, SymbolMetaType::kLoopScope);
 
   // 'i' is declared in the for-loop scope.
@@ -999,17 +993,11 @@ TEST_F(BuildSymbolTableTest, ForLoopVariableShadowing) {
   MUST_ASSIGN_LOOKUP_SYMBOL(outer_i, module_node, "i");
   EXPECT_EQ(outer_i_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 
-  // Find the for-loop scope (nested inside the initial block scope).
+  // The unnamed initial block has no declarations of its own.
   const SymbolTableNode *for_scope = nullptr;
   for (const auto &child : module_node.Children()) {
-    if (child.second.Value().metatype == SymbolMetaType::kProceduralBlock) {
-      // This is the initial block. Search inside for the for-loop scope.
-      for (const auto &grandchild : child.second.Children()) {
-        if (grandchild.second.Value().metatype == SymbolMetaType::kLoopScope) {
-          for_scope = &grandchild.second;
-          break;
-        }
-      }
+    if (child.second.Value().metatype == SymbolMetaType::kLoopScope) {
+      for_scope = &child.second;
       break;
     }
   }
@@ -2380,6 +2368,276 @@ TEST_F(BuildSymbolTableTest, ReferenceOneParameterFromRootToPackage) {
     EXPECT_EQ(p_ref.resolved_symbol, &p_pkg);    // resolved "p"
     EXPECT_EQ(mint_ref.resolved_symbol, &mint);  // resolved "p::mint"
   }
+}
+
+TEST_F(BuildSymbolTableTest, PackageImportsInNestedScopes) {
+  TestVerilogSourceFile src("imports.sv", R"(
+localparam int BANKS = 2;
+package defaults;
+  typedef logic state_t;
+  parameter int WIDTH = 4;
+  parameter int DEPTH = 8;
+endpackage
+package overrides;
+  parameter int WIDTH = 16;
+endpackage
+module consumer import defaults::*; ();
+  import overrides::WIDTH;
+  state_t state;
+  if (1) begin : inner
+    localparam int WIDTH = 32;
+    localparam int local_width = WIDTH;
+    localparam int depth_from_package = DEPTH;
+    localparam int bank_count = BANKS;
+  end
+  localparam int imported_width = WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+
+  const SymbolTableNode &root = symbol_table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(banks, root, "BANKS");
+  MUST_ASSIGN_LOOKUP_SYMBOL(defaults, root, "defaults");
+  MUST_ASSIGN_LOOKUP_SYMBOL(overrides, root, "overrides");
+  MUST_ASSIGN_LOOKUP_SYMBOL(state_type, defaults, "state_t");
+  MUST_ASSIGN_LOOKUP_SYMBOL(depth, defaults, "DEPTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(override_width, overrides, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, root, "consumer");
+  MUST_ASSIGN_LOOKUP_SYMBOL(state, consumer, "state");
+  MUST_ASSIGN_LOOKUP_SYMBOL(inner, consumer, "inner");
+  MUST_ASSIGN_LOOKUP_SYMBOL(local_width, inner, "WIDTH");
+
+  ASSERT_NE(state_info.declared_type.user_defined_type, nullptr);
+  const auto consumer_refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(width_ref, consumer_refs, "WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(import_ref, consumer_refs, "overrides");
+
+  symbol_table.ResolveLocallyOnly();
+  EXPECT_EQ(import_ref->components->Value().resolved_symbol, nullptr);
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+
+  std::ostringstream import_path;
+  ReferenceNodeFullPath(import_path, *import_ref->LastLeaf());
+  EXPECT_EQ(import_path.str(), "import overrides[package]::WIDTH");
+
+  EXPECT_EQ(state_info.declared_type.user_defined_type->Value().resolved_symbol,
+            &state_type);
+  EXPECT_EQ(width_ref->LastLeaf()->Value().resolved_symbol, &override_width);
+  EXPECT_EQ(import_ref->components->Value().resolved_symbol, &overrides);
+  EXPECT_EQ(import_ref->LastLeaf()->Value().resolved_symbol, &override_width);
+  const auto inner_refs = inner_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(inner_width_ref, inner_refs, "WIDTH");
+  EXPECT_EQ(inner_width_ref->LastLeaf()->Value().resolved_symbol, &local_width);
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(depth_ref, inner_refs, "DEPTH");
+  EXPECT_EQ(depth_ref->LastLeaf()->Value().resolved_symbol, &depth);
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(bank_count_ref, inner_refs, "BANKS");
+  EXPECT_EQ(bank_count_ref->LastLeaf()->Value().resolved_symbol, &banks);
+}
+
+TEST_F(BuildSymbolTableTest, PackageReexportsResolveToOriginalDeclaration) {
+  TestVerilogSourceFile src("package_export.sv", R"(
+package defaults;
+  parameter int WIDTH = 8;
+  parameter int DEPTH = 16;
+endpackage
+package alternate_config;
+  parameter int WIDTH = 32;
+endpackage
+package selected_config;
+  import defaults::*, alternate_config::*;
+  export defaults::WIDTH;
+  localparam int SELECTED_WIDTH = WIDTH;
+endpackage
+package public_config;
+  import defaults::*, selected_config::*;
+  export selected_config::*;
+  function automatic int data_width();
+    return WIDTH;
+  endfunction
+endpackage
+package board_config;
+  import public_config::WIDTH, defaults::DEPTH;
+  export *::*;
+endpackage
+module consumer;
+  import board_config::DEPTH, public_config::*;
+  localparam int BUS_WIDTH = WIDTH;
+  localparam int BUFFER_DEPTH = DEPTH;
+  localparam int QUALIFIED_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+
+  const SymbolTableNode &root = symbol_table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(defaults, root, "defaults");
+  MUST_ASSIGN_LOOKUP_SYMBOL(width, defaults, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(depth, defaults, "DEPTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(selected_config, root, "selected_config");
+  const auto export_refs =
+      selected_config_info.LocalReferencesMapViewForTesting();
+  const auto &default_refs = export_refs.at("defaults");
+  ASSERT_EQ(default_refs.size(), 2);
+  const auto export_ref = std::find_if(
+      default_refs.begin(), default_refs.end(), [](const auto *ref) {
+        return ref->components->Value().ref_type ==
+               ReferenceType::kPackageExport;
+      });
+  ASSERT_NE(export_ref, default_refs.end());
+  EXPECT_EQ((*export_ref)->LastLeaf()->Value().resolved_symbol, &width);
+  std::ostringstream export_path;
+  ReferenceNodeFullPath(export_path, *(*export_ref)->LastLeaf());
+  EXPECT_EQ(export_path.str(), "export defaults[package]::WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(selected_width_ref, export_refs, "WIDTH");
+  EXPECT_EQ(selected_width_ref->LastLeaf()->Value().resolved_symbol, &width);
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, root, "consumer");
+  const auto refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(width_ref, refs, "WIDTH");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(depth_ref, refs, "DEPTH");
+  EXPECT_EQ(width_ref->LastLeaf()->Value().resolved_symbol, &width);
+  EXPECT_EQ(depth_ref->LastLeaf()->Value().resolved_symbol, &depth);
+  const auto &board_refs = refs.at("board_config");
+  ASSERT_EQ(board_refs.size(), 2);
+  for (const auto *ref : board_refs) {
+    const auto &member = ref->LastLeaf()->Value();
+    EXPECT_EQ(member.resolved_symbol,
+              member.identifier == "WIDTH" ? &width : &depth);
+  }
+}
+
+TEST_F(BuildSymbolTableTest, PackageExportsRequireAnActualImport) {
+  TestVerilogSourceFile src("unused_exports.sv", R"(
+package defaults;
+  parameter int WIDTH = 8;
+  parameter int DEPTH = 16;
+  parameter int CHANNELS = 2;
+endpackage
+package board_limits;
+  parameter int MAX_LANES = 16;
+endpackage
+package public_config;
+  import defaults::*;
+  import board_limits::MAX_LANES;
+  export defaults::*;
+  localparam int DATA_WIDTH = WIDTH;
+  function automatic int channel_count(int CHANNELS);
+    return CHANNELS;
+  endfunction
+endpackage
+package invalid_config;
+  export defaults::WIDTH;
+endpackage
+module consumer;
+  localparam int BUS_WIDTH = public_config::WIDTH;
+  localparam int UNUSED_DEPTH = public_config::DEPTH;
+  localparam int SHADOWED_COUNT = public_config::CHANNELS;
+  localparam int PRIVATE_LANES = public_config::MAX_LANES;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 4);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("DEPTH"));
+  EXPECT_THAT(diagnostics[1].message(), HasSubstr("CHANNELS"));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("MAX_LANES"));
+  EXPECT_THAT(diagnostics[3].message(), HasSubstr("without a matching import"));
+}
+
+TEST_F(BuildSymbolTableTest, CyclicPackageExportsLeaveMissingNameUnresolved) {
+  TestVerilogSourceFile src("cyclic_exports.sv", R"(
+package board_config;
+  import platform_config::*;
+  export platform_config::WIDTH;
+endpackage
+package platform_config;
+  import board_config::*;
+  export board_config::WIDTH;
+endpackage
+module consumer;
+  localparam int BUS_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 3);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("platform_config::WIDTH"));
+  EXPECT_THAT(diagnostics[1].message(),
+              HasSubstr("No member symbol \"WIDTH\""));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("board_config::WIDTH"));
+}
+
+TEST_F(BuildSymbolTableTest, PackageReexportsDiagnoseConflictingDeclarations) {
+  TestVerilogSourceFile src("conflicting_exports.sv", R"(
+package low_power_config;
+  parameter int WIDTH = 8;
+endpackage
+package high_speed_config;
+  parameter int WIDTH = 32;
+endpackage
+package board_config;
+  import low_power_config::*, high_speed_config::*;
+  export low_power_config::WIDTH, high_speed_config::WIDTH;
+endpackage
+module consumer;
+  import board_config::*;
+  localparam int BUS_WIDTH = WIDTH;
+  localparam int QUALIFIED_WIDTH = board_config::WIDTH;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 4);
+  for (const auto &diagnostic : diagnostics) {
+    EXPECT_THAT(diagnostic.message(),
+                HasSubstr("Ambiguous imported symbol \"WIDTH\""));
+  }
+}
+
+TEST_F(BuildSymbolTableTest, PackageImportLookupFailures) {
+  TestVerilogSourceFile src("invalid_imports.sv", R"(
+package first;
+  parameter int VALUE = 1;
+endpackage
+package second;
+  parameter int VALUE = 2;
+endpackage
+module consumer;
+  import unknown::*, first::*, second::*, first::MISSING;
+  localparam int result = VALUE;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable symbol_table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &symbol_table));
+  std::vector<absl::Status> diagnostics;
+  symbol_table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 3);
+  EXPECT_THAT(diagnostics[0].message(), HasSubstr("unknown"));
+  EXPECT_THAT(diagnostics[1].message(), HasSubstr("MISSING"));
+  EXPECT_THAT(diagnostics[2].message(), HasSubstr("Ambiguous imported symbol"));
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(consumer, symbol_table.Root(), "consumer");
+  const auto refs = consumer_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(value_ref, refs, "VALUE");
+  EXPECT_EQ(value_ref->LastLeaf()->Value().resolved_symbol, nullptr);
 }
 
 TEST_F(BuildSymbolTableTest,
@@ -9623,6 +9881,268 @@ TEST_F(BuildSymbolTableTest, InterfaceDeclarationWithPorts) {
     symbol_table.Resolve(&resolve_diagnostics);  // nothing to resolve
     EXPECT_EMPTY_STATUSES(resolve_diagnostics);
   }
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceMemberDeclarationScopes) {
+  TestVerilogSourceFile src("bus_if.sv", R"(
+module endpoint;
+endmodule
+interface bus_if #(parameter int WIDTH = 4)(input logic clk);
+  wire net_member;
+  logic [WIDTH-1:0] data;
+  localparam int LIMIT = WIDTH;
+  typedef enum logic {IDLE, BUSY} state_t;
+  state_t state = IDLE;
+  function int fetch(input int index);
+    int local_copy;
+    local_copy = index + LIMIT;
+    return local_copy;
+  endfunction
+  task put;
+    input int arg, extra;
+    int local_copy;
+    local_copy = arg + extra;
+  endtask
+  endpoint inst();
+  if (WIDTH > 0) begin : lane
+    logic ready;
+  end
+  for (genvar i = 0; i < WIDTH; ++i) begin : channel
+    wire active = data[i];
+  end
+  clocking cb @(posedge clk);
+    input data, sampled = state;
+  endclocking
+  default clocking cb;
+  sequence seq(logic sig);
+    sig;
+  endsequence
+  property prop(logic sig);
+    logic local_sig;
+    sig |-> local_sig;
+  endproperty
+  assert property (prop(data));
+  covergroup coverage(input int sample_value) @(posedge clk);
+    coverpoint sample_value;
+  endgroup
+endinterface
+module top;
+  bus_if bus(.clk(1'b0));
+  initial begin
+    bus.put(1, 2);
+    if (bus.lane.ready && bus.channel[0].active && bus.cb.sampled) begin end
+  end
+endmodule
+)");
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  ASSERT_TRUE(build_diagnostics.empty()) << build_diagnostics.front();
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(bus, symbol_table.Root(), "bus_if");
+  for (const auto &[name, metatype] :
+       std::initializer_list<std::pair<std::string_view, SymbolMetaType>>{
+           {"clk", SymbolMetaType::kDataNetVariableInstance},
+           {"net_member", SymbolMetaType::kDataNetVariableInstance},
+           {"data", SymbolMetaType::kDataNetVariableInstance},
+           {"WIDTH", SymbolMetaType::kParameter},
+           {"LIMIT", SymbolMetaType::kParameter},
+           {"state_t", SymbolMetaType::kTypeAlias},
+           {"IDLE", SymbolMetaType::kTypeAlias},
+           {"BUSY", SymbolMetaType::kTypeAlias},
+           {"state", SymbolMetaType::kDataNetVariableInstance},
+           {"fetch", SymbolMetaType::kFunction},
+           {"put", SymbolMetaType::kTask},
+           {"inst", SymbolMetaType::kDataNetVariableInstance},
+           {"lane", SymbolMetaType::kGenerate},
+           {"channel", SymbolMetaType::kGenerateLoop},
+           {"cb", SymbolMetaType::kClocking},
+           {"seq", SymbolMetaType::kSequence},
+           {"prop", SymbolMetaType::kProperty},
+           {"coverage", SymbolMetaType::kCovergroup},
+       }) {
+    MUST_ASSIGN_LOOKUP_SYMBOL(member, bus, name);
+    EXPECT_EQ(member_info.metatype, metatype) << name;
+  }
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch, bus, "fetch");
+  MUST_ASSIGN_LOOKUP_SYMBOL(index, fetch, "index");
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch_local, fetch, "local_copy");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put, bus, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(arg, put, "arg");
+  MUST_ASSIGN_LOOKUP_SYMBOL(extra, put, "extra");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_local, put, "local_copy");
+  MUST_ASSIGN_LOOKUP_SYMBOL(lane, bus, "lane");
+  MUST_ASSIGN_LOOKUP_SYMBOL(ready, lane, "ready");
+  MUST_ASSIGN_LOOKUP_SYMBOL(channel, bus, "channel");
+  MUST_ASSIGN_LOOKUP_SYMBOL(active, channel, "active");
+  MUST_ASSIGN_LOOKUP_SYMBOL(genvar, channel, "i");
+  MUST_ASSIGN_LOOKUP_SYMBOL(clock, bus, "cb");
+  MUST_ASSIGN_LOOKUP_SYMBOL(sampled, clock, "sampled");
+  MUST_ASSIGN_LOOKUP_SYMBOL(seq, bus, "seq");
+  MUST_ASSIGN_LOOKUP_SYMBOL(seq_arg, seq, "sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop, bus, "prop");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop_arg, prop, "sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop_local, prop, "local_sig");
+  MUST_ASSIGN_LOOKUP_SYMBOL(coverage, bus, "coverage");
+  MUST_ASSIGN_LOOKUP_SYMBOL(sample_value, coverage, "sample_value");
+  for (const std::string_view name :
+       {"index", "arg", "extra", "local_copy", "ready", "sampled", "sig",
+        "local_sig", "sample_value"}) {
+    EXPECT_EQ(bus.Find(name), bus.end()) << name;
+  }
+
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  EXPECT_EMPTY_STATUSES(resolve_diagnostics);
+  const auto refs = fetch_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(argument_ref, refs, "index");
+  EXPECT_EQ(argument_ref->components->Value().resolved_symbol, &index);
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceModportMemberReferences) {
+  constexpr std::string_view source = R"(
+module aaa_consumer(bus_if #(.WIDTH(2)).reader restricted, next_port,
+                    bus_if unrestricted);
+  bus_if bus_inst(.clk(1'b0));
+  wrapper_if wrapper();
+  virtual interface bus_if #(.WIDTH(4)).reader view;
+  virtual bus_if whole;
+  initial begin
+    bus_inst.put(1);
+    restricted.put(1);
+    bus_inst.reader.put(1);
+    bus_inst.writer.receive(1);
+    if (view.cb.data && restricted.valid && unrestricted.data && whole.data &&
+        next_port.data && wrapper.inner.data)
+      if (restricted.fetch(1) && restricted.data) begin end
+  end
+endmodule
+module nonansi(port_with_modport, plain_port);
+  bus_if.reader port_with_modport;
+  bus_if plain_port;
+  initial if (port_with_modport.data && plain_port.data) begin end
+endmodule
+interface bus_if #(parameter int WIDTH = 4)(input logic clk);
+  logic [WIDTH-1:0] data;
+  logic enabled;
+  function int fetch(input int index);
+    return index;
+  endfunction
+  task put(input int value);
+  endtask
+  clocking cb @(posedge clk);
+    input data;
+  endclocking
+  modport reader(input data, .valid(enabled && data[0]), clocking cb,
+                 import fetch, import task put(input int value)),
+          writer(output .data(data), export task receive(input int value));
+endinterface
+interface wrapper_if;
+  bus_if inner(.clk(1'b0));
+endinterface
+)";
+  TestVerilogSourceFile src("bus_if.sv", source);
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  ASSERT_TRUE(build_diagnostics.empty()) << build_diagnostics.front();
+
+  MUST_ASSIGN_LOOKUP_SYMBOL(bus, symbol_table.Root(), "bus_if");
+  MUST_ASSIGN_LOOKUP_SYMBOL(data, bus, "data");
+  MUST_ASSIGN_LOOKUP_SYMBOL(enabled, bus, "enabled");
+  MUST_ASSIGN_LOOKUP_SYMBOL(fetch, bus, "fetch");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put, bus, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(clock, bus, "cb");
+  MUST_ASSIGN_LOOKUP_SYMBOL(width, bus, "WIDTH");
+  MUST_ASSIGN_LOOKUP_SYMBOL(reader, bus, "reader");
+  MUST_ASSIGN_LOOKUP_SYMBOL(writer, bus, "writer");
+  EXPECT_EQ(reader_info.metatype, SymbolMetaType::kModport);
+  EXPECT_EQ(writer_info.metatype, SymbolMetaType::kModport);
+  MUST_ASSIGN_LOOKUP_SYMBOL(valid, reader, "valid");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_prototype, reader, "put");
+  MUST_ASSIGN_LOOKUP_SYMBOL(put_formal, put_prototype, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(receive, writer, "receive");
+  MUST_ASSIGN_LOOKUP_SYMBOL(receive_formal, receive, "value");
+  EXPECT_EQ(bus.Find("valid"), bus.end());
+  EXPECT_EQ(bus.Find("receive"), bus.end());
+
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  EXPECT_EMPTY_STATUSES(resolve_diagnostics);
+
+  const auto expect_reference = [&](std::string_view spelling,
+                                    const SymbolTableNode &target) {
+    const size_t start = source.find(spelling);
+    ASSERT_NE(start, std::string_view::npos) << spelling;
+    const std::string_view name = *target.Key();
+    const size_t offset = spelling.rfind(name);
+    ASSERT_NE(offset, std::string_view::npos) << spelling;
+    const auto *position =
+        src.GetTextStructure()->Contents().data() + start + offset;
+    const ReferenceComponent *match = nullptr;
+    symbol_table.Root().ApplyPreOrder([&](const SymbolInfo &info) {
+      for (const auto &ref : info.local_references_to_bind) {
+        verible::ApplyPreOrder(*ref.components,
+                               [&](const ReferenceComponent &c) {
+                                 if (c.identifier.data() == position)
+                                   match = &c;
+                               });
+      }
+    });
+    ASSERT_NE(match, nullptr) << spelling;
+    EXPECT_EQ(match->resolved_symbol, &target) << spelling;
+  };
+  expect_reference(".WIDTH(2)", width);
+  expect_reference("#(.WIDTH(2)).reader restricted", reader);
+  expect_reference("bus_if.reader port_with_modport", reader);
+  expect_reference(".WIDTH(4)", width);
+  expect_reference("#(.WIDTH(4)).reader", reader);
+  expect_reference("bus_inst.put(1)", put);
+  expect_reference("bus_inst.reader.put(1)", put);
+  expect_reference("restricted.put(1)", put);
+  expect_reference("bus_inst.writer.receive(1)", receive);
+  expect_reference("view.cb", clock);
+  expect_reference("view.cb.data", data);
+  expect_reference("restricted.valid", valid);
+  expect_reference("unrestricted.data", data);
+  expect_reference("next_port.data", data);
+  expect_reference("port_with_modport.data", data);
+  expect_reference("plain_port.data", data);
+  expect_reference("wrapper.inner.data", data);
+  expect_reference("whole.data", data);
+  expect_reference("restricted.fetch(1)", fetch);
+  expect_reference("restricted.data)", data);
+  expect_reference("input data, .valid", data);
+  expect_reference(".data(data)", data);
+  expect_reference(".valid(enabled", enabled);
+  expect_reference("import fetch", fetch);
+  expect_reference("import task put(", put);
+}
+
+TEST_F(BuildSymbolTableTest, InterfaceModportLimitsMemberLookup) {
+  TestVerilogSourceFile src("bus_if.sv", R"(
+interface bus_if;
+  logic visible, hidden;
+  modport reader(input visible);
+endinterface
+module consumer(bus_if.reader bus);
+  wire selected = bus.visible;
+  wire excluded = bus.hidden;
+endmodule
+)");
+  const auto status = src.Parse();
+  ASSERT_TRUE(status.ok()) << status.message();
+  SymbolTable symbol_table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &symbol_table);
+  EXPECT_EMPTY_STATUSES(build_diagnostics);
+  std::vector<absl::Status> resolve_diagnostics;
+  symbol_table.Resolve(&resolve_diagnostics);
+  ASSIGN_MUST_HAVE_UNIQUE(error, resolve_diagnostics);
+  EXPECT_EQ(error.code(), absl::StatusCode::kNotFound);
+  EXPECT_THAT(error.message(), HasSubstr("No member symbol \"hidden\""));
 }
 
 TEST_F(BuildSymbolTableTest, InterfaceDeclarationMultiple) {
