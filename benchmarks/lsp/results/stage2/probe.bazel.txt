@@ -1,0 +1,10 @@
+
+cc_binary(
+    name = "snapshot-memory",
+    srcs = ["snapshot-memory.cc"],
+    deps = [
+        ":lsp-parse-buffer",
+        ":symbol-table-handler",
+        "//verible/verilog/analysis:verilog-project",
+    ],
+)

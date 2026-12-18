@@ -1,0 +1,4 @@
+generation,phase,rss_kib,peak_kib,allocated_kib
+0,active,170276,170276,194203
+1,published,333848,333848,387564
+1,released,333848,333848,194256
