@@ -512,6 +512,12 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
   std::future<bool> retirement;
   shutdown_requested_ = false;
   while (!shutdown_requested_) {
+    // A cancelled request can be answered before a shared build finishes.
+    // The job holds its own message and observes the same atomic error.
+    if (active && active->request_state->error.load()) {
+      dispatch(*active);
+      active.reset();
+    }
     while (!waiting.empty() && waiting.front().request_state->error.load()) {
       dispatch(waiting.front());
       waiting.pop_front();
@@ -532,7 +538,7 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
       buffers.CopyFrom(parsed_buffers_);
       const auto capabilities = completion_capabilities_;
       const auto changes = symbol_table_handler_.TakeChanges();
-      job = pool.ExecAsync<bool>([&, changes, capabilities] {
+      job = pool.ExecAsync<bool>([&, changes, capabilities, active] {
         try {
           result.snapshot =
               analysis.Analyze(changes, [&] { return cancel.load(); });
@@ -557,8 +563,11 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
           }
         } catch (const std::exception &e) {
           LOG(ERROR) << "Analysis failed: " << e.what();
-          if (active)
-            active->request_state->error = JsonRpcDispatcher::kRequestCancelled;
+          if (active) {
+            int expected = 0;
+            active->request_state->error.compare_exchange_strong(
+                expected, JsonRpcDispatcher::kRequestCancelled);
+          }
         }
         std::lock_guard lock(mutex);
         finished = true;
@@ -571,12 +580,17 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
     {
       std::unique_lock lock(mutex);
       const auto wake = [&] {
-        return finished || !pending.empty() || (input_finished && !job.valid());
+        return finished || !pending.empty() ||
+               (input_finished && !job.valid()) ||
+               (active && active->request_state->error.load()) ||
+               (!waiting.empty() &&
+                waiting.front().request_state->error.load());
       };
-      if (job.valid())
+      if (job.valid() || deadline == Clock::time_point::max()) {
         ready.wait(lock, wake);
-      else if (!ready.wait_until(lock, deadline, wake))
+      } else if (!ready.wait_until(lock, deadline, wake)) {
         continue;
+      }
       if (finished) {
         finished = false;
         lock.unlock();
@@ -597,6 +611,11 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
           VLOG(1) << "Published project revision " << revision;
         }
         if (active) {
+          if (revision != symbol_table_handler_.project_revision()) {
+            int expected = 0;
+            active->request_state->error.compare_exchange_strong(
+                expected, JsonRpcDispatcher::kContentModified);
+          }
           completion_result_ = &result.items;
           signature_result_ = &result.signature;
           dispatch(*active);
@@ -607,7 +626,10 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
         result = {};
         continue;
       }
-      if (pending.empty()) break;
+      if (pending.empty()) {
+        if (job.valid()) continue;
+        break;
+      }
       message = std::move(pending.front());
       pending.pop_front();
     }

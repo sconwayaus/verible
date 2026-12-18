@@ -16,6 +16,9 @@
 
 #include "verible/verilog/parser/verilog-parser.h"
 
+#include <mutex>
+#include <shared_mutex>
+
 #include "absl/flags/flag.h"
 #include "verible/common/parser/parser-param.h"
 #include "verible/common/util/value-saver.h"
@@ -36,8 +39,15 @@ extern int verilog_debug;  // symbol defined in bison-generated verilog.tab.cc
 
 // parser wrapper to enable debug traces
 int verilog_parse_wrapper(::verible::ParserParam *param) {
-  const verible::ValueSaver<int> save_global_debug(
-      &verilog_debug, absl::GetFlag(FLAGS_verilog_trace_parser) ? 1 : 0);
+  // Bison reads a process-global debug flag throughout the parse. Ordinary
+  // parses may run concurrently, but a traced parse temporarily writes it.
+  static std::shared_mutex trace_mutex;
+  if (!absl::GetFlag(FLAGS_verilog_trace_parser)) {
+    std::shared_lock lock(trace_mutex);
+    return verilog_parse(param);
+  }
+  std::unique_lock lock(trace_mutex);
+  const verible::ValueSaver<int> save_global_debug(&verilog_debug, 1);
   return verilog_parse(param);
 }
 
