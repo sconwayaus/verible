@@ -960,12 +960,16 @@ std::vector<std::string_view> GetLeadingDeclarationComments(
     const SymbolInfo &info, std::string_view declaration) {
   const auto *text =
       info.file_origin ? info.file_origin->GetTextStructure() : nullptr;
-  if (!text || declaration.empty() || !text->ContainsText(declaration)) {
-    return {};
-  }
-  const auto contents = text->Contents();
+  return text ? GetLeadingDeclarationComments(*text, declaration)
+              : std::vector<std::string_view>{};
+}
+
+std::vector<std::string_view> GetLeadingDeclarationComments(
+    const verible::TextStructureView &text, std::string_view declaration) {
+  if (declaration.empty() || !text.ContainsText(declaration)) return {};
+  const auto contents = text.Contents();
   const auto start = declaration.data() - contents.data();
-  const auto before = text->TokenRangeSpanningOffsets(0, start);
+  const auto before = text.TokenRangeSpanningOffsets(0, start);
   std::vector<std::string_view> leading;
   size_t next = start;
   for (const auto &token : verible::const_reversed_view(before)) {

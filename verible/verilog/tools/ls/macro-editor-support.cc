@@ -36,8 +36,8 @@
 #include "verible/verilog/parser/verilog-token-classifications.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
+#include "verible/verilog/tools/ls/hover.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
-#include "verible/verilog/tools/ls/macro-navigation.h"
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
 namespace verilog {
@@ -45,7 +45,8 @@ namespace {
 
 std::optional<verible::TokenInfo> MacroTokenAt(std::string_view text,
                                                std::size_t offset,
-                                               bool include_end) {
+                                               bool include_end,
+                                               bool allow_declaration = false) {
   VerilogLexer lexer(text);
   for (auto token = lexer.DoNextToken(); !token.isEOF();
        token = lexer.DoNextToken()) {
@@ -59,6 +60,9 @@ std::optional<verible::TokenInfo> MacroTokenAt(std::string_view text,
       case MacroCallId:
       case MacroNumericWidth:
         return token;
+      case PP_Identifier:
+        if (allow_declaration) return token;
+        break;
       case MacroArg:
         return MacroTokenAt(token.text(), offset - start, include_end);
       case TK_OTHER:
@@ -196,23 +200,29 @@ const std::vector<verible::MacroParameterInfo> *MacroCallParameters(
 }
 
 std::string_view MacroDeclarationText(const verible::TextStructureView &text,
-                                      verible::lsp::Position name) {
+                                      std::string_view name) {
   const auto source = text.Contents();
-  VerilogLexer lexer(source);
   std::size_t directive_start = 0;
   bool matching_definition = false;
-  for (auto token = lexer.DoNextToken(); !token.isEOF();
-       token = lexer.DoNextToken()) {
+  for (const auto &token : text.TokenStream()) {
     if (token.token_enum() == PP_define) {
       directive_start = token.left(source);
       matching_definition = false;
     } else if (token.token_enum() == PP_Identifier) {
-      const auto position = text.GetLineColAtOffset(token.left(source));
-      matching_definition |=
-          position.line == name.line && position.column == name.character;
+      matching_definition |= token.text().data() == name.data();
     } else if (token.token_enum() == PP_define_body && matching_definition) {
-      return absl::StripTrailingAsciiWhitespace(source.substr(
-          directive_start, token.right(source) - directive_start));
+      const auto body = token.text();
+      auto end = token.left(source);
+      VerilogLexer body_lexer(body);
+      for (auto part = body_lexer.DoNextToken(); !part.isEOF();
+           part = body_lexer.DoNextToken()) {
+        const auto kind = static_cast<verilog_tokentype>(part.token_enum());
+        if (!IsComment(kind) && !IsWhitespace(kind)) {
+          end = token.left(source) + part.right(body);
+        }
+      }
+      return absl::StripTrailingAsciiWhitespace(
+          source.substr(directive_start, end - directive_start));
     }
   }
   return {};
@@ -401,34 +411,67 @@ std::optional<verible::lsp::Hover> VerilogLanguageServer::HoverOnMacro(
     return std::nullopt;
   }
   const auto macro =
-      MacroTokenAt(text.Contents(), *cursor, /*include_end=*/false);
-  if (!macro || macro->text().size() == 1) return std::nullopt;
+      MacroTokenAt(text.Contents(), *cursor, /*include_end=*/false,
+                   /*allow_declaration=*/true);
+  if (!macro || macro->text() == "`") return std::nullopt;
   const std::size_t start = macro->text().data() - text.Contents().data();
   const std::size_t end = start + macro->text().size();
 
-  // The navigation index uses Verible's source columns, while LSP positions
-  // are measured in UTF-16 code units.
-  const auto position = text.GetLineColAtOffset(*cursor);
-  const verible::lsp::TextDocumentPositionParams lookup{
-      .textDocument = params.textDocument,
-      .position = {.line = position.line, .character = position.column},
-  };
-  const auto definitions =
-      ScanMacroNavigation(params.textDocument.uri).DefinitionsAt(lookup);
-  if (!definitions) return std::nullopt;
-  for (const auto &definition : *definitions) {
-    if (definition.uri != params.textDocument.uri) continue;
-    const auto declaration = MacroDeclarationText(text, definition.range.start);
-    if (declaration.empty()) continue;
+  const auto data = ScanMacros(params.textDocument.uri, text.Contents());
+  std::optional<verible::TokenInfo> definition;
+  if (macro->token_enum() == PP_Identifier) {
+    const auto declaration =
+        std::find_if(data.macro_declarations.begin(),
+                     data.macro_declarations.end(), [&](const auto &token) {
+                       return token.text().data() == macro->text().data();
+                     });
+    if (declaration != data.macro_declarations.end()) definition = *declaration;
+  } else {
+    const auto invocation = std::find_if(
+        data.macro_invocations.begin(), data.macro_invocations.end(),
+        [&](const auto &call) {
+          return call.invocation.text().data() == macro->text().data();
+        });
+    if (invocation != data.macro_invocations.end()) {
+      definition = invocation->definition;
+    }
+  }
+  if (!definition) return std::nullopt;
+
+  const auto make_hover = [&](const verible::TextStructureView &definition_text)
+      -> std::optional<verible::lsp::Hover> {
+    const auto declaration =
+        MacroDeclarationText(definition_text, definition->text());
+    if (declaration.empty()) return std::nullopt;
 
     verible::lsp::Hover hover;
     hover.contents.value =
         absl::StrCat("```systemverilog\n", declaration, "\n```");
+    const auto documentation =
+        FormatLeadingHoverDocumentation(definition_text, declaration);
+    if (!documentation.empty()) {
+      absl::StrAppend(&hover.contents.value, "\n\n", documentation);
+    }
     hover.range = RangeOnLine(text, params.position.line, start, end);
     hover.has_range = true;
     return hover;
+  };
+
+  // Include snapshots already contain the tokens used to resolve the macro.
+  // Read its declaration and comments from that same buffer.
+  for (const auto &include : data.macro_include_sources) {
+    if (include.text->Data().ContainsText(definition->text())) {
+      return make_hover(include.text->Data());
+    }
   }
-  return std::nullopt;
+  if (!text.ContainsText(definition->text())) return std::nullopt;
+  verible::TextStructureView definition_text(text.Contents());
+  VerilogLexer lexer(text.Contents());
+  auto &tokens = definition_text.MutableTokenStream();
+  do {
+    tokens.push_back(lexer.DoNextToken());
+  } while (!tokens.back().isEOF());
+  return make_hover(definition_text);
 }
 
 }  // namespace verilog
