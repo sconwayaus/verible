@@ -17,6 +17,7 @@
 
 #include "verible/verilog/analysis/verilog-analyzer.h"
 
+#include <algorithm>
 #include <memory>
 #include <ostream>
 #include <string_view>
@@ -213,22 +214,40 @@ std::unique_ptr<VerilogAnalyzer> VerilogAnalyzer::AnalyzeAutomaticMode(
 std::unique_ptr<VerilogAnalyzer>
 VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(std::string_view text,
                                                     std::string_view name) {
-  std::unique_ptr<verilog::VerilogAnalyzer> parser;
+  std::unique_ptr<VerilogAnalyzer> parser;
+  std::unique_ptr<VerilogAnalyzer> original_syntax_error;
   for (bool preprocess_expand_macros : {false, true}) {
-    bool expand_macro_status = false;
     for (bool preprocess_filter_branches : {false, true}) {
       parser = verilog::VerilogAnalyzer::AnalyzeAutomaticMode(
           text, name,
           {.filter_branches = preprocess_filter_branches,
            .expand_macros = preprocess_expand_macros});
       if (parser && parser->LexStatus().ok() && parser->ParseStatus().ok()) {
-        expand_macro_status = true;
-        break;
+        return parser;
       }
-      VLOG(1) << "Retry parsing with filter branches enabled";
+      if (parser && !preprocess_expand_macros && !original_syntax_error) {
+        const auto &rejected_tokens = parser->GetRejectedTokens();
+        if (std::any_of(rejected_tokens.begin(), rejected_tokens.end(),
+                        [](const verible::RejectedToken &token) {
+                          return token.phase ==
+                                 verible::AnalysisPhase::kParsePhase;
+                        })) {
+          original_syntax_error.swap(parser);
+        }
+      }
+      if (!preprocess_filter_branches) {
+        VLOG(1) << "Retry parsing with filter branches enabled";
+      }
     }
-    if (expand_macro_status) break;
-    VLOG(1) << "Retry parsing with macro expanding enabled";
+    if (!preprocess_expand_macros) {
+      VLOG(1) << "Retry parsing with macro expanding enabled";
+    }
+  }
+  // Macro expansion can fail before the parser sees the source, for example
+  // when a macro is defined outside the current file.
+  if (original_syntax_error && parser &&
+      !parser->PreprocessorData().errors.empty()) {
+    return original_syntax_error;
   }
   return parser;
 }

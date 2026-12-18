@@ -538,8 +538,41 @@ endmodule
     // Also, fallback should succeed with that.
     const auto with_fallback =
         VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(code, "<file>");
-    EXPECT_OK(should_succeed->ParseStatus());
+    EXPECT_OK(with_fallback->ParseStatus());
   }
+}
+
+TEST(AnalyzeVerilogAutomaticMode, MacroExpansionFailurePreservesSyntaxError) {
+  constexpr std::string_view code = R"(
+`TEST
+module test ();
+  int a;
+  assign a = 1
+endmodule
+)";
+  const auto analyzer =
+      VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(code, "<file>");
+  ASSERT_OK(analyzer->LexStatus());
+  EXPECT_FALSE(analyzer->ParseStatus().ok());
+  const auto &rejects = analyzer->GetRejectedTokens();
+  ASSERT_THAT(rejects, SizeIs(1));
+  EXPECT_EQ(rejects.front().phase, AnalysisPhase::kParsePhase);
+  EXPECT_EQ(rejects.front().token_info.text(), "endmodule");
+}
+
+TEST(AnalyzeVerilogAutomaticMode, MacroExpansionFallbackSucceeds) {
+  constexpr std::string_view code = R"(
+`define END_MODULE endmodule
+module test;
+`END_MODULE
+)";
+  const auto original =
+      VerilogAnalyzer::AnalyzeAutomaticMode(code, "<file>", kDefaultPreprocess);
+  ASSERT_FALSE(original->ParseStatus().ok());
+  const auto analyzer =
+      VerilogAnalyzer::AnalyzeAutomaticPreprocessFallback(code, "<file>");
+  EXPECT_OK(analyzer->ParseStatus());
+  EXPECT_TRUE(analyzer->GetRejectedTokens().empty());
 }
 
 // Tests that automatic mode parsing can detect that some first failing

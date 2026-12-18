@@ -79,10 +79,9 @@ class VerilogAnalyzer : public verible::FileAnalyzer {
       std::string_view text, std::string_view name,
       const VerilogPreprocess::Config &preprocess_config);
 
-  // Automatically analyze with correct parsing mode like AnalyzeAutomaticMode()
-  // but attempt first with preprocessor disabled to get as complete as
-  // possible parse tree; if this yields to syntax errors, fall back to
-  // enabling preprocess branches.
+  // Analyze like AnalyzeAutomaticMode(), retrying with branch filtering and
+  // macro expansion as needed. Preserve the original syntax diagnostics when
+  // the final retry fails during preprocessing.
   static std::unique_ptr<VerilogAnalyzer> AnalyzeAutomaticPreprocessFallback(
       std::string_view text, std::string_view name);
 
