@@ -111,9 +111,11 @@
 
   - [x] Stage 4 — `lsp_instantiation_diagnostics`, based on `lsp_background_analysis` and `check-instantiations`. Publish local syntax/lint diagnostics immediately. Schedule instantiation checking in the background against the worker's resolved snapshot and publish only current findings for open affected buffers. Clear stale findings on edits, configuration changes, deletion, and unavailable or changed declarations. Keep push and pull diagnostics consistent. Verify cross-file caller updates, including unsaved module declaration changes, and ensure the checker adds less than 5 ms of synchronous edit processing. Keep checks opt-in until the latency and correctness targets are met, then evaluate restoring default-on instantiation checks.
 
-    Implemented on `lsp_instantiation_diagnostics` at `95643e50` and integrated into `my_master` at `4a81232a`. The server publishes local diagnostics immediately and clears stale caller warnings while the worker checks the latest resolved snapshot. The background regression verifies unsaved declaration changes and matching push and pull results. The [Stage 4 benchmark](benchmarks/lsp/results/stage4/README.md) measured 0.687 ms p95 for edits with checks enabled at 1M lines, up 0.034 ms. Keep checks opt-in pending measurements of interactive requests and projects with many open callers.
+    Implemented on `lsp_instantiation_diagnostics` at `95643e50` and integrated into `my_master` at `4a81232a`. The server publishes local diagnostics immediately and clears stale caller warnings while the worker checks the latest resolved snapshot. The background regression verifies unsaved declaration changes and matching push and pull results. The [Stage 4 benchmark](benchmarks/lsp/results/stage4/README.md) measured 0.687 ms p95 for edits with checks enabled at 1M lines, up 0.034 ms. Follow-up validation passed all 651 optimized Linux targets and eight native Windows targets after fixing Windows parser generation on `fix_windows_parser_error_recovery` at `9296b71b`. The [follow-up measurements](benchmarks/lsp/results/stage4/followup/README.md) found a p95 edit latency of 1.303 ms with 100 open callers on the million-line project, up 0.122 ms. The native Windows million-line edit benchmark also passed, measuring 1.103 ms p95 with checks enabled. Fresh Linux definition latency increased from 686 ms to 887 ms at the median with one open caller. Keep checks opt-in because requests waiting for the shared worker still incur the checking cost.
 
   - [ ] Stage 5 — Optional profiling-driven optimisation. Consider a separate `lsp_symbol_lookup_index` branch based on `lsp_background_analysis` to index resolved references by file and source offset. Evaluate safe single-file resolution, parallel parsing, temporary completion/signature-help analysis reduction and incremental symbol-table building only if the measured benefits justify the complexity. For incremental rebuilding, prove dependency invalidation against full-build results, including changes in resolution, package imports, includes, ambiguity and moved declarations. Named port matching optimisations are a low priority for typical 10-port modules.
+
+    Follow-up profiling measured 511 ms construction, 129 ms resolution and 192 ms checking on the 1M-line project. Steady cached definition p50 was 46 ms. The first definition immediately after snapshot replacement took around 198 ms, consistent with retirement on the shared worker. Defer a lookup index until a prototype demonstrates sufficient benefit for its memory and construction costs. Investigate reducing rebuild, retirement and checker costs first. See the [Stage 5 assessment](benchmarks/lsp/results/stage4/followup/README.md#stage-5-assessment).
 
   **Benchmark extensions for Stage 3 and later**
 
@@ -135,6 +137,7 @@
   "lsp_background_analysis lsp_project_snapshot lsp_scope_completion"
   "check-instantiations"
   "lsp_instantiation_diagnostics lsp_background_analysis check-instantiations"
+  "fix_windows_parser_error_recovery"
   ```
 
   Keep a single registration of `check-instantiations`. Register the corresponding merge order in `BRANCHES_TO_MERGE` in [merge.sh](merge.sh) after the existing LSP branches.
@@ -145,6 +148,7 @@
   "origin/lsp_background_analysis"
   "origin/check-instantiations"
   "origin/lsp_instantiation_diagnostics"
+  "origin/fix_windows_parser_error_recovery"
   ```
 
   If implemented, add `lsp_symbol_lookup_index` after its base to both scripts. Merge and test each completed stage in `my_master`, including the overlapping completion, hover, macro, include-navigation and reference features. Verify the relevant project and language-server tests and the integrated optimised Bazel suite before publishing a fork build.

@@ -56,6 +56,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_background_analysis lsp_project_snapshot lsp_scope_completion"
     "check-instantiations"
     "lsp_instantiation_diagnostics lsp_background_analysis check-instantiations"
+    "fix_windows_parser_error_recovery"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
