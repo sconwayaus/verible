@@ -62,6 +62,19 @@ class ModulePortRule : public verible::SyntaxTreeLintRule {
   std::set<verible::LintViolation> violations_;
 };
 
+class InstanceNameDiffersFromTypeRule : public verible::SyntaxTreeLintRule {
+ public:
+  using rule_type = verible::SyntaxTreeLintRule;
+  static const LintRuleDescriptor &GetDescriptor();
+
+  void HandleSymbol(const verible::Symbol &symbol,
+                    const verible::SyntaxTreeContext &context) final;
+  verible::LintRuleStatus Report() const final;
+
+ private:
+  std::set<verible::LintViolation> violations_;
+};
+
 }  // namespace analysis
 }  // namespace verilog
 

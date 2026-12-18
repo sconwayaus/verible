@@ -32,6 +32,8 @@
 #include "verible/common/text/tree-utils.h"
 #include "verible/common/util/casts.h"
 #include "verible/verilog/CST/context-functions.h"
+#include "verible/verilog/CST/declaration.h"
+#include "verible/verilog/CST/identifier.h"
 #include "verible/verilog/CST/verilog-matchers.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/descriptions.h"
@@ -46,6 +48,7 @@ using verible::matcher::Matcher;
 // Register the linter rule
 VERILOG_REGISTER_LINT_RULE(ModuleParameterRule);
 VERILOG_REGISTER_LINT_RULE(ModulePortRule);
+VERILOG_REGISTER_LINT_RULE(InstanceNameDiffersFromTypeRule);
 
 const LintRuleDescriptor &ModuleParameterRule::GetDescriptor() {
   static const LintRuleDescriptor d{
@@ -66,6 +69,17 @@ const LintRuleDescriptor &ModulePortRule::GetDescriptor() {
       .desc =
           "Checks that module instantiations with more than one port are "
           "passed in as named ports, rather than positional ports.",
+  };
+  return d;
+}
+
+const LintRuleDescriptor &InstanceNameDiffersFromTypeRule::GetDescriptor() {
+  static const LintRuleDescriptor d{
+      .name = "instance-name-differs-from-type",
+      .topic = "module-instantiation",
+      .desc =
+          "Checks that each module or interface instance has a name different "
+          "from its type name.",
   };
   return d;
 }
@@ -104,6 +118,13 @@ static bool IsAnyPort(const verible::Symbol *symbol) {
            node->MatchesTag(NodeEnum::kActualPositionalPort);
   }
   return false;
+}
+
+static std::string_view IdentifierName(const verible::TokenInfo &token) {
+  std::string_view name = token.text();
+  // The backslash in an escaped identifier is not part of its name.
+  if (name.starts_with('\\')) name.remove_prefix(1);
+  return name;
 }
 
 //
@@ -203,6 +224,41 @@ void ModulePortRule::HandleSymbol(const verible::Symbol &symbol,
 }
 
 verible::LintRuleStatus ModulePortRule::Report() const {
+  return verible::LintRuleStatus(violations_, GetDescriptor());
+}
+
+//
+// InstanceNameDiffersFromTypeRule Implementation
+//
+void InstanceNameDiffersFromTypeRule::HandleSymbol(
+    const verible::Symbol &symbol, const verible::SyntaxTreeContext &context) {
+  const auto *node = verible::MaybeNode(&symbol);
+  if (!node || !node->MatchesTag(NodeEnum::kGateInstance)) return;
+
+  const auto *instance = GetModuleInstanceNameTokenInfoFromGateInstance(symbol);
+  if (!instance) return;
+
+  const verible::Symbol *type = nullptr;
+  if (context.DirectParentsAre({NodeEnum::kGateInstanceRegisterVariableList,
+                                NodeEnum::kInstantiationBase,
+                                NodeEnum::kDataDeclaration})) {
+    type = GetTypeIdentifierFromDataDeclaration(**(context.rbegin() + 2));
+  } else if (context.DirectParentsAre(
+                 {NodeEnum::kGateInstanceRegisterVariableList,
+                  NodeEnum::kBindTargetInstance})) {
+    type = verible::GetSubtreeAsSymbol(**(context.rbegin() + 1),
+                                       NodeEnum::kBindTargetInstance, 0);
+  }
+
+  const auto *type_name = type ? GetIdentifier(*type) : nullptr;
+  if (type_name &&
+      IdentifierName(*instance) == IdentifierName(type_name->get())) {
+    violations_.insert(verible::LintViolation(
+        *instance, "Instance name must differ from its type name", context));
+  }
+}
+
+verible::LintRuleStatus InstanceNameDiffersFromTypeRule::Report() const {
   return verible::LintRuleStatus(violations_, GetDescriptor());
 }
 
