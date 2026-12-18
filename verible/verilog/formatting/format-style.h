@@ -152,6 +152,14 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Split with a \n end and else clauses
   bool wrap_end_else_clauses = false;
 
+  // Spacing before the opening parenthesis in selected syntax contexts.
+  // Defaults retain the existing spacing in each context.
+  bool space_before_control_paren = true;
+  bool space_before_assertion_paren = true;
+  bool space_before_declaration_paren = true;
+  bool space_before_modport_paren = false;
+  bool space_before_instance_paren = true;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:

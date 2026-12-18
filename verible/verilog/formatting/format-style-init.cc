@@ -150,6 +150,18 @@ ABSL_FLAG(bool, class_parameter_space, false,
 ABSL_FLAG(bool, wrap_end_else_clauses, false,
           "Split end and else keywords into separate lines");
 
+ABSL_FLAG(bool, space_before_control_paren, true,
+          "Insert a space before condition and loop parentheses.");
+ABSL_FLAG(bool, space_before_assertion_paren, true,
+          "Insert a space before assertion parentheses.");
+ABSL_FLAG(bool, space_before_declaration_paren, true,
+          "Insert a space between a module, interface or program declaration "
+          "name and its port list.");
+ABSL_FLAG(bool, space_before_modport_paren, false,
+          "Insert a space between a modport name and its port list.");
+ABSL_FLAG(bool, space_before_instance_paren, true,
+          "Insert a space between an instance name and its port list.");
+
 ABSL_FLAG(AlignmentGroupBoundary, alignment_group_boundary,
           AlignmentGroupBoundary::kNone,
           "Control what breaks alignment groups for module items, statements, "
@@ -206,6 +218,11 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(compact_indexing_and_selections);
   STYLE_FROM_FLAG(class_parameter_space);
   STYLE_FROM_FLAG(wrap_end_else_clauses);
+  STYLE_FROM_FLAG(space_before_control_paren);
+  STYLE_FROM_FLAG(space_before_assertion_paren);
+  STYLE_FROM_FLAG(space_before_declaration_paren);
+  STYLE_FROM_FLAG(space_before_modport_paren);
+  STYLE_FROM_FLAG(space_before_instance_paren);
   STYLE_FROM_FLAG(alignment_group_boundary);
 
 #undef STYLE_FROM_FLAG

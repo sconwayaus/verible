@@ -352,6 +352,52 @@ static WithReason<int> SpacesRequiredBetween(
       return {1, "Separate \") (\" between parameters and ports"};
     }
 
+    // These reserved keywords introduce parenthesized conditions or loops.
+    if (!style.space_before_control_paren) {
+      switch (left.TokenEnum()) {
+        case TK_if:
+        case TK_case:
+        case TK_casex:
+        case TK_casez:
+        case TK_for:
+        case TK_foreach:
+        case TK_repeat:
+        case TK_while:
+        case TK_wait:
+          return {0, "Compact control parentheses"};
+        default:
+          break;
+      }
+    }
+
+    // Match assertion headers, including disable iff, without affecting
+    // other uses of iff (such as event controls and coverage expressions).
+    if (!style.space_before_assertion_paren &&
+        left_context.DirectParentIsOneOf(
+            {NodeEnum::kPropertySpecDisableIff, NodeEnum::kAssertPropertyHeader,
+             NodeEnum::kAssumePropertyHeader, NodeEnum::kCoverPropertyHeader,
+             NodeEnum::kExpectPropertyHeader, NodeEnum::kCoverSequenceHeader,
+             NodeEnum::kRestrictPropertyStatement, NodeEnum::kAssertionHeader,
+             NodeEnum::kAssumeHeader, NodeEnum::kCoverHeader,
+             NodeEnum::kPoundZero})) {
+      return {0, "Compact assertion parentheses"};
+    }
+
+    if (left_context.DirectParentIs(NodeEnum::kModportItem) &&
+        right_context.DirectParentsAre(
+            {NodeEnum::kParenGroup, NodeEnum::kModportItem})) {
+      return {style.space_before_modport_paren, "Modport header spacing"};
+    }
+
+    // An instance array's port list follows its dimensions instead of its
+    // name. Match the outer port list, leaving nested calls and selections
+    // inside the connections alone.
+    if (left.TokenEnum() == ']' &&
+        right_context.DirectParentsAre(
+            {NodeEnum::kParenGroup, NodeEnum::kGateInstance})) {
+      return {style.space_before_instance_paren, "Instance array port spacing"};
+    }
+
     // General handling of ID '(' spacing:
     if (left.format_token_enum == FormatTokenType::identifier ||
         IsKeywordCallable(verilog_tokentype(left.TokenEnum()))) {
@@ -366,11 +412,11 @@ static WithReason<int> SpacesRequiredBetween(
       }
       if (left_context.DirectParentIs(NodeEnum::kGateInstance) &&
           right_context.IsInside(NodeEnum::kGateInstance)) {
-        return {1, "Module declarations: want space between ID and '('"};
+        return {style.space_before_instance_paren, "Instance port spacing"};
       }
       if (left_context.DirectParentIs(NodeEnum::kModuleHeader)) {
-        return {1,
-                "Module/interface declarations: want space between ID and '('"};
+        return {style.space_before_declaration_paren,
+                "Module/interface/program declaration port spacing"};
       }
       // Default: This case intended to cover function/task/macro calls:
       return {0, "Function/constructor calls: no space before ("};
