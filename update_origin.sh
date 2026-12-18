@@ -57,6 +57,7 @@ BRANCHES_TO_UPDATE=(
     "check-instantiations"
     "lsp_instantiation_diagnostics lsp_background_analysis check-instantiations"
     "fix_windows_parser_error_recovery"
+    "format_paren_spacing"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
