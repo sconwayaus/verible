@@ -74,6 +74,7 @@ BRANCHES_TO_MERGE=(
     "origin/format_named_block_spacing"
     "origin/format_case_item_spacing"
     "origin/format_block_comments"
+    "origin/format_macro_indentation"
     "origin/format_trailing_whitespace"
 )
 

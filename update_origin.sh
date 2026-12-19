@@ -66,6 +66,7 @@ BRANCHES_TO_UPDATE=(
     "format_named_block_spacing"
     "format_case_item_spacing"
     "format_block_comments"
+    "format_macro_indentation"
     "format_trailing_whitespace"
 )
 
