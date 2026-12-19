@@ -18,7 +18,9 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/log/die_if_null.h"
@@ -357,7 +359,9 @@ class ActualNamedParameterColumnSchemaScanner
       case NodeEnum::kParenGroup:
         // Second column starts at the open parenthesis.
         if (Context().DirectParentIs(NodeEnum::kParamByName)) {
-          ReserveNewColumn(node, FlushLeft);
+          AlignmentColumnProperties properties(FlushLeft);
+          properties.minimum_left_border = style_.NamedConnectionMinimumGap();
+          ReserveNewColumn(node, properties);
         }
         break;
       default:
@@ -389,7 +393,9 @@ class ActualNamedPortColumnSchemaScanner : public VerilogColumnSchemaScanner {
       case NodeEnum::kParenGroup:
         // Second column starts at the open parenthesis.
         if (Context().DirectParentIs(NodeEnum::kActualNamedPort)) {
-          ReserveNewColumn(node, FlushLeft);
+          AlignmentColumnProperties properties(FlushLeft);
+          properties.minimum_left_border = style_.NamedConnectionMinimumGap();
+          ReserveNewColumn(node, properties);
         }
         break;
       default:
@@ -1706,10 +1712,174 @@ static std::vector<AlignablePartitionGroup> AlignDistItems(
       &IgnoreCommentsAndPreprocessingDirectives, full_range, vstyle);
 }
 
+// Return the opening parenthesis of an explicit named connection. Implicit
+// connections and wildcards do not have a parenthesis column.
+static const verible::TokenInfo *NamedConnectionParen(
+    const Symbol &connection) {
+  const auto tag = NodeEnum(connection.Tag().tag);
+  if (connection.Kind() != verible::SymbolKind::kNode ||
+      (tag != NodeEnum::kParamByName && tag != NodeEnum::kActualNamedPort)) {
+    return nullptr;
+  }
+  const auto *paren_group = verible::GetSubtreeAsSymbol(connection, tag, 2);
+  if (paren_group == nullptr) return nullptr;
+  const auto *leaf = verible::GetLeftmostLeaf(*paren_group);
+  return leaf != nullptr && leaf->get().token_enum() == '(' ? &leaf->get()
+                                                            : nullptr;
+}
+
+static bool CanAlignNamedConnections(verible::AlignmentPolicy policy) {
+  return policy == verible::AlignmentPolicy::kAlign ||
+         policy == verible::AlignmentPolicy::kInferUserIntent;
+}
+
+// A list consisting of one explicit connection can be hoisted by the tree
+// unwrapper. Discover these lists in the CST even when no alignment partition
+// survives. Singleton groups inside larger lists are found during alignment.
+class SingletonNamedConnectionScanner : public verible::TreeContextVisitor {
+ public:
+  SingletonNamedConnectionScanner(const FormatStyle &style,
+                                  std::string_view full_text,
+                                  const ByteOffsetSet &disabled_ranges,
+                                  SingletonNamedConnections *connections)
+      : style_(style),
+        full_text_(full_text),
+        disabled_ranges_(disabled_ranges),
+        connections_(connections) {}
+
+ protected:
+  void Visit(const SyntaxTreeNode &node) final {
+    const auto tag = NodeEnum(node.Tag().tag);
+    if ((tag == NodeEnum::kActualParameterByNameList &&
+         CanAlignNamedConnections(style_.named_parameter_alignment)) ||
+        (tag == NodeEnum::kPortActualList &&
+         CanAlignNamedConnections(style_.named_port_alignment) &&
+         (Context().IsInside(NodeEnum::kDataDeclaration) ||
+          Context().IsInside(NodeEnum::kBindDirective)))) {
+      if (!Context().IsInside(tag)) Collect(node);
+    }
+    TreeContextVisitor::Visit(node);
+  }
+
+ private:
+  void Collect(const SyntaxTreeNode &node) {
+    const verible::TokenInfo *paren = nullptr;
+    for (const auto &child : node.children()) {
+      if (!child || child->Kind() == verible::SymbolKind::kLeaf) continue;
+      // Leave lists with preprocessor clauses to the partition-based grouping.
+      const auto tag = NodeEnum(child->Tag().tag);
+      if (tag != NodeEnum::kParamByName && tag != NodeEnum::kActualNamedPort) {
+        return;
+      }
+      if (const auto *candidate = NamedConnectionParen(*child)) {
+        if (paren != nullptr) return;
+        paren = candidate;
+      }
+    }
+    if (paren == nullptr) return;
+    const auto span = verible::StringSpanOfSymbol(node);
+    const auto disabled =
+        disabled_ranges_.LowerBound(span.data() - full_text_.data());
+    if (disabled != disabled_ranges_.end() &&
+        disabled->first < span.end() - full_text_.begin()) {
+      return;
+    }
+    connections_->insert(paren->left(full_text_));
+  }
+
+  const FormatStyle &style_;
+  const std::string_view full_text_;
+  const ByteOffsetSet &disabled_ranges_;
+  SingletonNamedConnections *const connections_;
+};
+
+SingletonNamedConnections FindSingletonNamedConnections(
+    const FormatStyle &style, const Symbol &root, std::string_view full_text,
+    const ByteOffsetSet &disabled_ranges) {
+  SingletonNamedConnections connections;
+  if (style.NamedConnectionSpacingEnabled()) {
+    SingletonNamedConnectionScanner scanner(style, full_text, disabled_ranges,
+                                            &connections);
+    root.Accept(&scanner);
+  }
+  return connections;
+}
+
+void PadSingletonNamedConnections(const FormatStyle &style,
+                                  std::string_view full_text,
+                                  const SingletonNamedConnections &connections,
+                                  verible::FormattedExcerpt *line) {
+  if (connections.empty()) return;
+  const int gap = style.NamedConnectionMinimumGap();
+  const int tab_width =
+      style.alignment_column_mode == AlignmentColumnMode::kTabStop
+          ? style.indentation_spaces
+          : 0;
+  using verible::SpacingDecision;
+  auto &tokens = line->MutableTokens();
+  if (tokens.empty() ||
+      tokens.front().before.action == SpacingDecision::kPreserve) {
+    return;
+  }
+  auto first = connections.lower_bound(tokens.front().token->left(full_text));
+  if (first == connections.end() ||
+      *first > tokens.back().token->left(full_text))
+    return;
+  int column = line->IndentationSpaces();
+  std::vector<std::pair<verible::FormattedToken *, int>> padding;
+  // Defer changes until the entire physical line (including comments) fits.
+  const auto finish_line = [&] {
+    if (column <= style.column_limit) {
+      for (const auto &[token, spaces] : padding) token->before.spaces = spaces;
+    }
+    padding.clear();
+    column = 0;
+  };
+  const auto append_text = [&](std::string_view text) {
+    for (char c : text) {
+      if (c == '\n') {
+        finish_line();
+      } else {
+        ++column;
+      }
+    }
+  };
+  for (auto &token : tokens) {
+    if (&token == &tokens.front()) {
+      if (token.before.action == SpacingDecision::kAlign)
+        column += token.before.spaces;
+    } else if (token.before.action == SpacingDecision::kWrap) {
+      finish_line();
+      column = token.before.spaces;
+    } else if (token.before.action == SpacingDecision::kPreserve) {
+      if (token.before.preserved_space_start !=
+          verible::string_view_null_iterator()) {
+        append_text(token.OriginalLeadingSpaces());
+      } else {
+        column += token.before.spaces;
+      }
+    } else {
+      int spaces = token.before.spaces;
+      if (token.before.action == SpacingDecision::kAppend &&
+          connections.count(token.token->left(full_text))) {
+        spaces = std::max(spaces, gap);
+        if (tab_width > 1) {
+          spaces += (tab_width - (column + spaces) % tab_width) % tab_width;
+        }
+        if (spaces != token.before.spaces) padding.emplace_back(&token, spaces);
+      }
+      column += spaces;
+    }
+    append_text(token.token->text());
+  }
+  finish_line();
+}
+
 void TabularAlignTokenPartitions(const FormatStyle &style,
                                  std::string_view full_text,
                                  const ByteOffsetSet &disabled_byte_ranges,
-                                 TokenPartitionTree *partition_ptr) {
+                                 TokenPartitionTree *partition_ptr,
+                                 SingletonNamedConnections *singletons) {
   VLOG(1) << __FUNCTION__;
   auto &partition = *partition_ptr;
   auto &uwline = partition.Value();
@@ -1751,11 +1921,43 @@ void TabularAlignTokenPartitions(const FormatStyle &style,
 
   const AlignSyntaxGroupsFunction &alignment_partitioner = handler_iter->second;
   const ExtractAlignmentGroupsFunction extract_alignment_groups =
-      std::bind(alignment_partitioner, std::placeholders::_1, style);
+      [&](const TokenPartitionRange &range) {
+        auto groups = alignment_partitioner(range, style);
+        const auto tag = NodeEnum(node->Tag().tag);
+        const bool named =
+            (tag == NodeEnum::kActualParameterByNameList &&
+             CanAlignNamedConnections(style.named_parameter_alignment)) ||
+            (tag == NodeEnum::kPortActualList &&
+             CanAlignNamedConnections(style.named_port_alignment));
+        if (named && style.NamedConnectionSpacingEnabled()) {
+          for (const auto &group : groups) {
+            const auto rows = group.Range();
+            const bool eligible =
+                rows.size() == 1 && !verible::AnyPartitionSubRangeIsDisabled(
+                                        rows, full_text, disabled_byte_ranges);
+            for (const auto &row : rows) {
+              if (const auto *row_origin = row.Value().Origin()) {
+                if (const auto *paren = NamedConnectionParen(*row_origin)) {
+                  const int offset = paren->left(full_text);
+                  if (eligible)
+                    singletons->insert(offset);
+                  else
+                    singletons->erase(offset);
+                }
+              }
+            }
+          }
+        }
+        return groups;
+      };
 
-  verible::TabularAlignTokens(style.column_limit, full_text,
-                              disabled_byte_ranges, extract_alignment_groups,
-                              &partition);
+  verible::TabularAlignTokens(
+      style.column_limit, full_text, disabled_byte_ranges,
+      extract_alignment_groups, &partition,
+      style.alignment_column_mode == AlignmentColumnMode::kTabStop
+          ? style.indentation_spaces
+          : 0,
+      style.alignment_tab_stop_subcolumns);
 
   VLOG(1) << "end of " << __FUNCTION__;
 }

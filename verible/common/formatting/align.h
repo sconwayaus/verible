@@ -48,6 +48,10 @@ struct AlignmentColumnProperties {
   // left_border_override is lower.
   int left_border_override = kNoBorderOverride;
 
+  // Optional minimum padding that is applied only when alignment is selected.
+  // Unlike the override, this cannot reduce token-required spacing.
+  int minimum_left_border = 0;
+
   bool contains_delimiter = false;
 
   AlignmentColumnProperties() = default;
@@ -274,13 +278,16 @@ class AlignablePartitionGroup {
 
   // This executes alignment, depending on the alignment_policy.
   // 'column_limit' is the maximum text width allowed post-alignment.
-  void Align(int column_limit) const;
+  // A positive 'tab_stop_width' rounds aligned column positions to a grid
+  // measured from the start of the line. Zero retains exact-column alignment.
+  void Align(int column_limit, int tab_stop_width = 0,
+             bool round_subcolumns = false) const;
 
  private:
   struct GroupAlignmentData;
-  static GroupAlignmentData CalculateAlignmentSpacings(
-      const std::vector<TokenPartitionIterator> &rows,
-      const AlignmentCellScannerFunction &cell_scanner_gen, int column_limit);
+  GroupAlignmentData CalculateAlignmentSpacings(
+      int column_limit, int tab_stop_width, bool round_subcolumns,
+      bool apply_optional_spacing) const;
 
   void ApplyAlignment(const GroupAlignmentData &align_data) const;
 
@@ -552,7 +559,8 @@ void TabularAlignTokens(
     int column_limit, std::string_view full_text,
     const ByteOffsetSet &disabled_byte_ranges,
     const ExtractAlignmentGroupsFunction &extract_alignment_groups,
-    TokenPartitionTree *partition_ptr);
+    TokenPartitionTree *partition_ptr, int tab_stop_width = 0,
+    bool round_subcolumns = false);
 
 }  // namespace verible
 

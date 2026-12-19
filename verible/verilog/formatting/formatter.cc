@@ -878,6 +878,12 @@ Status Formatter::Format(const ExecutionControl &control) {
     }
   }
 
+  SingletonNamedConnections singleton_named_connections;
+  if (const auto &root = text_structure_.SyntaxTree()) {
+    singleton_named_connections = FindSingletonNamedConnections(
+        style_, *root, full_text, disabled_ranges_);
+  }
+
   {  // In this pass, perform additional modifications to the partitions and
      // spacings.
     tree_unwrapper.ApplyPreOrder([&](TokenPartitionTree &node) {
@@ -900,7 +906,7 @@ Status Formatter::Format(const ExecutionControl &control) {
           // but leave partitioning intact.
           // This relies on inter-token spacing having already been annotated.
           TabularAlignTokenPartitions(style_, full_text, disabled_ranges_,
-                                      &node);
+                                      &node, &singleton_named_connections);
           break;
         default:
           break;
@@ -975,6 +981,8 @@ Status Formatter::Format(const ExecutionControl &control) {
         partially_formatted_lines.push_back(&uwline);
       }
     }
+    PadSingletonNamedConnections(style_, full_text, singleton_named_connections,
+                                 &formatted_lines_.back());
   }
 
   // Report any unwrapped lines that failed to complete wrap searching.

@@ -35,6 +35,12 @@ To pipe from stdin, use '-' as <file>.
       operator.); default: 4;
 
   Flags from verilog/formatting/format_style_init.cc:
+    --alignment_column_mode (Place aligned columns: {exact-column,tab-stop}.
+      Tab stops use indentation_spaces and are measured from the start of the
+      line.); default: exact-column;
+    --alignment_tab_stop_subcolumns (Round internal alignment subcolumns,
+      including those inside packed and unpacked dimensions, to tab stops when
+      alignment_column_mode=tab-stop.); default: false;
     --assignment_statement_alignment (Format various assignments in
       module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
@@ -64,6 +70,9 @@ To pipe from stdin, use '-' as <file>.
       {align,flush-left,preserve,infer}); default: infer;
     --named_parameter_alignment (Format named actual parameters:
       {align,flush-left,preserve,infer}); default: infer;
+    --named_connection_minimum_gap (Minimum spaces before '(' in aligned named
+      parameters and ports. A negative value selects 0 for exact-column or 1
+      for tab-stop.); default: -1;
     --named_parameter_indentation (Indent named parameter assignments:
       {indent,wrap}); default: wrap;
     --named_port_alignment (Format named port connections:
@@ -382,6 +391,37 @@ This also implies that previously aligned code will most likely remain aligned.
 
 Finally, if none of the above conditions hold, the formatter will leave the
 original code as-is, preserving all pre-existing spaces.
+
+### Alignment Column Placement
+
+`--alignment_column_mode=exact-column` uses the earliest common column that
+satisfies the spacing constraints. With `--alignment_column_mode=tab-stop`,
+alignable columns are placed on a grid whose width is `--indentation_spaces`,
+measured from the start of the physical line. Padding consists of spaces.
+Right-aligned columns use their right edge. With
+`--alignment_tab_stop_subcolumns=true`, the individual subcolumns of composite
+fields (including dimensions) also use the grid, and determine the extent of
+the composite field. The default is `false`, which retains the existing
+internal alignment of composite fields.
+
+The existing per-context alignment policies still select which groups align.
+Inference uses the original exact-column spacing heuristics. Groups that would
+exceed the column limit after padding fall back to minimum spacing.
+
+For named parameters and ports, `--named_connection_minimum_gap` sets the
+minimum number of spaces before the opening parenthesis in aligned connections,
+including singleton lists. Its default of `-1` selects zero spaces in
+exact-column mode and one space in tab-stop mode. A nonnegative value overrides
+that choice, while escaped identifiers retain their required whitespace.
+Singleton connections use the physical line's indentation and preceding text
+to compute padding, including when the list fits inline.
+
+For example, to align named parameter and port connections on four-space stops:
+
+```shell
+verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
+  --named_parameter_alignment=align --named_port_alignment=align design.sv
+```
 
 ### Alignment Group Boundaries
 

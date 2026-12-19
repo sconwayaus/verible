@@ -31,6 +31,275 @@ namespace {
 
 using verible::AlignmentPolicy;
 
+TEST(FormatterEndToEndTest, TabStopAlignmentAcrossContexts) {
+  constexpr FormatterTestCase test_case = {
+      "module m;\n"
+      "wire a;\n"
+      "wire [7:0] bb;\n"
+      "assign x = y;\n"
+      "assign abc = d;\n"
+      "endmodule\n",
+      "module m;\n"
+      "    wire            a;\n"
+      "    wire   [7:0]    bb;\n"
+      "    assign  x   = y;\n"
+      "    assign  abc = d;\n"
+      "endmodule\n"};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  std::ostringstream stream;
+  const auto status =
+      FormatVerilog(test_case.input, "<filename>", style, stream);
+  EXPECT_OK(status) << status.message();
+  EXPECT_EQ(stream.str(), test_case.expected);
+}
+
+TEST(FormatterEndToEndTest, TabStopNamedConnections) {
+  constexpr FormatterTestCase cases[] = {
+      {R"(module m;
+leaf #(.W(8),.abc(f(1))) u0(.a(),.ab(b),.abc(c));
+leaf #(.W(8)) u1(.a(a));
+leaf #(.abc(8)) u2(.abc(a));
+leaf u3(.foo,.bar(b),.*);
+leaf u4(.a(a),
+
+.b(b));
+leaf u5();
+leaf #(.W(8),.ab(3)) u6(.a(a),.ab(b));
+endmodule
+)",
+       R"(module m;
+    leaf #(
+            .W      (8),
+            .abc    (f(1))
+    ) u0 (
+            .a      (),
+            .ab     (b),
+            .abc    (c)
+    );
+    leaf #(.W   (8)) u1 (.a (a));
+    leaf #(.abc (8)) u2 (.abc   (a));
+    leaf u3 (
+            .foo,
+            .bar    (b),
+            .*
+    );
+    leaf u4 (
+            .a  (a),
+
+            .b  (b)
+    );
+    leaf u5 ();
+    leaf #(
+            .W  (8),
+            .ab (3)
+    ) u6 (
+            .a  (a),
+            .ab (b)
+    );
+endmodule
+)"},
+  };
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, NamedConnectionMinimumGap) {
+  constexpr std::string_view input = R"(module m;
+leaf #(.W(8)) u0(.a(a));
+leaf #(.W(8),.abc(3)) u1(.a(a),.abc(b));
+endmodule
+)";
+  constexpr FormatterTestCase legacy[] = {{input, R"(module m;
+    leaf #(.W(8)) u0 (.a(a));
+    leaf #(
+            .W  (8),
+            .abc(3)
+    ) u1 (
+            .a  (a),
+            .abc(b)
+    );
+endmodule
+)"}};
+  constexpr FormatterTestCase exact_gap[] = {{input, R"(module m;
+    leaf #(.W (8)) u0 (.a (a));
+    leaf #(
+            .W   (8),
+            .abc (3)
+    ) u1 (
+            .a   (a),
+            .abc (b)
+    );
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  RunFormatterTestCases(style, legacy);
+  style.named_connection_minimum_gap = 1;
+  RunFormatterTestCases(style, exact_gap);
+  constexpr FormatterTestCase larger_gap[] = {{input, R"(module m;
+    leaf #(.W   (8)) u0 (.a   (a));
+    leaf #(
+            .W     (8),
+            .abc   (3)
+    ) u1 (
+            .a     (a),
+            .abc   (b)
+    );
+endmodule
+)"}};
+  style.named_connection_minimum_gap = 3;
+  RunFormatterTestCases(style, larger_gap);
+}
+
+TEST(FormatterEndToEndTest, TabStopNamedConnectionPolicies) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+leaf #(.W(8)) u0(.a(a));
+leaf #(.W(8),.abc(3)) u1(.a(a),.abc(b));
+endmodule
+)",
+                                          R"(module m;
+    leaf #(.W(8)) u0 (.a(a));
+    leaf #(
+            .W(8),
+            .abc(3)
+    ) u1 (
+            .a(a),
+            .abc(b)
+    );
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.named_parameter_alignment = AlignmentPolicy::kFlushLeft;
+  style.named_port_alignment = AlignmentPolicy::kFlushLeft;
+  RunFormatterTestCases(style, cases);
+  style.named_parameter_alignment = AlignmentPolicy::kPreserve;
+  style.named_port_alignment = AlignmentPolicy::kPreserve;
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, TabStopNamedConnectionLimits) {
+  constexpr std::string_view input =
+      "module m;\nleaf u0(.a(a)); // hi\nendmodule\n";
+  constexpr FormatterTestCase fits[] = {
+      {input, "module m;\n    leaf u0 (.a (a));  // hi\nendmodule\n"}};
+  constexpr FormatterTestCase exceeds[] = {
+      {input, "module m;\n    leaf u0 (.a(a));  // hi\nendmodule\n"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.column_limit = 28;
+  RunFormatterTestCases(style, fits);
+  style.column_limit = 27;
+  RunFormatterTestCases(style, exceeds);
+}
+
+TEST(FormatterEndToEndTest, TabStopNamedGroupLimitWithComments) {
+  constexpr std::string_view input = R"(module m;
+leaf u0 (
+.a(a), // first
+.abc(b) // last
+);
+endmodule
+)";
+  constexpr FormatterTestCase fits[] = {{input, R"(module m;
+    leaf u0 (
+            .a      (a),    // first
+            .abc    (b)     // last
+    );
+endmodule
+)"}};
+  constexpr FormatterTestCase exceeds[] = {{input, R"(module m;
+    leaf u0 (
+            .a(a),  // first
+            .abc(b)  // last
+    );
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.column_limit = 36;
+  RunFormatterTestCases(style, fits);
+  style.column_limit = 32;
+  RunFormatterTestCases(style, exceeds);
+}
+
+TEST(FormatterEndToEndTest, TabStopNamedConnectionsEscapedAndDisabled) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+leaf u0(.\foo (x),.b(y));
+leaf u1(.\foo (x)),u2(.a(a));
+// verilog_format: off
+leaf u3(.a(a));
+// verilog_format: on
+leaf u4(.a(a));
+leaf u5(
+`ifdef X
+.a(a),
+`endif
+.b(b));
+endmodule
+)",
+                                          R"(module m;
+    leaf u0 (
+            .\foo   (x),
+            .b      (y)
+    );
+    leaf u1 (.\foo  (x)), u2 (.a(a));
+    // verilog_format: off
+leaf u3(.a(a));
+// verilog_format: on
+    leaf u4 (.a (a));
+    leaf u5 (
+`ifdef X
+            .a  (a),
+`endif
+            .b  (b)
+    );
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.named_connection_minimum_gap = 0;
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, TabStopSubcolumns) {
+  constexpr std::string_view input =
+      "module m(input logic [7:0] a, input logic [111:0] b); endmodule\n";
+  constexpr FormatterTestCase top_level[] = {{input, R"(module m (
+        input   logic   [  7:0] a,
+        input   logic   [111:0] b
+);
+endmodule
+)"}};
+  constexpr FormatterTestCase subcolumns[] = {{input, R"(module m (
+        input   logic   [    7:0]   a,
+        input   logic   [  111:0]   b
+);
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, top_level);
+  style.alignment_tab_stop_subcolumns = true;
+  RunFormatterTestCases(style, subcolumns);
+}
+
 static constexpr FormatterTestCase kAlignFormatterTestCases[] = {
     // module instantiation named ports tabular alignment
     //{// module instantiation with no port, only comments

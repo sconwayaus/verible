@@ -119,6 +119,18 @@ class TokenColumnizerRightFlushed : public ColumnSchemaScanner {
   }
 };
 
+class TokenColumnizerWithMinimumGap : public ColumnSchemaScanner {
+ protected:
+  void Visit(const SyntaxTreeNode &node) final {
+    ColumnSchemaScanner::Visit(node);
+  }
+  void Visit(const SyntaxTreeLeaf &leaf) final {
+    AlignmentColumnProperties properties(FlushLeft);
+    if (Path().back() == 1) properties.minimum_left_border = 3;
+    ReserveNewColumn(leaf, properties);
+  }
+};
+
 class TabularAlignTokenTest : public AlignmentTestFixture {
  public:
   TabularAlignTokenTest()
@@ -288,6 +300,20 @@ TEST_F(Sparse3x3MatrixAlignmentTest, AlignmentPolicyPreserve) {
             "five six\n");
 }
 
+TEST_F(Sparse3x3MatrixAlignmentTest, TabStopsRespectFlushLeft) {
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kFlushLeftAlignmentHandler,
+                     &partition_, 4);
+  EXPECT_EQ(Render(), "onetwo\nthreefour\nfivesix\n");
+}
+
+TEST_F(Sparse3x3MatrixAlignmentTest, TabStopsRespectPreserve) {
+  ConnectPreFormatTokensPreservedSpaceStarts(sample_.begin(),
+                                             &pre_format_tokens_);
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kPreserveAlignmentHandler,
+                     &partition_, 4);
+  EXPECT_EQ(Render(), "one two\nthree four\nfive six\n");
+}
+
 TEST_F(Sparse3x3MatrixAlignmentTest, OneInterTokenPadding) {
   // Require 1 space between tokens.
   // Will have no effect on the first token in each partition.
@@ -346,6 +372,20 @@ TEST_F(Sparse3x3MatrixAlignmentTest, RightFlushed) {
             " five six\n");
 }
 
+TEST_F(Sparse3x3MatrixAlignmentTest, RightFlushedTabStopEdges) {
+  for (auto &ftoken : pre_format_tokens_) {
+    ftoken.before.spaces_required = 1;
+  }
+
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kFlushRightAlignmentHandler,
+                     &partition_, 4);
+
+  EXPECT_EQ(Render(),  //
+            "         one     two\n"
+            "   three        four\n"
+            "    five six\n");
+}
+
 TEST_F(Sparse3x3MatrixAlignmentTest, OneInterTokenPaddingWithIndent) {
   // Require 1 space between tokens, except ones at the beginning of partitions.
   for (auto &ftoken : pre_format_tokens_) {
@@ -364,6 +404,37 @@ TEST_F(Sparse3x3MatrixAlignmentTest, OneInterTokenPaddingWithIndent) {
             "          one two\n"
             "    three     four\n"
             "    five  six\n");
+}
+
+TEST_F(Sparse3x3MatrixAlignmentTest, TabStopsFromStartOfLine) {
+  for (auto &ftoken : pre_format_tokens_) {
+    ftoken.before.spaces_required = 1;
+  }
+  for (auto &child : partition_.Children()) {
+    child.Value().SetIndentationSpaces(3);
+  }
+
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kDefaultAlignmentHandler,
+                     &partition_, 4);
+
+  EXPECT_EQ(Render(),  //
+            "            one two\n"
+            "   three        four\n"
+            "   five     six\n");
+}
+
+TEST_F(Sparse3x3MatrixAlignmentTest, TabStopsExceedColumnLimit) {
+  for (auto &ftoken : pre_format_tokens_) {
+    ftoken.before.spaces_required = 1;
+  }
+
+  TabularAlignTokens(14, sample_, ByteOffsetSet(), kDefaultAlignmentHandler,
+                     &partition_, 4);
+
+  EXPECT_EQ(Render(),  //
+            "one two\n"
+            "three four\n"
+            "five six\n");
 }
 
 TEST_F(Sparse3x3MatrixAlignmentTest, IgnoreCommentLine) {
@@ -940,6 +1011,25 @@ TEST_F(InferSmallAlignDifferenceTest, DifferenceSufficientlySmall) {
             "three four\n");
 }
 
+TEST_F(InferSmallAlignDifferenceTest, InferenceBeforeTabStopRounding) {
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kInferAlignmentHandler,
+                     &partition_, 8);
+
+  EXPECT_EQ(Render(),  //
+            "one     two\n"
+            "three   four\n");
+}
+
+TEST_F(InferSmallAlignDifferenceTest, MinimumGapAfterInference) {
+  const auto handler = ExtractAlignmentGroupsAdapter(
+      &PartitionBetweenBlankLines, &IgnoreNone,
+      AlignmentCellScannerGenerator<TokenColumnizerWithMinimumGap>(),
+      AlignmentPolicy::kInferUserIntent);
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), handler, &partition_);
+
+  EXPECT_EQ(Render(), "one     two\nthree   four\n");
+}
+
 class InferFlushLeftTest : public Dense2x2MatrixAlignmentTest {
  public:
   InferFlushLeftTest()
@@ -961,6 +1051,15 @@ TEST_F(InferFlushLeftTest, DifferenceSufficientlySmall) {
 
   EXPECT_EQ(Render(),    //
             "one two\n"  //
+            "threeeee four\n");
+}
+
+TEST_F(InferFlushLeftTest, TabStopsRespectInferredFlushLeft) {
+  TabularAlignTokens(40, sample_, ByteOffsetSet(), kInferAlignmentHandler,
+                     &partition_, 8);
+
+  EXPECT_EQ(Render(),  //
+            "one two\n"
             "threeeee four\n");
 }
 
