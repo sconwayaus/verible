@@ -150,6 +150,10 @@ ABSL_FLAG(bool, class_parameter_space, false,
 ABSL_FLAG(bool, wrap_end_else_clauses, false,
           "Split end and else keywords into separate lines");
 
+ABSL_FLAG(bool, reindent_block_comments, false,
+          "Shift continuation lines of multiline block comments with the "
+          "opener, preserving their relative layout.");
+
 ABSL_FLAG(AlignmentGroupBoundary, alignment_group_boundary,
           AlignmentGroupBoundary::kNone,
           "Control what breaks alignment groups for module items, statements, "
@@ -206,6 +210,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(compact_indexing_and_selections);
   STYLE_FROM_FLAG(class_parameter_space);
   STYLE_FROM_FLAG(wrap_end_else_clauses);
+  STYLE_FROM_FLAG(reindent_block_comments);
   STYLE_FROM_FLAG(alignment_group_boundary);
 
 #undef STYLE_FROM_FLAG
