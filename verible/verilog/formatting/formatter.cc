@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/log/die_if_null.h"
@@ -242,11 +243,121 @@ static absl::StatusOr<std::unique_ptr<VerilogAnalyzer>> ParseWithStatus(
   return analyzer;
 }
 
+// Append a whitespace or comment token, trimming horizontal whitespace only
+// at physical line endings. Keep the original line terminators and offsets
+// for checking the formatting-disabled ranges.
+static void AppendWithoutTrailingWhitespace(
+    std::string_view text, const verible::TokenInfo &token,
+    const ByteOffsetSet &disabled_ranges, std::string *output) {
+  const size_t end = token.right(text);
+  size_t start = token.left(text);
+  while (start < end) {
+    const auto remaining = text.substr(start, end - start);
+    const size_t line_end =
+        start + std::min(remaining.find_first_of("\r\n"), remaining.size());
+    size_t trimmed_end = line_end;
+    if (line_end == text.size() || text[line_end] == '\r' ||
+        text[line_end] == '\n') {
+      while (trimmed_end > start &&
+             (text[trimmed_end - 1] == ' ' || text[trimmed_end - 1] == '\t')) {
+        --trimmed_end;
+      }
+      const auto disabled = disabled_ranges.LowerBound(trimmed_end);
+      // Trimming after a backslash could create a line continuation.
+      if ((trimmed_end > 0 && text[trimmed_end - 1] == '\\') ||
+          (disabled != disabled_ranges.end() &&
+           disabled->first < static_cast<int>(line_end))) {
+        trimmed_end = line_end;
+      }
+    }
+    output->append(text.substr(start, trimmed_end - start));
+    // Preserve the line terminator, if it belongs to this token.
+    start = line_end;
+    if (start < end) output->push_back(text[start++]);
+  }
+}
+
+// Clean the original source before layout, so the formatter's usual lexical
+// verification can still require exact comment spelling. Use raw lexer tokens
+// to avoid touching macro arguments that analysis may expand into expressions.
+// Verify separately that cleanup itself changes only the intended token text.
+static absl::StatusOr<std::string> CleanTrailingWhitespace(
+    const verible::TextStructureView &structure, const FormatStyle &style,
+    const LineNumberSet &lines) {
+  const std::string_view text = structure.Contents();
+  VerilogLexer lexer(text);
+  auto disabled_ranges =
+      EnabledLinesToDisabledByteRanges(lines, structure.GetLineColumnMap());
+  disabled_ranges.Union(DisableFormattingRanges(text, structure.TokenStream()));
+
+  std::string cleaned;
+  cleaned.reserve(text.size());
+  std::vector<std::pair<int, std::string>> expected_tokens;
+  size_t position = 0;
+  for (auto token = lexer.DoNextToken(); !token.isEOF();
+       token = lexer.DoNextToken()) {
+    if (lexer.TokenIsError(token)) {
+      return absl::InvalidArgumentError(
+          "Lexical error during whitespace cleanup.");
+    }
+    const auto type = verilog_tokentype(token.token_enum());
+    // Preserve any bytes the lexer skipped (e.g. protected source text).
+    cleaned.append(text.substr(position, token.left(text) - position));
+    const size_t begin = cleaned.size();
+    if (type == TK_SPACE ||
+        (IsComment(type) && !style.preserve_comment_trailing_whitespace)) {
+      AppendWithoutTrailingWhitespace(text, token, disabled_ranges, &cleaned);
+    } else {
+      cleaned.append(token.text());
+    }
+    if (!IsWhitespace(type)) {
+      expected_tokens.emplace_back(type, cleaned.substr(begin));
+    }
+    position = token.right(text);
+  }
+  cleaned.append(text.substr(position));
+  if (cleaned == text) return cleaned;
+
+  VerilogLexer cleaned_lexer(cleaned);
+  auto expected = expected_tokens.begin();
+  for (auto token = cleaned_lexer.DoNextToken(); !token.isEOF();
+       token = cleaned_lexer.DoNextToken()) {
+    if (cleaned_lexer.TokenIsError(token)) {
+      return absl::DataLossError(
+          "Trailing whitespace cleanup caused a lexical error.");
+    }
+    if (IsWhitespace(verilog_tokentype(token.token_enum()))) continue;
+    if (expected == expected_tokens.end() ||
+        token.token_enum() != expected->first ||
+        token.text() != expected->second) {
+      return absl::DataLossError("Trailing whitespace cleanup changed tokens.");
+    }
+    ++expected;
+  }
+  if (expected != expected_tokens.end()) {
+    return absl::DataLossError("Trailing whitespace cleanup lost tokens.");
+  }
+  return cleaned;
+}
+
 absl::Status FormatVerilog(const verible::TextStructureView &text_structure,
                            std::string_view filename, const FormatStyle &style,
                            std::string *formatted_text,
                            const verible::LineNumberSet &lines,
                            const ExecutionControl &control) {
+  if (style.remove_trailing_whitespace) {
+    const auto cleaned = CleanTrailingWhitespace(text_structure, style, lines);
+    if (!cleaned.ok()) return cleaned.status();
+    if (*cleaned != text_structure.Contents()) {
+      const auto analyzer = ParseWithStatus(*cleaned, filename);
+      if (!analyzer.ok()) return analyzer.status();
+      FormatStyle cleaned_style(style);
+      cleaned_style.remove_trailing_whitespace = false;
+      return FormatVerilog(analyzer->get()->Data(), filename, cleaned_style,
+                           formatted_text, lines, control);
+    }
+  }
+
   Formatter fmt(text_structure, style);
   fmt.SelectLines(lines);
 
@@ -325,6 +436,20 @@ absl::Status FormatVerilogRange(const verible::TextStructureView &structure,
                                 const ExecutionControl &control) {
   if (line_range.empty()) {
     return absl::OkStatus();
+  }
+
+  if (style.remove_trailing_whitespace) {
+    const auto cleaned =
+        CleanTrailingWhitespace(structure, style, {line_range});
+    if (!cleaned.ok()) return cleaned.status();
+    if (*cleaned != structure.Contents()) {
+      const auto analyzer = ParseWithStatus(*cleaned, "<range>");
+      if (!analyzer.ok()) return analyzer.status();
+      FormatStyle cleaned_style(style);
+      cleaned_style.remove_trailing_whitespace = false;
+      return FormatVerilogRange(analyzer->get()->Data(), cleaned_style,
+                                formatted_text, line_range, control);
+    }
   }
 
   Formatter fmt(structure, style);

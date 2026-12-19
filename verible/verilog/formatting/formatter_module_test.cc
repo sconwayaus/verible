@@ -15,6 +15,7 @@
 // Test cases in this file should be *insensitive* to wrapping penalties.
 // Penalty-sensitive tests belong in formatter-tuning_test.cc.
 
+#include <array>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -4180,6 +4181,225 @@ TEST(FormatterModuleTest, ReindentBlockCommentsDisabledByDefault) {
   FormatStyle style;
   style.indentation_spaces = 4;
   RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterModuleTest, TrailingWhitespace) {
+  constexpr std::string_view kInput =
+      "module m; \t\n"
+      "  // line comment \t\n"
+      "  /* block comment \t\n"
+      "     text \t\n"
+      "     */ \t\n"
+      "  wire w; \t\n"
+      " \t\n"
+      "endmodule \t";
+  constexpr std::string_view kPreservedComments =
+      "module m;\n"
+      "  // line comment \t\n"
+      "  /* block comment \t\n"
+      "     text \t\n"
+      "     */\n"
+      "  wire w;\n"
+      "\n"
+      "endmodule\n";
+  constexpr std::string_view kCleaned =
+      "module m;\n"
+      "  // line comment\n"
+      "  /* block comment\n"
+      "     text\n"
+      "     */\n"
+      "  wire w;\n"
+      "\n"
+      "endmodule\n";
+  FormatStyle style;
+  RunFormatterTestCases(
+      style, std::array{FormatterTestCase{kInput, kPreservedComments}});
+  style.remove_trailing_whitespace = true;
+  RunFormatterTestCases(
+      style, std::array{FormatterTestCase{kInput, kPreservedComments}});
+  style.preserve_comment_trailing_whitespace = false;
+  RunFormatterTestCases(style, std::array{FormatterTestCase{kInput, kCleaned}});
+}
+
+TEST(FormatterModuleTest, TrailingWhitespacePreservedWrapping) {
+  constexpr std::string_view kInput =
+      "module m;\n"
+      "  assign really_long_identifier = some_name + \t\n"
+      "     some_other_identifier + third_identifier;\n"
+      "endmodule\n";
+  constexpr std::string_view kExpected =
+      "module m;\n"
+      "  assign really_long_identifier = some_name +\n"
+      "     some_other_identifier + third_identifier;\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.column_limit = 20;
+  style.try_wrap_long_lines = false;
+  RunFormatterTestCases(style, std::array{FormatterTestCase{kInput, kInput}});
+  style.remove_trailing_whitespace = true;
+  RunFormatterTestCases(style,
+                        std::array{FormatterTestCase{kInput, kExpected}});
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceEOF) {
+  FormatStyle style;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  constexpr FormatterTestCase kCases[] = {
+      {"// comment \t", "// comment\n"},
+      {"module m;\nendmodule \t", "module m;\nendmodule\n"},
+      {" \t\n \t", "\n"},
+  };
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceDisabledFormatting) {
+  constexpr std::string_view kInput =
+      "module m;\n"
+      "  // verilog_format: off\n"
+      "  wire    w; \t\n"
+      "  /* keep \t\n"
+      "     these \t\n"
+      "  */ \t\n"
+      "  // verilog_format: on \t\n"
+      "  // remove \t\n"
+      "endmodule\n";
+  constexpr std::string_view kExpected =
+      "module m;\n"
+      "  // verilog_format: off\n"
+      "  wire    w; \t\n"
+      "  /* keep \t\n"
+      "     these \t\n"
+      "  */ \t\n"
+      "  // verilog_format: on \t\n"
+      "  // remove\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  RunFormatterTestCases(style,
+                        std::array{FormatterTestCase{kInput, kExpected}});
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceSelectedLines) {
+  constexpr std::string_view kInput =
+      "module m;\n"
+      "  // keep \t\n"
+      "  // remove \t\n"
+      "  // keep \t\n"
+      "endmodule\n";
+  constexpr std::string_view kExpected =
+      "module m;\n"
+      "  // keep \t\n"
+      "  // remove\n"
+      "  // keep \t\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  std::ostringstream output;
+  EXPECT_OK(FormatVerilog(kInput, "<file>", style, output, {{3, 4}}));
+  EXPECT_EQ(output.str(), kExpected);
+  std::string range;
+  EXPECT_OK(FormatVerilogRange(kInput, "<file>", style, &range, {3, 4}));
+  EXPECT_EQ(range, "  // remove\n");
+}
+
+TEST(FormatterModuleTest, TrailingWhitespacePartialBlockComment) {
+  constexpr std::string_view kInput =
+      "module m;\n"
+      "  /* keep \t\n"
+      "     remove \t\n"
+      "     keep \t\n"
+      "  */\n"
+      "endmodule\n";
+  constexpr std::string_view kExpected =
+      "module m;\n"
+      "  /* keep \t\n"
+      "     remove\n"
+      "     keep \t\n"
+      "  */\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  std::ostringstream output;
+  EXPECT_OK(FormatVerilog(kInput, "<file>", style, output, {{3, 4}}));
+  EXPECT_EQ(output.str(), kExpected);
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceCRLF) {
+  constexpr std::string_view kInput =
+      "module m; \t\r\n"
+      "  /* keep line endings \t\r\n"
+      "     text \t\r\n"
+      "  */ \t\r\n"
+      "  // comment \t\r\n"
+      "endmodule \t\r\n";
+  constexpr std::string_view kExpected =
+      "module m;\r\n"
+      "  /* keep line endings\r\n"
+      "     text\r\n"
+      "  */\r\n"
+      "  // comment\r\n"
+      "endmodule\r\n";
+  FormatStyle style;
+  style.line_terminator = verible::LineTerminatorOptionStyle::kAuto;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  RunFormatterTestCases(style,
+                        std::array{FormatterTestCase{kInput, kExpected}});
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceDisabledFormattingCRLF) {
+  constexpr std::string_view kInput =
+      "module m;\r\n"
+      "  // verilog_format: off \t\r\n"
+      "  wire    w; \t\r\n"
+      "  // verilog_format: on \t\r\n"
+      "  // remove \t\r\n"
+      "endmodule\r\n";
+  constexpr std::string_view kExpected =
+      "module m;\r\n"
+      "  // verilog_format: off\r\n"
+      "  wire    w; \t\r\n"
+      "  // verilog_format: on \t\r\n"
+      "  // remove\r\n"
+      "endmodule\r\n";
+  FormatStyle style;
+  style.line_terminator = verible::LineTerminatorOptionStyle::kAuto;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  RunFormatterTestCases(style,
+                        std::array{FormatterTestCase{kInput, kExpected}});
+}
+
+TEST(FormatterModuleTest, TrailingWhitespaceMacroAndLiteral) {
+  constexpr std::string_view kInput =
+      "`define MULTILINE 1 + \\\n"
+      "    2 \t\n"
+      "module m;\n"
+      "  string s = \"first\\\n"
+      "second \t\";\n"
+      "  initial $display(`\"first \t\nsecond`\");\n"
+      "  // avoid creating a line continuation \\ \t\n"
+      "  // clean \t\n"
+      "endmodule\n";
+  constexpr std::string_view kExpected =
+      "`define MULTILINE 1 + \\\n"
+      "    2 \t\n"
+      "module m;\n"
+      "  string s = \"first\\\n"
+      "second \t\";\n"
+      "  initial $display(`\"first \t\nsecond`\");\n"
+      "  // avoid creating a line continuation \\ \t\n"
+      "  // clean\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.remove_trailing_whitespace = true;
+  style.preserve_comment_trailing_whitespace = false;
+  RunFormatterTestCases(style,
+                        std::array{FormatterTestCase{kInput, kExpected}});
 }
 
 }  // namespace

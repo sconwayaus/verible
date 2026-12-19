@@ -233,6 +233,12 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // levels relative to the directive. Negative values preserve existing text.
   int macro_continuation_indent = -1;
 
+  // Remove trailing spaces and tabs on enabled lines.
+  bool remove_trailing_whitespace = false;
+
+  // Retain trailing whitespace inside comments when cleanup is enabled.
+  bool preserve_comment_trailing_whitespace = true;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:
