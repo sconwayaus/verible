@@ -15,8 +15,17 @@
 // Test cases in this file should be *insensitive* to wrapping penalties.
 // Penalty-sensitive tests belong in formatter-tuning_test.cc.
 
+#include <cstddef>
+#include <sstream>
+#include <string>
+#include <string_view>
+
 #include "gtest/gtest.h"
+#include "verible/common/formatting/basic-format-style.h"
+#include "verible/common/strings/position.h"
+#include "verible/verilog/formatting/format-style.h"
 #include "verible/verilog/formatting/formatter-test-utils.h"
+#include "verible/verilog/formatting/formatter.h"
 
 namespace verilog {
 namespace formatter {
@@ -548,6 +557,138 @@ static constexpr FormatterTestCase kMacroFormatterTestCases[] = {
 
 TEST(FormatterEndToEndTest, MacroFormatterTestCases) {
   RunFormatterTestCases40(kMacroFormatterTestCases);
+}
+
+TEST(FormatterEndToEndTest, MacroContinuationIndentation) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"`define SET(a, b) \\\n a = 1; \\\n   b = 0;\n",
+       "`define SET(a, b) \\\n        a = 1; \\\n          b = 0;\n"},
+      {"`define SUM a + \\\n            b\n",
+       "`define SUM a + \\\n        b\n"},
+      {"`define SINGLE(x) (x)\n", "`define SINGLE(x) (x)\n"},
+      {"module m;\n `define SUM \\\n a + b\nendmodule\n",
+       "module m;\n    `define SUM \\\n            a + b\nendmodule\n"},
+      {"`define EMPTY_LINE \\\n  \\\n x\n",
+       "`define EMPTY_LINE \\\n  \\\n        x\n"},
+      {"`define CRLF \\\r\n  a + \\\r\n   b\r\n",
+       "`define CRLF \\\r\n        a + \\\r\n         b\r\n"},
+      {"`define STRING \\\n  \"a  b\"\n",
+       "`define STRING \\\n        \"a  b\"\n"},
+      {"`define TAB \\\n\tfoo + \\\n \t  bar\n",
+       "`define TAB \\\n        foo + \\\n          bar\n"},
+  };
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.line_terminator = verible::LineTerminatorOptionStyle::kAuto;
+  style.macro_continuation_indent = 2;
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterEndToEndTest, MacroContinuationWrappedHeader) {
+  static constexpr std::string_view kInput =
+      "module m;\n"
+      "`define LONG(aaaaaaaaaaaaa=12345678,bbbbbbbbbbbbb=12345678,"
+      "ccccccccccccc=12345678) \\\n x + y\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.column_limit = 20;
+  std::ostringstream baseline;
+  ASSERT_OK(FormatVerilog(kInput, "<filename>", style, baseline));
+  std::string expected = baseline.str();
+  const size_t continuation = expected.find("\n x + y\n");
+  ASSERT_NE(continuation, std::string::npos);
+  expected.insert(continuation + 1, 5, ' ');
+
+  style.macro_continuation_indent = 2;
+  std::ostringstream stream;
+  const auto status = FormatVerilog(kInput, "<filename>", style, stream);
+  EXPECT_OK(status) << status.message();
+  EXPECT_EQ(stream.str(), expected);
+}
+
+TEST(FormatterEndToEndTest, MacroContinuationSensitiveWhitespace) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"`define MIX(a, b) \\\n"
+       " a + `\"a\\\n"
+       "    quoted`\" + \\\n"
+       "   b + a``\\\n"
+       "     b + \\\n"
+       "   c\n",
+       "`define MIX(a, b) \\\n"
+       "    a + `\"a\\\n"
+       "    quoted`\" + \\\n"
+       "      b + a``\\\n"
+       "     b + \\\n"
+       "      c\n"},
+      {"`define MIX_CALL \\\n"
+       " a + `OTHER(x, \\\n"
+       "     y) + \\\n"
+       "   b\n",
+       "`define MIX_CALL \\\n"
+       "    a + `OTHER(x, \\\n"
+       "     y) + \\\n"
+       "      b\n"},
+      {"`define MIX_STRING \\\n"
+       " a + \"text\\\n"
+       "     inside\" + \\\n"
+       "   b\n",
+       "`define MIX_STRING \\\n"
+       "    a + \"text\\\n"
+       "     inside\" + \\\n"
+       "      b\n"},
+      // Moving the safe anchor past a sensitive line must still converge.
+      {"`define MIX_COMMENT \\\n"
+       " a + /* comment\\\n"
+       "  inside */ \\\n"
+       "   b\n",
+       "`define MIX_COMMENT \\\n"
+       "    a + /* comment\\\n"
+       "  inside */ \\\n"
+       "      b\n"},
+      // The least-indented line is sensitive, so preserve the whole macro.
+      {"`define ANCHOR \"text\\\n inside\" + \\\n   b\n",
+       "`define ANCHOR \"text\\\n inside\" + \\\n   b\n"},
+      {"`define CONCAT(a, b) a``\\\n b\n", "`define CONCAT(a, b) a``\\\n b\n"},
+      {"`define QUOTE(a) `\"a\\\n b`\"\n", "`define QUOTE(a) `\"a\\\n b`\"\n"},
+      {"`define STRING \"a\\\n b\"\n", "`define STRING \"a\\\n b\"\n"},
+      {"`define CALL `OTHER(a, \\\n b)\n", "`define CALL `OTHER(a, \\\n b)\n"},
+      {"`define COMMENT /* a\\\n b */\n", "`define COMMENT /* a\\\n b */\n"},
+
+      {"`define TOKEN_SPLIT a\\\nb\n", "`define TOKEN_SPLIT a\\\nb\n"},
+      {"// verilog_format: off\n`define DISABLED \\\n x\n"
+       "// verilog_format: on\n",
+       "// verilog_format: off\n`define DISABLED \\\n x\n"
+       "// verilog_format: on\n"},
+  };
+  FormatStyle style;
+  style.macro_continuation_indent = 2;
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterEndToEndTest, MacroContinuationPartialSelection) {
+  static constexpr std::string_view kInput =
+      "`define SET \\\n  a = 1; \\\n  b = 2;\n";
+  FormatStyle style;
+  style.macro_continuation_indent = 3;
+  for (const verible::LineNumberSet &lines :
+       {verible::LineNumberSet{{1, 2}}, verible::LineNumberSet{{2, 4}}}) {
+    std::ostringstream stream;
+    const auto status =
+        FormatVerilog(kInput, "<filename>", style, stream, lines);
+    EXPECT_OK(status) << status.message();
+    EXPECT_EQ(stream.str(), kInput);
+  }
+}
+
+TEST(FormatterEndToEndTest, MacroContinuationZeroIndent) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"`define SUM a + \\\n   b\n", "`define SUM a + \\\nb\n"},
+      // Removing the sole separator could combine identifiers after splicing.
+      {"`define TOKENS a\\\n b\n", "`define TOKENS a\\\n b\n"},
+  };
+  FormatStyle style;
+  style.macro_continuation_indent = 0;
+  RunFormatterTestCases(style, kCases);
 }
 
 }  // namespace

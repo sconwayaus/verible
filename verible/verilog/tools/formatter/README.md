@@ -59,6 +59,9 @@ To pipe from stdin, use '-' as <file>.
       default: infer;
     --formal_parameters_indentation (Indent formal parameters: {indent,wrap});
       default: wrap;
+    --macro_continuation_indent (Indent multiline macro continuations by this
+      many indentation levels relative to the directive. Negative values
+      preserve the existing indentation.); default: -1;
     --module_net_variable_alignment (Format net/variable declarations
       in module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
@@ -415,6 +418,23 @@ logic [7:0] count;
 ```
 
 This applies to module items, statements, and class items.
+
+## Multiline macro indentation
+
+Use `--macro_continuation_indent=5 --indentation_spaces=4` to indent
+continuations 20 spaces from the formatted `` `define `` directive column.
+The least-indented nonempty continuation line is moved to that offset, and
+other continuation lines retain their relative indentation. The initial line
+of the macro body, continuation backslashes and internal line endings are
+preserved. A negative value (the default, `-1`) preserves body indentation.
+
+Continuation lines are checked individually when the body contains
+expansion-sensitive whitespace, including macro arguments, token concatenation,
+macro quoting, multiline strings and comments. Sensitive lines retain their original indentation. Tabs in continuation
+indentation are measured on the `indentation_spaces` tab-stop grid and replaced
+with spaces when safe. If the least-indented line cannot safely move, the
+body is preserved. Macros intersecting disabled formatting ranges retain
+their body indentation.
 
 ## Failsafe Behavior
 

@@ -152,6 +152,10 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Split with a \n end and else clauses
   bool wrap_end_else_clauses = false;
 
+  // Continuation indentation of multiline macro definitions in indentation
+  // levels relative to the directive. Negative values preserve existing text.
+  int macro_continuation_indent = -1;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:
