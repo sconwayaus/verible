@@ -152,6 +152,15 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Split with a \n end and else clauses
   bool wrap_end_else_clauses = false;
 
+  // Insert blank lines at selected section boundaries.
+  bool blank_line_between_design_units = false;
+  bool blank_line_between_instances = false;
+  bool blank_line_between_procedural_blocks = false;
+  bool blank_line_between_subprograms = false;
+  bool blank_line_between_typedefs = false;
+  bool blank_line_between_modports = false;
+  bool blank_line_between_declarations_and_statements = false;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:
