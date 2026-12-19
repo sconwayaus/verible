@@ -67,6 +67,9 @@ To pipe from stdin, use '-' as <file>.
       default: wrap;
     --instance_layout (Enable configurable module/interface instance layout,
       expanding even single-port lists.); default: false;
+    --instance_compact_wildcard_ports (Keep wildcard-only instance port lists on
+      the instance name line when instance_layout is enabled and the list
+      fits.); default: false;
     --instance_module_indent (Module type indentation in levels from the
       enclosing scope.); default: 0;
     --instance_name_indent (Split instance name indentation in levels from
@@ -457,6 +460,14 @@ lines that opened the lists. `instance_on_parameter_close_line` keeps the name
 of a single parameterized instance on the closing parameter line. A trailing
 line comment or preprocessor directive can require a separate line for a
 closing delimiter or instance name.
+
+With `--instance_compact_wildcard_ports=true`, a port list containing only
+`.*` stays on the instance name line (for example, `leaf u (.*);`) when
+it fits within the column limit and no comment or directive requires a
+line break. This takes precedence over `instance_port_close_on_new_line`.
+Parameter layout, instance name placement and spacing before the opening
+parenthesis still apply. Disabled formatting ranges are respected. Explicit
+named, positional and mixed port lists retain their normal instance layout.
 
 The instance layout settings take effect when `instance_layout` is enabled.
 The existing `named_parameter_alignment`, `named_port_alignment`,

@@ -32,6 +32,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "verible/common/formatting/format-token.h"
+#include "verible/common/formatting/line-wrap-searcher.h"
 #include "verible/common/formatting/token-partition-tree.h"
 #include "verible/common/formatting/tree-unwrapper.h"
 #include "verible/common/formatting/unwrapped-line.h"
@@ -2708,6 +2709,52 @@ static bool CanAttachInstanceBoundary(const TokenPartitionTree &boundary) {
              verilog_tokentype(tokens.front().TokenEnum()));
 }
 
+// A wildcard-only list can join the instance opening if all three
+// partitions fit on the same line, including any attached comma or semicolon.
+static bool CompactWildcardPorts(const SyntaxTreeNode &paren,
+                                 const FormatStyle &style,
+                                 TokenPartitionTree *close) {
+  const auto *list = GetSubtreeAsNode(paren, NodeEnum::kParenGroup, 1);
+  if (!list || !list->MatchesTag(NodeEnum::kPortActualList)) return false;
+  const auto *wildcard_token = verible::GetLeftmostLeaf(*list);
+  if (!wildcard_token || wildcard_token != verible::GetRightmostLeaf(*list) ||
+      wildcard_token->get().token_enum() != TK_DOTSTAR)
+    return false;
+
+  auto *wildcard = PreviousLeaf(*close);
+  if (!wildcard || !CanAttachInstanceBoundary(*close)) return false;
+  const auto wildcard_range = wildcard->Value().TokensRange();
+  if (wildcard_range.empty() || !CanAttachInstanceBoundary(*wildcard) ||
+      wildcard_range.front().Text().data() !=
+          wildcard_token->get().text().data())
+    return false;
+
+  const auto *opening = PreviousLeaf(*wildcard);
+  const auto opening_range = opening->Value().TokensRange();
+  const auto *left_paren = verible::GetLeftmostLeaf(paren)->get().text().data();
+  if (std::none_of(opening_range.begin(), opening_range.end(),
+                   [left_paren](const auto &token) {
+                     return token.Text().data() == left_paren;
+                   }))
+    return false;
+
+  auto compact = opening->Value();
+  compact.SpanUpToToken(close->Value().TokensRange().end());
+  // Preserve disabled ranges and physical lines inside multiline comments.
+  for (const auto &token : compact.TokensRange()) {
+    if (token.before.break_decision == SpacingOptions::kPreserve ||
+        token.Text().find('\n') != std::string_view::npos)
+      return false;
+  }
+  if (!verible::FitsOnLine(compact, style).fits) return false;
+
+  // Merge from right to left so the wildcard partition remains valid
+  // after removing the closing partition.
+  verible::MergeLeafIntoPreviousLeaf(close);
+  verible::MergeLeafIntoPreviousLeaf(wildcard);
+  return true;
+}
+
 static void HandleInstanceLayout(const SyntaxTreeNode &node,
                                  const FormatStyle &style,
                                  TokenPartitionTree *partition) {
@@ -2791,6 +2838,9 @@ static void HandleInstanceLayout(const SyntaxTreeNode &node,
     auto *close =
         FindInstanceBoundary(*partition, verible::GetRightmostLeaf(*paren));
     if (close) {
+      if (style.instance_compact_wildcard_ports &&
+          CompactWildcardPorts(*paren, style, close))
+        continue;
       close->Value().SetIndentationSpaces(opening_indent);
       if (!style.instance_port_close_on_new_line &&
           CanAttachInstanceBoundary(*close))

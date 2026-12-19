@@ -117,6 +117,9 @@ ABSL_FLAG(int, named_connection_minimum_gap, -1,
 ABSL_FLAG(bool, instance_layout, false,
           "Expand module/interface instance port lists and use configurable "
           "instance indentation and delimiter placement.");
+ABSL_FLAG(bool, instance_compact_wildcard_ports, false,
+          "Keep wildcard-only instance port lists on the instance name line "
+          "when instance_layout is enabled and the list fits.");
 ABSL_FLAG(
     int, instance_module_indent, 0,
     "Instance module type indentation in levels from the enclosing scope.");
@@ -247,6 +250,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(alignment_tab_stop_subcolumns);
   STYLE_FROM_FLAG(named_connection_minimum_gap);
   STYLE_FROM_FLAG(instance_layout);
+  STYLE_FROM_FLAG(instance_compact_wildcard_ports);
   STYLE_FROM_FLAG(instance_module_indent);
   STYLE_FROM_FLAG(instance_name_indent);
   STYLE_FROM_FLAG(instance_parameter_indent);
