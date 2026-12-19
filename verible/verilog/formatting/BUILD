@@ -172,6 +172,8 @@ cc_library(
         "//verible/verilog/CST:verilog-nonterminals",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/analysis:verilog-equivalence",
+        "//verible/verilog/parser:verilog-lexer",
+        "//verible/verilog/parser:verilog-token-classifications",
         "//verible/verilog/parser:verilog-token-enum",
         "//verible/verilog/preprocessor:verilog-preprocess",
         "@abseil-cpp//absl/log:die_if_null",

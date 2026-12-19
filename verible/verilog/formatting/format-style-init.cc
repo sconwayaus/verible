@@ -147,6 +147,12 @@ ABSL_FLAG(bool, class_parameter_space, false,
           "matching the convention used for IEEE parameterized class "
           "instantiations, e.g. \"type#(params...)::method(...)\".");
 
+ABSL_FLAG(bool, remove_trailing_whitespace, false,
+          "Remove trailing spaces and tabs on formatting-enabled lines.");
+ABSL_FLAG(bool, preserve_comment_trailing_whitespace, true,
+          "Preserve trailing whitespace inside comments when "
+          "remove_trailing_whitespace is enabled.");
+
 ABSL_FLAG(bool, wrap_end_else_clauses, false,
           "Split end and else keywords into separate lines");
 
@@ -206,6 +212,8 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(compact_indexing_and_selections);
   STYLE_FROM_FLAG(class_parameter_space);
   STYLE_FROM_FLAG(wrap_end_else_clauses);
+  STYLE_FROM_FLAG(remove_trailing_whitespace);
+  STYLE_FROM_FLAG(preserve_comment_trailing_whitespace);
   STYLE_FROM_FLAG(alignment_group_boundary);
 
 #undef STYLE_FROM_FLAG

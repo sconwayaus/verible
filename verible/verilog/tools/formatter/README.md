@@ -84,6 +84,16 @@ To pipe from stdin, use '-' as <file>.
     --port_declarations_right_align_unpacked_dimensions (If true, unpacked
       dimensions in contexts with enabled alignment are aligned to the right.);
       default: false;
+    --preserve_comment_trailing_whitespace (Preserve trailing whitespace
+      inside comments when remove_trailing_whitespace is enabled.);
+      default: true;
+    --remove_trailing_whitespace (Remove trailing spaces and tabs on
+      formatting-enabled lines.); default: false;
+      Set preserve_comment_trailing_whitespace=false to also clean line
+      comments and interior lines of block comments. Cleanup preserves
+      disabled ranges, literal and unexpanded macro tokens, and whitespace
+      whose removal would create a line continuation. Line endings follow
+      the line_terminator setting.
     --struct_union_members_alignment (Format struct/union members:
       {align,flush-left,preserve,infer}); default: infer;
     --try_wrap_long_lines (If true, let the formatter attempt to optimize line

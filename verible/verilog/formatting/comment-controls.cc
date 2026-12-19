@@ -70,7 +70,16 @@ ByteOffsetSet DisableFormattingRanges(std::string_view text,
             if (begin_disable_offset == kNullOffset) {
               begin_disable_offset = token.right(text);
               if (vtoken_enum == TK_EOL_COMMENT) {
-                ++begin_disable_offset;  // to cover the trailing '\n'
+                // Keep the whole line terminator outside the disabled range.
+                // Splitting CRLF would leave the formatter with only a LF.
+                if (begin_disable_offset < static_cast<int>(text.size()) &&
+                    text[begin_disable_offset] == '\r') {
+                  ++begin_disable_offset;
+                }
+                if (begin_disable_offset < static_cast<int>(text.size()) &&
+                    text[begin_disable_offset] == '\n') {
+                  ++begin_disable_offset;
+                }
               }
             }  // else ignore
           } else if (comment_tokens.front() == "on") {

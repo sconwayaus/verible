@@ -152,6 +152,12 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Split with a \n end and else clauses
   bool wrap_end_else_clauses = false;
 
+  // Remove trailing spaces and tabs on enabled lines.
+  bool remove_trailing_whitespace = false;
+
+  // Retain trailing whitespace inside comments when cleanup is enabled.
+  bool preserve_comment_trailing_whitespace = true;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:
