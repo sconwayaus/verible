@@ -619,8 +619,7 @@ absl::Status VerilogLanguageServer::Run(const ReadFun &read_fun) {
           if (old && old != symbol_table_handler_.GetSnapshot()) {
             retirement = pool.ExecAsync<bool>([old] { return true; });
           }
-          if (result.findings)
-            PublishFindings(std::move(*result.findings));
+          if (result.findings) PublishFindings(std::move(*result.findings));
           VLOG(1) << "Published project revision " << revision;
         }
         if (active) {
