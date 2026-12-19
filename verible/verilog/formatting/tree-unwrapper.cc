@@ -54,6 +54,7 @@
 #include "verible/verilog/CST/declaration.h"
 #include "verible/verilog/CST/macro.h"
 #include "verible/verilog/CST/statement.h"
+#include "verible/verilog/CST/type.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/formatting/format-style.h"
 #include "verible/verilog/formatting/verilog-token.h"
@@ -563,6 +564,51 @@ void TreeUnwrapper::LookAheadBeyondCurrentNode() {
   VLOG(4) << "end of " << __FUNCTION__;
 }
 
+// A data declaration represents an instance declaration if its declarators
+// are gate instances. Parameterized data types can also appear in ordinary
+// variable declarations, so the presence of parameters alone is insufficient.
+static bool IsInstanceDeclaration(const SyntaxTreeNode &node) {
+  if (!node.MatchesTag(NodeEnum::kDataDeclaration)) return false;
+  const auto *instances = GetInstanceListFromDataDeclaration(node);
+  return instances && !instances->empty() && instances->front() &&
+         instances->front()->Tag() == NodeTag(NodeEnum::kGateInstance) &&
+         std::all_of(instances->children().begin(), instances->children().end(),
+                     [](const verible::SymbolPtr &child) {
+                       return child && (child->Tag() ==
+                                            NodeTag(NodeEnum::kGateInstance) ||
+                                        child->Tag() == verible::LeafTag(','));
+                     });
+}
+
+// The final identifier of a qualified type can carry actual parameters too.
+static const SyntaxTreeNode *GetInstanceParameters(const SyntaxTreeNode &node) {
+  const auto *type = GetInstantiationTypeOfDataDeclaration(node);
+  if (!type) return nullptr;
+  const auto *base = GetBaseTypeFromInstantiationType(*type);
+  if (!base) return nullptr;
+  if (base->Tag() == NodeTag(NodeEnum::kQualifiedId)) {
+    base = verible::SymbolCastToNode(*base).back().get();
+  }
+  return base ? GetParamListFromBaseType(*base) : nullptr;
+}
+
+static bool IsSinglePositionalParameter(const SyntaxTreeNode *group) {
+  if (!group || !group->MatchesTag(NodeEnum::kParenGroup)) return false;
+  const auto *list = GetSubtreeAsNode(*group, NodeEnum::kParenGroup, 1);
+  return list && list->MatchesTag(NodeEnum::kActualParameterPositionalList) &&
+         list->size() == 1;
+}
+
+// Only parameter lists belonging to the instantiated type use the layout.
+static bool IsInstanceParameterList(const verible::SyntaxTreeContext &context) {
+  const auto *declaration =
+      context.NearestParentWithTag(NodeEnum::kDataDeclaration);
+  if (!declaration || !IsInstanceDeclaration(*declaration)) return false;
+  const auto *parameters = GetInstanceParameters(*declaration);
+  return parameters && context.NearestParentWithTag(
+                           NodeEnum::kActualParameterList) == parameters;
+}
+
 // This hook is called between the children nodes of the handled node types.
 // This is what allows partitions containing only comments to be properly
 // indented to the same level that non-comment sub-partitions would.
@@ -570,6 +616,13 @@ void TreeUnwrapper::InterChildNodeHook(const SyntaxTreeNode &node) {
   const auto tag = NodeEnum(node.Tag().tag);
   VLOG(4) << __FUNCTION__ << " node type: " << tag;
   switch (tag) {
+    case NodeEnum::kActualParameterPositionalList:
+      if (style_.instance_layout && IsInstanceParameterList(Context()) &&
+          node.size() > 1) {
+        StartNewUnwrappedLine(PartitionPolicyEnum::kFitOnLineElseExpand, &node);
+        LookAheadBeyondCurrentNode();
+      }
+      break;
     // TODO(fangism): cover all other major lists
     case NodeEnum::kFormalParameterList:
     case NodeEnum::kPortDeclarationList:
@@ -721,6 +774,59 @@ void TreeUnwrapper::SetIndentationsAndCreatePartitions(
       Context().empty() ||
       IsPreprocessorClause(NodeEnum(Context().top().Tag().tag)) ||
       Context().DirectParentIs(NodeEnum::kMacroArgList);
+
+  if (style_.instance_layout) {
+    if (IsInstanceDeclaration(node)) {
+      VisitIndentedSection(node,
+                           std::max(0, style_.instance_module_indent) *
+                               style_.indentation_spaces,
+                           PartitionPolicyEnum::kAlwaysExpand);
+      return;
+    }
+    const auto *declaration =
+        Context().NearestParentWithTag(NodeEnum::kDataDeclaration);
+    if (declaration && IsInstanceDeclaration(*declaration)) {
+      if (tag == NodeEnum::kGateInstanceRegisterVariableList) {
+        VisitIndentedSection(node, 0, PartitionPolicyEnum::kAlwaysExpand);
+        return;
+      }
+      if (IsInstanceParameterList(Context())) {
+        if (Context().DirectParentIs(
+                NodeEnum::kActualParameterPositionalList) &&
+            Context().top().size() > 1) {
+          // Keep each expression together when it fits, even if nested calls
+          // or concatenations introduce their own partitions.
+          VisitIndentedSection(node, 0,
+                               PartitionPolicyEnum::kFitOnLineElseExpand);
+          return;
+        }
+        if (tag == NodeEnum::kActualParameterByNameList) {
+          VisitIndentedSection(node,
+                               std::max(0, style_.instance_parameter_indent) *
+                                   style_.indentation_spaces,
+                               PartitionPolicyEnum::kTabularAlignment);
+          return;
+        }
+        if (tag == NodeEnum::kActualParameterPositionalList &&
+            node.size() > 1) {
+          VisitIndentedSection(node,
+                               std::max(0, style_.instance_parameter_indent) *
+                                   style_.indentation_spaces,
+                               PartitionPolicyEnum::kAlwaysExpand);
+          return;
+        }
+      }
+      if (tag == NodeEnum::kPortActualList &&
+          Context().DirectParentsAre(
+              {NodeEnum::kParenGroup, NodeEnum::kGateInstance})) {
+        VisitIndentedSection(node,
+                             std::max(0, style_.instance_port_indent) *
+                                 style_.indentation_spaces,
+                             PartitionPolicyEnum::kTabularAlignment);
+        return;
+      }
+    }
+  }
 
   // Traversal control section.
   switch (tag) {
@@ -2564,10 +2670,143 @@ static const SyntaxTreeNode *GetAssignedExpressionFromDataDeclaration(
   return &verible::SymbolCastToNode(*expression);
 }
 
+// Locate the leaf partition that begins with a particular CST token. The
+// outer delimiters are distinguished from parentheses in nested expressions
+// by their source positions.
+static TokenPartitionTree *FindInstanceBoundary(
+    TokenPartitionTree &partition, const verible::SyntaxTreeLeaf *token) {
+  if (!token) return nullptr;
+  const auto *position = token->get().text().data();
+  const auto range = partition.Value().TokensRange();
+  if (range.empty() || position < range.front().Text().data() ||
+      position >= range.back().Text().data() + range.back().Text().size())
+    return nullptr;
+  if (is_leaf(partition)) {
+    const auto first =
+        std::find_if(range.begin(), range.end(), [](const auto &token) {
+          return !IsComment(verilog_tokentype(token.TokenEnum()));
+        });
+    return first != range.end() && first->Text().data() == position ? &partition
+                                                                    : nullptr;
+  }
+  for (auto &child : partition.Children()) {
+    if (auto *boundary = FindInstanceBoundary(child, token)) return boundary;
+  }
+  return nullptr;
+}
+
+static bool CanAttachInstanceBoundary(const TokenPartitionTree &boundary) {
+  if (PartitionIsForcedIntoNewLine(boundary) ||
+      IsComment(verilog_tokentype(
+          boundary.Value().TokensRange().front().TokenEnum())))
+    return false;
+  const auto *previous = PreviousLeaf(boundary);
+  if (!previous) return false;
+  const auto tokens = previous->Value().TokensRange();
+  return !tokens.empty() && tokens.back().TokenEnum() != TK_EOL_COMMENT &&
+         !IsPreprocessorControlToken(
+             verilog_tokentype(tokens.front().TokenEnum()));
+}
+
+static void HandleInstanceLayout(const SyntaxTreeNode &node,
+                                 const FormatStyle &style,
+                                 TokenPartitionTree *partition) {
+  const int module_indent = partition->Value().IndentationSpaces();
+  const int instance_indent =
+      module_indent +
+      std::max(0, style.instance_name_indent) * style.indentation_spaces;
+  // Expose the instance openings and closing delimiters as siblings, while
+  // retaining the named list subtrees for tabular alignment.
+  const auto *instance_list = GetInstanceListFromDataDeclaration(node);
+  const bool multiple_instances = instance_list->size() > 1;
+  const auto *parameters = GetInstanceParameters(node);
+  const auto *parameter_group =
+      parameters
+          ? GetSubtreeAsNode(*parameters, NodeEnum::kActualParameterList, 1)
+          : nullptr;
+  const bool single_positional = IsSinglePositionalParameter(parameter_group);
+  for (size_t i = partition->Children().size(); i > 0; --i) {
+    auto &child = partition->Children()[i - 1];
+    if (child.Value().Origin() == instance_list) {
+      if (multiple_instances) FlattenOnlyChildrenWithChildren(child);
+      if (!is_leaf(child)) FlattenOneChild(*partition, i - 1);
+    } else if (child.Value().Origin() ==
+                   GetInstantiationTypeOfDataDeclaration(node) &&
+               !is_leaf(child)) {
+      if (!single_positional) {
+        FlattenOneChild(*partition, i - 1);
+      } else if (style.instance_parameter_close_on_new_line) {
+        // Keep the type and single positional value in a fitting group.
+        // Nested calls may have introduced further subdivisions of that line.
+        auto &type_children = child.Children();
+        if (type_children.size() > 2) {
+          TokenPartitionTree opening(child.Value());
+          opening.Value().SetPartitionPolicy(
+              PartitionPolicyEnum::kFitOnLineElseExpand);
+          opening.Value().SpanUpToToken(
+              type_children.back().Value().TokensRange().begin());
+          opening.Children().insert(
+              opening.Children().end(),
+              std::make_move_iterator(type_children.begin()),
+              std::make_move_iterator(type_children.end() - 1));
+          auto close = std::move(type_children.back());
+          type_children.clear();
+          type_children.push_back(std::move(opening));
+          type_children.push_back(std::move(close));
+        }
+        child.Value().SetPartitionPolicy(PartitionPolicyEnum::kAlwaysExpand);
+      }
+    }
+  }
+  partition->Value().SetPartitionPolicy(PartitionPolicyEnum::kAlwaysExpand);
+
+  if (parameters) {
+    const auto *close_token = verible::GetRightmostLeaf(*parameters);
+    auto *close = FindInstanceBoundary(*partition, close_token);
+    if (close && close_token->get().token_enum() == ')') {
+      close->Value().SetIndentationSpaces(module_indent);
+      if (!style.instance_parameter_close_on_new_line &&
+          CanAttachInstanceBoundary(*close))
+        verible::MergeLeafIntoPreviousLeaf(close);
+    }
+  }
+
+  for (const auto &instance : instance_list->children()) {
+    if (instance->Tag() != NodeTag(NodeEnum::kGateInstance)) continue;
+    auto *opening =
+        FindInstanceBoundary(*partition, verible::GetLeftmostLeaf(*instance));
+    int opening_indent = instance_indent;
+    if (opening) {
+      if (!multiple_instances &&
+          (!parameters || style.instance_on_parameter_close_line) &&
+          CanAttachInstanceBoundary(*opening)) {
+        opening_indent = PreviousLeaf(*opening)->Value().IndentationSpaces();
+        verible::MergeLeafIntoPreviousLeaf(opening);
+      } else {
+        opening->Value().SetIndentationSpaces(instance_indent);
+      }
+    }
+    const auto *paren = GetParenGroupFromModuleInstantiation(*instance);
+    if (!paren) continue;
+    auto *close =
+        FindInstanceBoundary(*partition, verible::GetRightmostLeaf(*paren));
+    if (close) {
+      close->Value().SetIndentationSpaces(opening_indent);
+      if (!style.instance_port_close_on_new_line &&
+          CanAttachInstanceBoundary(*close))
+        verible::MergeLeafIntoPreviousLeaf(close);
+    }
+  }
+}
+
 static void HandleDataDeclaration(const SyntaxTreeNode &node,
                                   const FormatStyle &style,
                                   TokenPartitionTree *partition) {
   AttachTrailingSemicolonToPreviousPartition(partition);
+  if (style.instance_layout && IsInstanceDeclaration(node)) {
+    HandleInstanceLayout(node, style, partition);
+    return;
+  }
   auto &data_declaration_partition = *partition;
   auto &children = data_declaration_partition.Children();
   CHECK(!children.empty());
@@ -3160,6 +3399,12 @@ void TreeUnwrapper::ReshapeTokenPartitions(
       break;
     }
 
+    case NodeEnum::kActualParameterPositionalList:
+      if (style.instance_layout && IsInstanceParameterList(Context()) &&
+          node.size() > 1) {
+        AttachSeparatorsToListElementPartitions(&partition);
+      }
+      break;
     case NodeEnum::kGateInstanceRegisterVariableList:
       // parent: kDataDeclaration
       skip_singleton_hoisting = true;
@@ -3279,6 +3524,18 @@ void TreeUnwrapper::Visit(const verible::SyntaxTreeLeaf &leaf) {
 
   // Sanity check that NextUnfilteredToken() is aligned to the current leaf.
   CHECK(NextUnfilteredToken()->text().begin() == leaf.get().text().begin());
+
+  // A single positional override stays beside '#('. A requested separate
+  // close still needs its own partition even though no list was expanded.
+  if (tag == ')' && style_.instance_layout &&
+      style_.instance_parameter_close_on_new_line &&
+      Context().DirectParentsAre(
+          {NodeEnum::kParenGroup, NodeEnum::kActualParameterList}) &&
+      IsInstanceParameterList(Context())) {
+    if (IsSinglePositionalParameter(&Context().top())) {
+      StartNewUnwrappedLine(PartitionPolicyEnum::kFitOnLineElseExpand, &leaf);
+    }
+  }
 
   // Start a new partition in the following cases.
   // In most other cases, do nothing.

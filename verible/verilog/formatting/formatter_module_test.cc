@@ -16,6 +16,7 @@
 // Penalty-sensitive tests belong in formatter-tuning_test.cc.
 
 #include <sstream>
+#include <string>
 #include <string_view>
 
 #include "absl/log/log.h"
@@ -3054,6 +3055,274 @@ static constexpr FormatterTestCase kModuleFormatterTestCases[] = {
 
 TEST(FormatterEndToEndTest, ModuleFormatterTestCases) {
   RunFormatterTestCases40(kModuleFormatterTestCases);
+}
+
+static FormatStyle InstanceLayoutStyle() {
+  FormatStyle style;
+  style.column_limit = 200;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.instance_layout = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.named_parameter_alignment = FormatStyle::AlignmentPolicy::kAlign;
+  style.named_port_alignment = FormatStyle::AlignmentPolicy::kAlign;
+  return style;
+}
+
+TEST(FormatterEndToEndTest, InstanceLayout) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\n"
+       "leaf #(.W(8)) u0(.a(a),.y(y));\n"
+       "leaf #(8) u1(a,z);\n"
+       "leaf u2(.a(a));\n"
+       "leaf u3(.a(a),.y(y));\n"
+       "endmodule\n",
+       "module m;\n"
+       "    leaf #(\n"
+       "            .W  (8))\n"
+       "        u0 (\n"
+       "            .a  (a),\n"
+       "            .y  (y));\n"
+       "    leaf #(8)\n"
+       "        u1 (\n"
+       "            a,\n"
+       "            z);\n"
+       "    leaf u2 (\n"
+       "            .a  (a));\n"
+       "    leaf u3 (\n"
+       "            .a  (a),\n"
+       "            .y  (y));\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "rv32i_rom #(.BASE_ADDR(ROM_BASE), .ADDR_BITS(ROM_ADDR_BITS), "
+       ".INIT_FILE(ROM_INIT_FILE)) rom(.clk(clk), .reset(reset), "
+       ".imem(imem));\n"
+       "endmodule\n",
+       "module m;\n"
+       "    rv32i_rom #(\n"
+       "            .BASE_ADDR  (ROM_BASE),\n"
+       "            .ADDR_BITS  (ROM_ADDR_BITS),\n"
+       "            .INIT_FILE  (ROM_INIT_FILE))\n"
+       "        rom (\n"
+       "            .clk    (clk),\n"
+       "            .reset  (reset),\n"
+       "            .imem   (imem));\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "leaf #(8,16,f(a,b)) u(.a(f(a,b)),.b({c,d}));\n"
+       "leaf u0(.a(a)),u1(.b(b));\n"
+       "leaf #(.W(8)) u2(.a(a)),u3(.b(b));\n"
+       "leaf u4(.a(),.b,.*);\n"
+       "leaf u5();\n"
+       "leaf #() u6();\n"
+       "endmodule\n",
+       "module m;\n"
+       "    leaf #(\n"
+       "            8,\n"
+       "            16,\n"
+       "            f(a, b))\n"
+       "        u (\n"
+       "            .a  (f(a, b)),\n"
+       "            .b  ({c, d}));\n"
+       "    leaf\n"
+       "        u0 (\n"
+       "            .a  (a)),\n"
+       "        u1 (\n"
+       "            .b  (b));\n"
+       "    leaf #(\n"
+       "            .W  (8))\n"
+       "        u2 (\n"
+       "            .a  (a)),\n"
+       "        u3 (\n"
+       "            .b  (b));\n"
+       "    leaf u4 (\n"
+       "            .a  (),\n"
+       "            .b,\n"
+       "            .*);\n"
+       "    leaf u5 ();\n"
+       "    leaf #()\n"
+       "        u6 ();\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "leaf #(.W(8) // p\n) u0(.a(a) // port\n);\n"
+       "leaf #(.W(8),\n`ifdef FOO\n.X(9)\n`endif\n) u1(.a(a),\n"
+       "`ifdef FOO\n.b(b)\n`endif\n);\n"
+       "// verilog_format: off\n"
+       "leaf   #(.W(8)) u2( .a(a));\n"
+       "// verilog_format: on\n"
+       "endmodule\n",
+       "module m;\n"
+       "    leaf #(\n"
+       "            .W  (8)  // p\n"
+       "    )\n"
+       "        u0 (\n"
+       "            .a  (a)  // port\n"
+       "        );\n"
+       "    leaf #(\n"
+       "            .W  (8),\n"
+       "`ifdef FOO\n"
+       "            .X  (9)\n"
+       "`endif\n"
+       "    )\n"
+       "        u1 (\n"
+       "            .a  (a),\n"
+       "`ifdef FOO\n"
+       "            .b  (b)\n"
+       "`endif\n"
+       "        );\n"
+       "    // verilog_format: off\n"
+       "leaf   #(.W(8)) u2( .a(a));\n"
+       "// verilog_format: on\n"
+       "endmodule\n"},
+  };
+  const FormatStyle style = InstanceLayoutStyle();
+  RunFormatterTestCases(style, kCases);
+  for (const auto &test : kCases) {
+    const FormatterTestCase repeat[] = {{test.expected, test.expected}};
+    RunFormatterTestCases(style, repeat);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutBreakCombinations) {
+  constexpr std::string_view input =
+      "module m;\nleaf #(.W(8),.Long(16)) u(.a(a),.y(y));\nendmodule\n";
+  for (bool parameter_close : {false, true}) {
+    for (bool same_line : {false, true}) {
+      for (bool port_close : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << parameter_close << ' ' << same_line
+                                          << ' ' << port_close);
+        FormatStyle style = InstanceLayoutStyle();
+        style.instance_parameter_close_on_new_line = parameter_close;
+        style.instance_on_parameter_close_line = same_line;
+        style.instance_port_close_on_new_line = port_close;
+        std::string expected =
+            "module m;\n"
+            "    leaf #(\n"
+            "            .W      (8),\n"
+            "            .Long   (16)";
+        expected += parameter_close ? "\n    )" : ")";
+        expected += same_line ? " u (\n" : "\n        u (\n";
+        expected += "            .a  (a),\n            .y  (y)";
+        if (port_close) {
+          const int opening_indent = same_line ? (parameter_close ? 4 : 12) : 8;
+          expected += '\n';
+          expected.append(opening_indent, ' ');
+        }
+        expected += ");\nendmodule\n";
+        const FormatterTestCase cases[] = {{input, expected},
+                                           {expected, expected}};
+        RunFormatterTestCases(style, cases);
+      }
+    }
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutIndentation) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.indentation_spaces = 3;
+  style.instance_module_indent = 1;
+  style.instance_name_indent = 3;
+  style.instance_parameter_indent = 1;
+  style.instance_port_indent = 2;
+  style.instance_parameter_close_on_new_line = true;
+  style.instance_port_close_on_new_line = true;
+  style.alignment_column_mode = AlignmentColumnMode::kExactColumn;
+  style.named_connection_minimum_gap = 1;
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\nleaf #(.W(8),.Long(16)) u(.a(a),.y(y));\nendmodule\n",
+       "module m;\n"
+       "      leaf #(\n"
+       "         .W    (8),\n"
+       "         .Long (16)\n"
+       "      )\n"
+       "               u (\n"
+       "            .a (a),\n"
+       "            .y (y)\n"
+       "               );\n"
+       "endmodule\n"},
+      {"module m;\nleaf #() u();\nendmodule\n",
+       "module m;\n"
+       "      leaf #()\n"
+       "               u ();\n"
+       "endmodule\n"},
+  };
+  RunFormatterTestCases(style, kCases);
+  for (const auto &test : kCases) {
+    const FormatterTestCase repeat[] = {{test.expected, test.expected}};
+    RunFormatterTestCases(style, repeat);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutSinglePositionalParameterClose) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.instance_parameter_close_on_new_line = true;
+  style.instance_port_close_on_new_line = true;
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\nleaf #(8) u0(a);\nleaf #(f(a,b)) u1(a);\nendmodule\n",
+       "module m;\n"
+       "    leaf #(8\n"
+       "    )\n"
+       "        u0 (\n"
+       "            a\n"
+       "        );\n"
+       "    leaf #(f(a, b)\n"
+       "    )\n"
+       "        u1 (\n"
+       "            a\n"
+       "        );\n"
+       "endmodule\n"},
+  };
+  RunFormatterTestCases(style, kCases);
+  const FormatterTestCase repeat[] = {{kCases[0].expected, kCases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutEscapedIdentifiers) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.alignment_column_mode = AlignmentColumnMode::kExactColumn;
+  style.named_connection_minimum_gap = 0;
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\nleaf #(.\\W (8)) u(.\\port (a));\nendmodule\n",
+       "module m;\n"
+       "    leaf #(\n"
+       "            .\\W (8))\n"
+       "        u (\n"
+       "            .\\port (a));\n"
+       "endmodule\n"},
+  };
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutColumnLimit) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.column_limit = 24;
+  static constexpr FormatterTestCase kCases[] = {
+      // Tab-stop padding would exceed the limit once the attached ');' is
+      // included. Fall back to minimum spacing for the whole list.
+      {"module m;\nleaf u(.abc(a),.a(b));\nendmodule\n",
+       "module m;\n"
+       "    leaf u (\n"
+       "            .abc(a),\n"
+       "            .a(b));\n"
+       "endmodule\n"},
+  };
+  RunFormatterTestCases(style, kCases);
+  const FormatterTestCase repeat[] = {{kCases[0].expected, kCases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
+TEST(FormatterEndToEndTest, InstanceLayoutDisabled) {
+  FormatStyle style;
+  style.column_limit = 200;
+  style.instance_module_indent = 3;
+  style.instance_name_indent = 4;
+  style.instance_parameter_close_on_new_line = true;
+  style.instance_port_close_on_new_line = true;
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\nleaf #(.W(8)) u0(.a(a));\nendmodule\n",
+       "module m;\n  leaf #(.W(8)) u0 (.a(a));\nendmodule\n"},
+  };
+  RunFormatterTestCases(style, kCases);
 }
 
 TEST(FormatterEndToEndTest, TernaryInsideSubscriptExpression_issue2597) {

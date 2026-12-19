@@ -74,6 +74,7 @@ cc_library(
         "//verible/verilog/CST:declaration",
         "//verible/verilog/CST:macro",
         "//verible/verilog/CST:statement",
+        "//verible/verilog/CST:type",
         "//verible/verilog/CST:verilog-nonterminals",
         "//verible/verilog/parser:verilog-parser",  # only for verilog_symbol_name
         "//verible/verilog/parser:verilog-token-classifications",
