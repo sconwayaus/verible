@@ -65,6 +65,17 @@ BRANCHES_TO_MERGE=(
     "origin/check-instantiations"
     "origin/lsp_instantiation_diagnostics"
     "origin/fix_windows_parser_error_recovery"
+    "origin/format_paren_spacing"
+    "origin/format_tab_stops"
+    "origin/format_instance_layout"
+    "origin/format_declaration_columns"
+    "origin/format_modport_lists"
+    "origin/format_section_spacing"
+    "origin/format_named_block_spacing"
+    "origin/format_case_item_spacing"
+    "origin/format_block_comments"
+    "origin/format_macro_indentation"
+    "origin/format_trailing_whitespace"
 )
 
 # 1. Ensure no uncommitted changes exist on tracked files (ignores untracked files like this script)

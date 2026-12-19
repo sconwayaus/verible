@@ -12,6 +12,18 @@
 - Keep the lint rule's descriptor current when adding a rule or changing its behavior or options. Verify the generated description using the commands in the linter README's [Lint Rules section](verible/verilog/tools/lint/README.md#lint-rules).
 - When changing the formatter, consult the [formatter developer guide](doc/formatter.md) for design and troubleshooting and the [formatter README](verible/verilog/tools/formatter/README.md) for CLI flags and formatting behavior. Update the README when the change affects documented options or examples.
 
+## Formatter feature plan coordination
+
+- Follow the staged design and branch order in `doc/formatting-guide.md` (located on `my_master_merge_script`).
+- Execute **one branch per session**. Never mix multiple features onto a single working branch.
+- Before starting a dependent branch (`format_instance_layout`, `format_declaration_columns`, `format_modport_lists`), verify its base branch is already committed and read the base branch's flag definitions in `format-style.h` and `verible/verilog/tools/formatter/README.md` so naming and types match.
+- On feature branches, keep tests self-contained in C++ unit tests (`token-annotator_test.cc`, `align_test.cc`, `formatter_module_test.cc`, `formatter_align_test.cc`). Do not copy `formatter-corpus`, `formatter-baseline`, or `formatter-expected` onto feature branches.
+- Before finishing any branch, verify:
+  1. `bazel test //verible/common/formatting:align_test //verible/verilog/formatting/... //verible/verilog/tools/formatter/...` passes.
+  2. Running `verible-verilog-format` with `formatter-baseline/.verible-format.rules` (new flags at default) produces zero diff against `formatter-baseline` across all 26 valid corpus files.
+  3. Running with the new option enabled passes syntax parsing, preserves non-whitespace lexer tokens, and is idempotent on a second pass.
+  4. The branch is registered in `update_origin.sh` and `merge.sh` on `my_master_merge_script` (leave `git push` to the maintainer).
+
 ## MSVC-compatible JSON comparisons
 
 - Convert `std::string_view` explicitly before comparing it with `nlohmann::json`. This applies to `==`, `!=`, and GoogleTest assertions such as `EXPECT_EQ` and `EXPECT_NE`. MSVC can report C2666 for the mixed types even when Linux builds pass.
