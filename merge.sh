@@ -66,6 +66,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_instantiation_diagnostics"
     "origin/fix_windows_parser_error_recovery"
     "origin/format_paren_spacing"
+    "origin/format_tab_stops"
 )
 
 # 1. Ensure no uncommitted changes exist on tracked files (ignores untracked files like this script)
