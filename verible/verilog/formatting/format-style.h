@@ -86,6 +86,17 @@ struct FormatStyle : public verible::BasicFormatStyle {
            NamedConnectionMinimumGap() > 0;
   }
 
+  // Opt-in layout for module/interface instances. Indents are in levels of
+  // indentation_spaces, measured from the module type unless stated otherwise.
+  bool instance_layout = false;
+  int instance_module_indent = 0;  // From the enclosing scope.
+  int instance_name_indent = 1;
+  int instance_parameter_indent = 2;
+  int instance_port_indent = 2;
+  bool instance_parameter_close_on_new_line = false;
+  bool instance_port_close_on_new_line = false;
+  bool instance_on_parameter_close_line = false;
+
   // Control indentation amount for port declarations.
   IndentationStyle port_declarations_indentation = IndentationStyle::kWrap;
 

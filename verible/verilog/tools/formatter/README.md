@@ -65,6 +65,22 @@ To pipe from stdin, use '-' as <file>.
       default: infer;
     --formal_parameters_indentation (Indent formal parameters: {indent,wrap});
       default: wrap;
+    --instance_layout (Enable configurable module/interface instance layout,
+      expanding even single-port lists.); default: false;
+    --instance_module_indent (Module type indentation in levels from the
+      enclosing scope.); default: 0;
+    --instance_name_indent (Split instance name indentation in levels from
+      the module type.); default: 1;
+    --instance_parameter_indent (Expanded actual parameter indentation in
+      levels from the module type.); default: 2;
+    --instance_port_indent (Expanded port indentation in levels from the
+      module type.); default: 2;
+    --instance_parameter_close_on_new_line (Place the instance parameter
+      closing parenthesis on its own line.); default: false;
+    --instance_port_close_on_new_line (Place the instance port closing
+      parenthesis on its own line.); default: false;
+    --instance_on_parameter_close_line (Keep the instance name on the
+      parameter closing parenthesis line.); default: false;
     --module_net_variable_alignment (Format net/variable declarations
       in module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
@@ -396,6 +412,57 @@ For example, to align named parameter and port connections on four-space stops:
 verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
   --named_parameter_alignment=align --named_port_alignment=align design.sv
 ```
+
+### Instance Layout
+
+Enable `--instance_layout=true` to expand module and interface instance port
+lists, including single connections. Named parameter overrides and multiple
+positional overrides are expanded as well. One positional override normally
+stays beside the parameter opener, even when its closing parenthesis is on a
+separate line. Empty parameter and port lists stay compact.
+With four-space indentation, the following example uses the default
+instance layout settings and tab-stop alignment for named connections.
+
+```shell
+verible-verilog-format --instance_layout=true --indentation_spaces=4 \
+  --alignment_column_mode=tab-stop --named_parameter_alignment=align \
+  --named_port_alignment=align design.sv
+```
+
+```systemverilog
+module design;
+    leaf #(
+            .W  (8))
+        u0 (
+            .a  (a),
+            .y  (y));
+    leaf #(8)
+        u1 (
+            a,
+            z);
+    leaf u2 (
+            .a  (a));
+endmodule
+```
+
+The four indentation settings use nonnegative levels of `indentation_spaces`.
+`instance_module_indent` adds indentation from the enclosing scope, and
+`instance_name_indent`, `instance_parameter_indent`, and `instance_port_indent`
+are measured from the module type. In declarations with multiple instances,
+each instance name starts at the configured instance name indentation.
+
+`instance_parameter_close_on_new_line` and `instance_port_close_on_new_line`
+place their respective closing parentheses on separate lines aligned with the
+lines that opened the lists. `instance_on_parameter_close_line` keeps the name
+of a single parameterized instance on the closing parameter line. A trailing
+line comment or preprocessor directive can require a separate line for a
+closing delimiter or instance name.
+
+The instance layout settings take effect when `instance_layout` is enabled.
+The existing `named_parameter_alignment`, `named_port_alignment`,
+`alignment_column_mode`, and `named_connection_minimum_gap` flags control
+padding within named lists. The existing named parameter and port indentation
+settings apply outside the new instance layout.
 
 ### Alignment Group Boundaries
 

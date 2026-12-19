@@ -114,6 +114,27 @@ ABSL_FLAG(int, named_connection_minimum_gap, -1,
           "Minimum spaces before '(' in aligned named parameters and ports. "
           "A negative value selects 0 for exact-column or 1 for tab-stop.");
 
+ABSL_FLAG(bool, instance_layout, false,
+          "Expand module/interface instance port lists and use configurable "
+          "instance indentation and delimiter placement.");
+ABSL_FLAG(
+    int, instance_module_indent, 0,
+    "Instance module type indentation in levels from the enclosing scope.");
+ABSL_FLAG(
+    int, instance_name_indent, 1,
+    "Instance name indentation in levels from the module type when split.");
+ABSL_FLAG(
+    int, instance_parameter_indent, 2,
+    "Expanded instance parameter indentation in levels from the module type.");
+ABSL_FLAG(int, instance_port_indent, 2,
+          "Expanded instance port indentation in levels from the module type.");
+ABSL_FLAG(bool, instance_parameter_close_on_new_line, false,
+          "Place the instance parameter closing parenthesis on its own line.");
+ABSL_FLAG(bool, instance_port_close_on_new_line, false,
+          "Place the instance port closing parenthesis on its own line.");
+ABSL_FLAG(bool, instance_on_parameter_close_line, false,
+          "Keep the instance name on the parameter closing parenthesis line.");
+
 // These flags exist in the short term to disable formatting of some regions.
 // Do not expect to be able to use these in the long term, once they find
 // a better home in a configuration struct.
@@ -225,6 +246,14 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(alignment_column_mode);
   STYLE_FROM_FLAG(alignment_tab_stop_subcolumns);
   STYLE_FROM_FLAG(named_connection_minimum_gap);
+  STYLE_FROM_FLAG(instance_layout);
+  STYLE_FROM_FLAG(instance_module_indent);
+  STYLE_FROM_FLAG(instance_name_indent);
+  STYLE_FROM_FLAG(instance_parameter_indent);
+  STYLE_FROM_FLAG(instance_port_indent);
+  STYLE_FROM_FLAG(instance_parameter_close_on_new_line);
+  STYLE_FROM_FLAG(instance_port_close_on_new_line);
+  STYLE_FROM_FLAG(instance_on_parameter_close_line);
   STYLE_FROM_FLAG(port_declarations_indentation);
   STYLE_FROM_FLAG(port_declarations_alignment);
   STYLE_FROM_FLAG(struct_union_members_alignment);
