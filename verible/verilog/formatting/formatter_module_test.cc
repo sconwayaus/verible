@@ -3218,6 +3218,201 @@ TEST(FormatterEndToEndTest, InstanceLayoutBreakCombinations) {
   }
 }
 
+TEST(FormatterEndToEndTest, InstanceCompactWildcardPorts) {
+  constexpr std::string_view input =
+      "module m;\n"
+      "rv32i_soc dut(.*);\n"
+      "leaf #(8) p(.*);\n"
+      "leaf first(.*),second(.*);\n"
+      "endmodule\n";
+  constexpr std::string_view compact =
+      "module m;\n"
+      "    rv32i_soc dut (.*);\n"
+      "    leaf #(8)\n"
+      "        p (.*);\n"
+      "    leaf\n"
+      "        first (.*),\n"
+      "        second (.*);\n"
+      "endmodule\n";
+  FormatStyle style = InstanceLayoutStyle();
+  const FormatterTestCase expanded[] = {
+      {input,
+       "module m;\n"
+       "    rv32i_soc dut (\n"
+       "            .*);\n"
+       "    leaf #(8)\n"
+       "        p (\n"
+       "            .*);\n"
+       "    leaf\n"
+       "        first (\n"
+       "            .*),\n"
+       "        second (\n"
+       "            .*);\n"
+       "endmodule\n"},
+  };
+  RunFormatterTestCases(style, expanded);
+  style.instance_compact_wildcard_ports = true;
+  for (bool port_close : {false, true}) {
+    style.instance_port_close_on_new_line = port_close;
+    const FormatterTestCase cases[] = {
+        {input, compact}, {expanded[0].expected, compact}, {compact, compact}};
+    RunFormatterTestCases(style, cases);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardParameterLayout) {
+  constexpr std::string_view input =
+      "module m;\nleaf #(.W(8)) u(.*);\nendmodule\n";
+  for (bool parameter_close : {false, true}) {
+    for (bool same_line : {false, true}) {
+      for (bool port_close : {false, true}) {
+        FormatStyle style = InstanceLayoutStyle();
+        style.instance_compact_wildcard_ports = true;
+        style.instance_parameter_close_on_new_line = parameter_close;
+        style.instance_on_parameter_close_line = same_line;
+        style.instance_port_close_on_new_line = port_close;
+        std::string expected = "module m;\n    leaf #(\n            .W  (8)";
+        expected += parameter_close ? "\n    )" : ")";
+        expected += same_line ? " u (.*);\n" : "\n        u (.*);\n";
+        expected += "endmodule\n";
+        const FormatterTestCase cases[] = {{input, expected},
+                                           {expected, expected}};
+        RunFormatterTestCases(style, cases);
+      }
+    }
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardMixedInstances) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.instance_compact_wildcard_ports = true;
+  constexpr std::string_view input =
+      "module m;\nleaf #(.W(8)) a(.*),b(.a(a)),c(.*);\nendmodule\n";
+  constexpr std::string_view expected =
+      "module m;\n"
+      "    leaf #(\n"
+      "            .W  (8))\n"
+      "        a (.*),\n"
+      "        b (\n"
+      "            .a  (a)),\n"
+      "        c (.*);\n"
+      "endmodule\n";
+  const FormatterTestCase cases[] = {{input, expected}, {expected, expected}};
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardOtherPorts) {
+  constexpr std::string_view input =
+      "module m(input logic a, output logic b);\n"
+      "leaf named(.a(a));\n"
+      "leaf implicit_named(.a);\n"
+      "leaf positional(a);\n"
+      "leaf mixed(.a(a),.*);\n"
+      "leaf empty();\n"
+      "endmodule\n";
+  for (bool port_close : {false, true}) {
+    FormatStyle style = InstanceLayoutStyle();
+    style.instance_port_close_on_new_line = port_close;
+    std::ostringstream expanded;
+    ASSERT_OK(FormatVerilog(input, "<filename>", style, expanded));
+    const std::string expected = expanded.str();
+    style.instance_compact_wildcard_ports = true;
+    const FormatterTestCase cases[] = {{input, expected}, {expected, expected}};
+    RunFormatterTestCases(style, cases);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardColumnLimit) {
+  constexpr std::string_view input =
+      "module m;\nleaf long_name(.*);\nendmodule\n";
+  FormatStyle style = InstanceLayoutStyle();
+  style.instance_compact_wildcard_ports = true;
+  style.column_limit = 24;
+  constexpr std::string_view compact =
+      "module m;\n    leaf long_name (.*);\nendmodule\n";
+  const FormatterTestCase fits[] = {{input, compact}, {compact, compact}};
+  RunFormatterTestCases(style, fits);
+  style.column_limit = 23;
+  for (bool port_close : {false, true}) {
+    style.instance_port_close_on_new_line = port_close;
+    const std::string expected =
+        port_close
+            ? "module m;\n    leaf long_name (\n            .*\n    "
+              ");\nendmodule\n"
+            : "module m;\n    leaf long_name (\n            .*);\nendmodule\n";
+    const FormatterTestCase cases[] = {{input, expected}, {expected, expected}};
+    RunFormatterTestCases(style, cases);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardCommentsAndDirectives) {
+  constexpr std::string_view input =
+      "module m;\n"
+      "leaf c0(// opening\n.*);\n"
+      "leaf c1(.* // trailing\n);\n"
+      "leaf c2(\n/* standalone */\n.*);\n"
+      "leaf c3(.* /* multiline\ncomment */);\n"
+      "leaf conditional(\n`ifdef ENABLE\n.*\n`endif\n);\n"
+      "// verilog_format: off\n"
+      "leaf   disabled (\n .* );\n"
+      "// verilog_format: on\n"
+      "endmodule\n";
+  for (bool port_close : {false, true}) {
+    FormatStyle style = InstanceLayoutStyle();
+    style.instance_port_close_on_new_line = port_close;
+    std::ostringstream expanded;
+    ASSERT_OK(FormatVerilog(input, "<filename>", style, expanded));
+    const std::string expected = expanded.str();
+    style.instance_compact_wildcard_ports = true;
+    const FormatterTestCase cases[] = {{input, expected}, {expected, expected}};
+    RunFormatterTestCases(style, cases);
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardInlineComments) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.instance_compact_wildcard_ports = true;
+  style.instance_port_close_on_new_line = true;
+  constexpr std::string_view input =
+      "module m;\n"
+      "leaf a(/* before */ .*);\n"
+      "leaf b(.* /* after */);\n"
+      "endmodule\n";
+  constexpr std::string_view expected =
+      "module m;\n"
+      "    leaf a (  /* before */ .*);\n"
+      "    leaf b (.*  /* after */);\n"
+      "endmodule\n";
+  const FormatterTestCase cases[] = {{input, expected}, {expected, expected}};
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardPartialFormatting) {
+  FormatStyle style = InstanceLayoutStyle();
+  style.instance_compact_wildcard_ports = true;
+  constexpr std::string_view input = "module m;\nleaf a (\n  .*);\nendmodule\n";
+  for (const verible::LineNumberSet &lines :
+       {verible::LineNumberSet{{2, 3}}, verible::LineNumberSet{{3, 4}}}) {
+    std::ostringstream expanded;
+    style.instance_compact_wildcard_ports = false;
+    ASSERT_OK(FormatVerilog(input, "<filename>", style, expanded, lines));
+    style.instance_compact_wildcard_ports = true;
+    std::ostringstream actual;
+    ASSERT_OK(FormatVerilog(input, "<filename>", style, actual, lines));
+    EXPECT_EQ(actual.str(), expanded.str());
+  }
+}
+
+TEST(FormatterEndToEndTest, InstanceCompactWildcardLayoutDisabled) {
+  FormatStyle style;
+  style.instance_compact_wildcard_ports = true;
+  const FormatterTestCase cases[] = {
+      {"module m;\nleaf u (\n.*);\nendmodule\n",
+       "module m;\n  leaf u (.*);\nendmodule\n"},
+  };
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, InstanceLayoutIndentation) {
   FormatStyle style = InstanceLayoutStyle();
   style.indentation_spaces = 3;

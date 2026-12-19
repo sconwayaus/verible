@@ -89,6 +89,7 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Opt-in layout for module/interface instances. Indents are in levels of
   // indentation_spaces, measured from the module type unless stated otherwise.
   bool instance_layout = false;
+  bool instance_compact_wildcard_ports = false;
   int instance_module_indent = 0;  // From the enclosing scope.
   int instance_name_indent = 1;
   int instance_parameter_indent = 2;
