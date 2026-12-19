@@ -65,6 +65,7 @@ BRANCHES_TO_UPDATE=(
     "format_section_spacing"
     "format_named_block_spacing"
     "format_case_item_spacing"
+    "format_trailing_whitespace"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||

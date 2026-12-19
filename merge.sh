@@ -73,6 +73,7 @@ BRANCHES_TO_MERGE=(
     "origin/format_section_spacing"
     "origin/format_named_block_spacing"
     "origin/format_case_item_spacing"
+    "origin/format_trailing_whitespace"
 )
 
 # 1. Ensure no uncommitted changes exist on tracked files (ignores untracked files like this script)
