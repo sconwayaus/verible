@@ -199,6 +199,9 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Keep/insert a space before '#' in a parameterized class typedef
   bool class_parameter_space = false;
 
+  // Insert a space before the colon in named block and declaration end labels.
+  bool space_before_named_block_colon = true;
+
   // Split with a \n end and else clauses
   bool wrap_end_else_clauses = false;
 

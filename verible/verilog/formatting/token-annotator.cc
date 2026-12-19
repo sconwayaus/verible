@@ -504,14 +504,20 @@ static WithReason<int> SpacesRequiredBetween(
       return {0, "Case-like items, no space before ':'"};
     }
 
+    // Label nodes follow begin, end, fork, join or a declaration's closing
+    // keyword. The keyword check excludes prefix labels such as "name: begin".
+    if (left.format_token_enum == FormatTokenType::keyword &&
+        right_context.DirectParentIsOneOf({NodeEnum::kLabel, NodeEnum::kEndNew,
+                                           NodeEnum::kFunctionEndlabel})) {
+      return {style.space_before_named_block_colon ? 1 : 0,
+              "Configurable spacing before block or declaration label colon"};
+    }
+
     // Everything that resembles an end-label should have 1 space
     //   example nodes: kLabel, kEndNew, kFunctionEndLabel
     if (IsEndKeyword(verilog_tokentype(left.TokenEnum()))) {
       return {1, "Want 1 space between end-keyword and ':'"};
     }
-
-    // Spacing between 'begin' and ':' is already covered
-    // Spacing between 'fork' and ':' is already covered
 
     // Everything that resembles a prefix-statement label,
     // and label before 'begin'
