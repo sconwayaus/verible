@@ -1834,7 +1834,16 @@ static const AlignmentHandlerMapType &AlignmentHandlerLibrary() {
             &FormatStyle::class_member_variable_alignment)}},
       {AlignableSyntaxSubtype::kCaseLikeItems,
        {UnstyledAlignmentCellScannerGenerator<CaseItemColumnSchemaScanner>(),
-        function_from_pointer_to_member(&FormatStyle::case_items_alignment)}},
+        [](const FormatStyle &style) {
+          if (style.case_item_body_single_space &&
+              style.case_items_alignment !=
+                  verible::AlignmentPolicy::kPreserve) {
+            // The case-item body column would pad after the colon. Use
+            // ordinary token spacing to keep that gap to one space.
+            return verible::AlignmentPolicy::kFlushLeft;
+          }
+          return style.case_items_alignment;
+        }}},
       {AlignableSyntaxSubtype::kContinuousAssignment,
        {UnstyledAlignmentCellScannerGenerator<AssignmentColumnSchemaScanner>(),
         function_from_pointer_to_member(
