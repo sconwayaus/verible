@@ -106,6 +106,9 @@ struct FormatStyle : public verible::BasicFormatStyle {
   bool declaration_align_identifier = true;
   bool declaration_align_assignment = true;
 
+  // Expand modport lists with one entry per line and aligned signal names.
+  bool expand_modport_lists = false;
+
   // Control indentation amount for port declarations.
   IndentationStyle port_declarations_indentation = IndentationStyle::kWrap;
 

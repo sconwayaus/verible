@@ -1926,6 +1926,78 @@ using AlignSyntaxGroupsFunction =
     std::function<std::vector<AlignablePartitionGroup>(
         const TokenPartitionRange &range, const FormatStyle &style)>;
 
+// A modport row's origin is its simple port, with an optional direction
+// attached by the tree unwrapper. Use the public name (or the leading dot
+// of an explicit port mapping) as the second column.
+static const SyntaxTreeLeaf *ModportPortName(const TokenPartitionTree &row) {
+  const auto *origin = verible::MaybeNode(row.Value().Origin());
+  if (!origin || !origin->MatchesTag(NodeEnum::kModportSimplePort)) {
+    return nullptr;
+  }
+  return verible::GetLeftmostLeaf(*origin);
+}
+
+static verible::ColumnPositionTree ScanModportRow(const TokenPartitionTree &row,
+                                                  const FormatStyle &style) {
+  verible::ColumnPositionTree columns({{}, verible::TokenInfo::EOFToken(), {}});
+  const auto tokens = row.Value().TokensRange();
+  const auto *name = ModportPortName(row);
+  CHECK_NOTNULL(name);
+  if (*tokens.front().token != name->get()) {
+    columns.Children().emplace_back(verible::ColumnPositionEntry{
+        {style.declaration_align_direction ? 1 : 0},
+        *tokens.front().token,
+        FlushLeft});
+  }
+  columns.Children().emplace_back(
+      verible::ColumnPositionEntry{{2}, name->get(), FlushLeft});
+  return columns;
+}
+
+static std::vector<AlignablePartitionGroup> AlignModportPorts(
+    const TokenPartitionRange &full_range, const FormatStyle &style) {
+  std::vector<AlignablePartitionGroup> groups;
+  if (!style.declaration_align_identifier) return groups;
+  const auto scanner = [style](const TokenPartitionTree &row) {
+    return ScanModportRow(row, style);
+  };
+  std::vector<verible::TokenPartitionIterator> rows;
+  bool boundary = false;
+  const auto finish_group = [&] {
+    if (!rows.empty()) {
+      groups.emplace_back(rows, scanner, verible::AlignmentPolicy::kAlign);
+      rows.clear();
+    }
+    boundary = false;
+  };
+  for (const auto &range :
+       verible::GetSubpartitionsBetweenBlankLines(full_range)) {
+    if (range.begin() != full_range.begin()) boundary = true;
+    for (auto row = range.begin(); row != range.end(); ++row) {
+      if (IgnoreCommentsAndPreprocessingDirectives(*row)) {
+        if (SeparatorCommentsBreakGroups(style.alignment_group_boundary) &&
+            IsSeparatorComment(*row))
+          boundary = true;
+        continue;
+      }
+      const auto *name = ModportPortName(*row);
+      if (!name || DeclarationRowHasLineBreak(*row)) {
+        finish_group();
+        continue;
+      }
+      // Keep inherited names with their direction across blank lines and
+      // separator comments until the next explicit direction.
+      if (boundary &&
+          *row->Value().TokensRange().front().token != name->get()) {
+        finish_group();
+      }
+      rows.push_back(row);
+    }
+  }
+  finish_group();
+  return groups;
+}
+
 static std::vector<AlignablePartitionGroup> AlignPortDeclarations(
     const TokenPartitionRange &full_range, const FormatStyle &vstyle) {
   return ExtractAlignablePartitionGroups(
@@ -2249,6 +2321,8 @@ static void IndentInheritedDeclarationRows(
     const FormatStyle &style, std::string_view full_text,
     const ByteOffsetSet &disabled_byte_ranges, TokenPartitionTree *list) {
   using verible::PartitionPolicyEnum;
+  const bool modport = list->Value().Origin()->Tag() ==
+                       verible::NodeTag(NodeEnum::kModportPortList);
   int identifier_column = -1;
   for (auto it = list->Children().begin(); it != list->Children().end(); ++it) {
     auto &row = *it;
@@ -2259,7 +2333,8 @@ static void IndentInheritedDeclarationRows(
              static_cast<verilog_tokentype>(tokens.front().TokenEnum())))) {
       continue;
     }
-    const auto *identifier = DeclarationIdentifier(row, style);
+    const auto *identifier =
+        modport ? ModportPortName(row) : DeclarationIdentifier(row, style);
     if (!identifier || verible::AnyPartitionSubRangeIsDisabled(
                            TokenPartitionRange(it, std::next(it)), full_text,
                            disabled_byte_ranges)) {
@@ -2267,7 +2342,8 @@ static void IndentInheritedDeclarationRows(
       continue;
     }
     const bool inherits =
-        identifier == verible::GetLeftmostLeaf(*row.Value().Origin());
+        modport ? *tokens.front().token == identifier->get()
+                : identifier == verible::GetLeftmostLeaf(*row.Value().Origin());
     const bool already_formatted =
         row.Value().PartitionPolicy() == PartitionPolicyEnum::kAlreadyFormatted;
     if (!inherits) {
@@ -2330,6 +2406,7 @@ void TabularAlignTokenPartitions(const FormatStyle &style,
 
   static const auto *const kAlignHandlers =
       new std::map<NodeEnum, AlignSyntaxGroupsFunction>{
+          {NodeEnum::kModportPortList, &AlignModportPorts},
           {NodeEnum::kPortDeclarationList, &AlignPortDeclarations},
           {NodeEnum::kPortList, &AlignPortDeclarations},
           {NodeEnum::kStructUnionMemberList, &AlignStructUnionMembers},
@@ -2401,12 +2478,16 @@ void TabularAlignTokenPartitions(const FormatStyle &style,
     return policy == verible::AlignmentPolicy::kAlign ||
            policy == verible::AlignmentPolicy::kInferUserIntent;
   };
-  if (style.declaration_column_alignment &&
-      style.declaration_align_identifier &&
-      (((tag == NodeEnum::kPortDeclarationList || tag == NodeEnum::kPortList) &&
-        aligns(style.port_declarations_alignment)) ||
-       (tag == NodeEnum::kFormalParameterList &&
-        aligns(style.formal_parameters_alignment)))) {
+  if (tag == NodeEnum::kModportPortList && style.declaration_align_identifier) {
+    IndentInheritedDeclarationRows(style, full_text, disabled_byte_ranges,
+                                   &partition);
+  } else if (style.declaration_column_alignment &&
+             style.declaration_align_identifier &&
+             (((tag == NodeEnum::kPortDeclarationList ||
+                tag == NodeEnum::kPortList) &&
+               aligns(style.port_declarations_alignment)) ||
+              (tag == NodeEnum::kFormalParameterList &&
+               aligns(style.formal_parameters_alignment)))) {
     IndentInheritedDeclarationRows(style, full_text, disabled_byte_ranges,
                                    &partition);
   }

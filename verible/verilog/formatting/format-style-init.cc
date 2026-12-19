@@ -149,6 +149,10 @@ ABSL_FLAG(
     bool, declaration_align_assignment, true,
     "Align declaration initializer operators in declaration column mode.");
 
+ABSL_FLAG(
+    bool, expand_modport_lists, false,
+    "Expand modport lists with one entry per line and aligned signal names.");
+
 // These flags exist in the short term to disable formatting of some regions.
 // Do not expect to be able to use these in the long term, once they find
 // a better home in a configuration struct.
@@ -286,6 +290,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(declaration_align_packed_dimensions);
   STYLE_FROM_FLAG(declaration_align_identifier);
   STYLE_FROM_FLAG(declaration_align_assignment);
+  STYLE_FROM_FLAG(expand_modport_lists);
   STYLE_FROM_FLAG(port_declarations_indentation);
   STYLE_FROM_FLAG(port_declarations_alignment);
   STYLE_FROM_FLAG(struct_union_members_alignment);
