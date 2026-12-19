@@ -4871,6 +4871,110 @@ TEST(TokenAnnotatorTest, AnnotateFormattingWithContextTest) {
   }
 }  // NOLINT(readability/fn_size)
 
+TEST(TokenAnnotatorTest, ParenthesisSpacingOptions) {
+  const struct {
+    bool FormatStyle::*option;
+    verible::TokenInfo left;
+    InitializedSyntaxTreeContext left_context;
+    InitializedSyntaxTreeContext right_context;
+    int spaces_when_false;
+    int spaces_when_true;
+  } cases[] = {
+      {&FormatStyle::space_before_control_paren,
+       {TK_if, "if"},
+       {NodeEnum::kIfHeader},
+       {NodeEnum::kIfHeader, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_control_paren,
+       {TK_while, "while"},
+       {NodeEnum::kWhileLoopStatement},
+       {NodeEnum::kWhileLoopStatement},
+       0,
+       1},
+      {&FormatStyle::space_before_assertion_paren,
+       {TK_iff, "iff"},
+       {NodeEnum::kPropertySpecDisableIff},
+       {NodeEnum::kPropertySpecDisableIff, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_assertion_paren,
+       {TK_iff, "iff"},
+       {NodeEnum::kIffExpression},
+       {NodeEnum::kIffExpression, NodeEnum::kParenGroup},
+       1,
+       1},
+      {&FormatStyle::space_before_assertion_paren,
+       {TK_property, "property"},
+       {NodeEnum::kAssertPropertyHeader},
+       {NodeEnum::kAssertPropertyHeader, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_declaration_paren,
+       {SymbolIdentifier, "m"},
+       {NodeEnum::kModuleHeader},
+       {NodeEnum::kModuleHeader, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_modport_paren,
+       {SymbolIdentifier, "source"},
+       {NodeEnum::kModportItem},
+       {NodeEnum::kModportItem, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_instance_paren,
+       {SymbolIdentifier, "u"},
+       {NodeEnum::kGateInstance},
+       {NodeEnum::kGateInstance, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_instance_paren,
+       {']', "]"},
+       {NodeEnum::kGateInstance, NodeEnum::kUnpackedDimensions},
+       {NodeEnum::kGateInstance, NodeEnum::kParenGroup},
+       0,
+       1},
+      {&FormatStyle::space_before_instance_paren,
+       {SymbolIdentifier, "g"},
+       {NodeEnum::kPrimitiveGateInstance},
+       {NodeEnum::kPrimitiveGateInstance, NodeEnum::kParenGroup},
+       1,
+       1},
+      {&FormatStyle::space_before_instance_paren,
+       {SymbolIdentifier, "p"},
+       {NodeEnum::kGateInstance, NodeEnum::kActualNamedPort},
+       {NodeEnum::kGateInstance, NodeEnum::kActualNamedPort,
+        NodeEnum::kParenGroup},
+       0,
+       0},
+      {&FormatStyle::space_before_instance_paren,
+       {EscapedIdentifier, "\\u"},
+       {NodeEnum::kGateInstance},
+       {NodeEnum::kGateInstance, NodeEnum::kParenGroup},
+       1,
+       1},
+  };
+  const verible::TokenInfo opening_paren('(', "(");
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.left);
+    for (const bool enabled : {false, true}) {
+      FormatStyle style;
+      style.*test_case.option = enabled;
+      PreFormatToken left(&test_case.left);
+      PreFormatToken right(&opening_paren);
+      left.format_token_enum =
+          GetFormatTokenType(static_cast<verilog_tokentype>(left.TokenEnum()));
+      right.format_token_enum =
+          GetFormatTokenType(static_cast<verilog_tokentype>(right.TokenEnum()));
+      AnnotateFormatToken(style, left, &right, test_case.left_context,
+                          test_case.right_context);
+      EXPECT_EQ(
+          right.before.spaces_required,
+          enabled ? test_case.spaces_when_true : test_case.spaces_when_false);
+    }
+  }
+}
+
 struct OriginalSpacingSensitiveTestCase {
   FormatStyle style;
 

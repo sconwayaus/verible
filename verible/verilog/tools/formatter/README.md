@@ -84,6 +84,16 @@ To pipe from stdin, use '-' as <file>.
     --port_declarations_right_align_unpacked_dimensions (If true, unpacked
       dimensions in contexts with enabled alignment are aligned to the right.);
       default: false;
+    --space_before_control_paren (Space before parentheses of if, case, casex,
+      casez, for, foreach, repeat, while and wait); default: true;
+    --space_before_assertion_paren (Space before immediate and concurrent
+      assertion parentheses, including disable iff); default: true;
+    --space_before_declaration_paren (Space between a module, interface or
+      program name and its port list); default: true;
+    --space_before_modport_paren (Space between a modport name and its port
+      list); default: false;
+    --space_before_instance_paren (Space between a module/interface instance
+      name or array dimensions and its port list); default: true;
     --struct_union_members_alignment (Format struct/union members:
       {align,flush-left,preserve,infer}); default: infer;
     --try_wrap_long_lines (If true, let the formatter attempt to optimize line
@@ -126,6 +136,22 @@ To pipe from stdin, use '-' as <file>.
       --lines, verify that re-formatting the formatted output yields no further
       changes, i.e. formatting is convergent.); default: true;
 ```
+
+### Parenthesis spacing
+
+The five `space_before_*_paren` flags can be set independently. For example,
+`--space_before_control_paren=false` formats `if (en)` as `if(en)`, including
+conditions in generate constructs and constraints. Use
+`--space_before_modport_paren=true` to format `modport source(` as
+`modport source (`. All five flags default to legacy spacing.
+
+The declaration option applies to module, interface and program names directly
+followed by a port list. The instance option also applies to arrayed instances.
+Parameter delimiters (`#(` and `) (`), named connections (`.a(a)`), built-in
+primitive gates, calls, casts and event controls retain their existing spacing.
+Whitespace required after an escaped identifier is always preserved. For
+deferred immediate assertions using `#0`, the default assertion option retains
+the input spacing after `#0`, and `false` removes it.
 
 ## Exit status
 

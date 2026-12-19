@@ -16,6 +16,7 @@
 // Penalty-sensitive tests belong in formatter-tuning_test.cc.
 
 #include <sstream>
+#include <string_view>
 
 #include "absl/log/log.h"
 #include "gtest/gtest.h"
@@ -3086,6 +3087,214 @@ TEST(FormatterEndToEndTest, TernaryInsideSubscriptExpression_issue2597) {
     // Require these test cases to be valid.
     EXPECT_OK(status) << status.message();
     EXPECT_EQ(stream.str(), test_case.expected) << "code:\n" << test_case.input;
+  }
+}
+
+TEST(FormatterEndToEndTest, ParenthesisSpacingOptions) {
+  const struct {
+    bool FormatStyle::*option;
+    std::string_view legacy;
+    std::string_view alternate;
+  } cases[] = {
+      {&FormatStyle::space_before_control_paren,
+       R"sv(module m;
+  initial begin
+    if (a) b = max(a, b);
+    if  /* comment */ (a) b = int'(a);
+    for (int i = 0; i < 3; i++) b++;
+    foreach (arr[i]) b++;
+    repeat (3) b++;
+    while (a) b++;
+    do b++; while (a);
+    wait (a) b++;
+    case (a)
+      default: b++;
+    endcase
+    casex (a)
+      default: b++;
+    endcase
+    casez (a)
+      default: b++;
+    endcase
+    @(posedge clk iff (a)) b++;
+    `FOO(a);
+  end
+  if (P) begin : g
+    for (genvar i = 0; i < 3; i++) begin : h
+      leaf u ();
+    end
+  end
+endmodule
+class c;
+  constraint cs {
+    if (a) b == 1;
+    foreach (arr[i]) arr[i] > 0;
+  }
+endclass
+)sv",
+       R"sv(module m;
+  initial begin
+    if(a) b = max(a, b);
+    if  /* comment */ (a) b = int'(a);
+    for(int i = 0; i < 3; i++) b++;
+    foreach(arr[i]) b++;
+    repeat(3) b++;
+    while(a) b++;
+    do b++; while(a);
+    wait(a) b++;
+    case(a)
+      default: b++;
+    endcase
+    casex(a)
+      default: b++;
+    endcase
+    casez(a)
+      default: b++;
+    endcase
+    @(posedge clk iff (a)) b++;
+    `FOO(a);
+  end
+  if(P) begin : g
+    for(genvar i = 0; i < 3; i++) begin : h
+      leaf u ();
+    end
+  end
+endmodule
+class c;
+  constraint cs {
+    if(a) b == 1;
+    foreach(arr[i]) arr[i] > 0;
+  }
+endclass
+)sv"},
+      {&FormatStyle::space_before_assertion_paren,
+       R"sv(module m;
+  assert property (@(posedge clk) disable iff (!rst) p(a));
+  assume property (a);
+  cover property (a);
+  cover sequence (a);
+  restrict property (a);
+  initial begin
+    assert (a);
+    assume (a);
+    cover (a);
+    assert final (a);
+    assume #0 (a);
+    expect (a);
+    @(posedge clk iff (a)) b++;
+  end
+endmodule
+)sv",
+       R"sv(module m;
+  assert property(@(posedge clk) disable iff(!rst) p(a));
+  assume property(a);
+  cover property(a);
+  cover sequence(a);
+  restrict property(a);
+  initial begin
+    assert(a);
+    assume(a);
+    cover(a);
+    assert final(a);
+    assume #0(a);
+    expect(a);
+    @(posedge clk iff (a)) b++;
+  end
+endmodule
+)sv"},
+      {&FormatStyle::space_before_declaration_paren,
+       R"sv(module m (
+    input a
+);
+endmodule
+module \escaped (
+    input a
+);
+endmodule
+module p #(
+    parameter P = 1
+) (
+    input a
+);
+endmodule
+interface bus (
+    input a
+);
+endinterface
+program automatic stimulus (
+    input a
+);
+endprogram
+)sv",
+       R"sv(module m(
+    input a
+);
+endmodule
+module \escaped (
+    input a
+);
+endmodule
+module p #(
+    parameter P = 1
+) (
+    input a
+);
+endmodule
+interface bus(
+    input a
+);
+endinterface
+program automatic stimulus(
+    input a
+);
+endprogram
+)sv"},
+      {&FormatStyle::space_before_modport_paren,
+       R"sv(interface bus;
+  modport source(output a), sink(input a);
+  modport named(input .name(a));
+endinterface
+)sv",
+       R"sv(interface bus;
+  modport source (output a), sink (input a);
+  modport named (input .name(a));
+endinterface
+)sv"},
+      {&FormatStyle::space_before_instance_paren,
+       R"sv(module m;
+  leaf u (a);
+  leaf v (.p(max(a, b)));
+  leaf #(.P(1)) u2 (.p(a));
+  leaf arr[2] (a);
+  leaf \escaped (a);
+  and g (a, b, c);
+endmodule
+)sv",
+       R"sv(module m;
+  leaf u(a);
+  leaf v(.p(max(a, b)));
+  leaf #(.P(1)) u2(.p(a));
+  leaf arr[2](a);
+  leaf \escaped (a);
+  and g (a, b, c);
+endmodule
+)sv"},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.legacy);
+    FormatStyle style;
+    style.indentation_spaces = 2;
+    std::ostringstream legacy;
+    EXPECT_OK(FormatVerilog(test_case.legacy, "<filename>", style, legacy));
+    EXPECT_EQ(legacy.str(), test_case.legacy);
+
+    style.*test_case.option = !(style.*test_case.option);
+    std::ostringstream alternate;
+    EXPECT_OK(FormatVerilog(test_case.legacy, "<filename>", style, alternate));
+    EXPECT_EQ(alternate.str(), test_case.alternate);
+    std::ostringstream second_pass;
+    EXPECT_OK(FormatVerilog(alternate.str(), "<filename>", style, second_pass));
+    EXPECT_EQ(second_pass.str(), alternate.str());
   }
 }
 
