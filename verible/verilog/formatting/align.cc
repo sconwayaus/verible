@@ -209,6 +209,34 @@ static bool IgnoreWithinPortDeclarationPartitionGroup(
              .MatchesTag(NodeEnum::kPort);
 }
 
+// A tabular row is emitted inline. Do not align across mandatory line
+// breaks within a declaration (such as after a line comment).
+static bool DeclarationRowHasLineBreak(const TokenPartitionTree &row) {
+  const auto tokens = row.Value().TokensRange();
+  if (tokens.empty()) return true;
+  return std::any_of(std::next(tokens.begin()), tokens.end(),
+                     [](const PreFormatToken &token) {
+                       return token.before.break_decision ==
+                              verible::SpacingOptions::kMustWrap;
+                     }) ||
+         std::any_of(tokens.begin(), tokens.end(),
+                     [](const PreFormatToken &token) {
+                       return token.Text().find('\n') != std::string_view::npos;
+                     });
+}
+
+static bool IgnoreWithinDeclarationPortGroup(
+    const TokenPartitionTree &partition) {
+  if (IgnoreCommentsAndPreprocessingDirectives(partition)) return true;
+  const auto *node = verible::MaybeNode(partition.Value().Origin());
+  if (!node) return true;
+  if (node->MatchesTag(NodeEnum::kPort)) {
+    return !(*node)[0] ||
+           (*node)[0]->Tag() != verible::NodeTag(NodeEnum::kPortReference);
+  }
+  return false;
+}
+
 static bool IgnoreWithinStructUnionMemberPartitionGroup(
     const TokenPartitionTree &partition) {
   const auto &uwline = partition.Value();
@@ -682,6 +710,20 @@ enum class AlignableSyntaxSubtype {
   kNonBlockingAssignment,
   kDistItem,  // Distribution items.
 };
+
+static bool IsDeclarationAlignmentSubtype(int subtype) {
+  switch (AlignableSyntaxSubtype(subtype)) {
+    case AlignableSyntaxSubtype::kPortDeclaration:
+    case AlignableSyntaxSubtype::kParameterDeclaration:
+    case AlignableSyntaxSubtype::kBodyParameterDeclaration:
+    case AlignableSyntaxSubtype::kStructUnionMember:
+    case AlignableSyntaxSubtype::kDataDeclaration:
+    case AlignableSyntaxSubtype::kClassMemberVariables:
+      return true;
+    default:
+      return false;
+  }
+}
 
 static AlignedPartitionClassification AlignClassify(
     AlignmentGroupAction match,
@@ -1164,6 +1206,212 @@ class ParameterDeclarationColumnSchemaScanner
   bool new_column_after_open_bracket_ = false;
 };
 
+// Declaration CSTs represent the same fields with different paths (for
+// example, an inherited ANSI port is a kPort rather than kPortDeclaration).
+// Use semantic column indices for all declaration rows in the opt-in style.
+// Never descend into expressions or type internals: their tokens stay compact.
+class DeclarationColumnSchemaScanner : public VerilogColumnSchemaScanner {
+ public:
+  explicit DeclarationColumnSchemaScanner(const FormatStyle &style)
+      : VerilogColumnSchemaScanner(style) {}
+
+  const SyntaxTreeLeaf *Identifier() const { return identifier_; }
+
+ private:
+  enum Field {
+    kPrefix,
+    kDirection,
+    kType,
+    kPackedDimensions,
+    kIdentifier,
+    kUnpackedDimensions,
+    kAssignment,
+  };
+
+  bool Enabled(Field field) const {
+    switch (field) {
+      case kPrefix:
+        return true;
+      case kDirection:
+        return style_.declaration_align_direction;
+      case kType:
+        return style_.declaration_align_type;
+      case kPackedDimensions:
+        return style_.declaration_align_packed_dimensions;
+      case kIdentifier:
+        return style_.declaration_align_identifier;
+      case kUnpackedDimensions:
+        return style_.port_declarations_right_align_unpacked_dimensions;
+      case kAssignment:
+        return style_.declaration_align_assignment;
+    }
+    return false;
+  }
+
+  void Reserve(const Symbol *symbol, Field field,
+               AlignmentColumnProperties properties = FlushLeft) {
+    if (!symbol) return;
+    const auto *leaf = verible::GetLeftmostLeaf(*symbol);
+    if (!leaf) return;
+    if (field == kIdentifier && !identifier_) identifier_ = leaf;
+    // Ignore subsequent declarators within the same row. Their contents
+    // belong to the last cell of the first declaration.
+    if (field < last_field_) return;
+    last_field_ = field;
+    // A disabled field joins the preceding cell actually present on this
+    // row, even if there are empty optional fields between the two.
+    if (!Enabled(field)) {
+      if (!SparseColumns().Children().empty()) return;
+      // There is no preceding token (e.g. an inherited name with identifier
+      // alignment disabled). Start at the declaration's leading column.
+      field = style_.declaration_align_direction ? kDirection : kPrefix;
+      properties = FlushLeft;
+    }
+    ReserveNewColumn(*symbol, properties, SyntaxTreePath{field});
+  }
+
+  void Visit(const SyntaxTreeLeaf &) final {}
+
+  void Visit(const SyntaxTreeNode &node) final {
+    switch (NodeEnum(node.Tag().tag)) {
+      case NodeEnum::kPortDeclaration:
+        Reserve(node[0].get(), kDirection);
+        Reserve(node[1].get(), kType);
+        if (node[2]) node[2]->Accept(this);
+        Reserve(node[3].get(), kIdentifier);
+        if (node[4]) node[4]->Accept(this);
+        if (node.size() > 5 && node[5]) node[5]->Accept(this);
+        return;
+      case NodeEnum::kPortItem:
+      case NodeEnum::kParamDeclaration:
+        Reserve(node[0].get(), kDirection);
+        if (node[1]) {
+          if (node[1]->Kind() == verible::SymbolKind::kLeaf) {
+            // A type parameter has the keyword 'type' in this slot.
+            Reserve(node[1].get(), kType);
+          } else {
+            node[1]->Accept(this);
+          }
+        }
+        if (node[2]) node[2]->Accept(this);
+        return;
+      case NodeEnum::kPort:
+        // Only a simple inherited port reference has an identifier column.
+        if (node[0] &&
+            node[0]->Tag() == verible::NodeTag(NodeEnum::kPortReference)) {
+          TreeContextPathVisitor::Visit(node);
+        }
+        return;
+      case NodeEnum::kPortReference:
+        Reserve(node[0].get(), kIdentifier);
+        if (node.size() > 1 && node[1]) node[1]->Accept(this);
+        return;
+      case NodeEnum::kDataType:
+        // The type's packed dimensions are its fourth child. A type with
+        // implicit base type may contain only dimensions.
+        for (size_t i = 0; i < node.size(); ++i) {
+          if (!node[i]) continue;
+          if (node[i]->Tag() == verible::NodeTag(NodeEnum::kPackedDimensions)) {
+            node[i]->Accept(this);
+          } else {
+            Reserve(node[i].get(), kType);
+          }
+        }
+        return;
+      case NodeEnum::kTypeInfo:
+        Reserve(&node, kType);
+        return;
+      case NodeEnum::kQualifierList:
+        Reserve(&node, kPrefix);
+        return;
+      case NodeEnum::kPackedDimensions:
+        Reserve(&node, kPackedDimensions,
+                style_.port_declarations_right_align_packed_dimensions
+                    ? FlushRight
+                    : FlushLeft);
+        return;
+      case NodeEnum::kUnpackedDimensions:
+      case NodeEnum::kDeclarationDimensions:  // inherited port reference
+        if (style_.port_declarations_right_align_unpacked_dimensions) {
+          Reserve(&node, kUnpackedDimensions, FlushRight);
+        }
+        return;
+      case NodeEnum::kParamType:
+        if (node[0]) node[0]->Accept(this);
+        if (node[1]) node[1]->Accept(this);
+        Reserve(node[2].get(), kIdentifier);
+        if (node[3]) node[3]->Accept(this);
+        return;
+      case NodeEnum::kDataTypeImplicitBasicIdDimensions:
+      case NodeEnum::kDataTypeImplicitIdDimensions:
+        if (node[0]) node[0]->Accept(this);
+        // The longer form has a delay or drive-strength slot before the ID.
+        if (node.size() == 4) {
+          Reserve(node[2].get(), kIdentifier);
+          if (node[3]) node[3]->Accept(this);
+        } else {
+          Reserve(node[1].get(), kIdentifier);
+          if (node[2]) node[2]->Accept(this);
+        }
+        return;
+      case NodeEnum::kRegisterVariable:
+      case NodeEnum::kVariableDeclarationAssignment:
+      case NodeEnum::kNetVariable:
+        Reserve(node[0].get(), kIdentifier);
+        for (size_t i = 1; i < node.size(); ++i) {
+          if (node[i]) node[i]->Accept(this);
+        }
+        return;
+      case NodeEnum::kNetDeclarationAssignment:
+      case NodeEnum::kTypeAssignment:
+        Reserve(node[0].get(), kIdentifier);
+        Reserve(node[1].get(), kAssignment);
+        return;
+      case NodeEnum::kTrailingAssign:
+        Reserve(&node, kAssignment);
+        return;
+      case NodeEnum::kStructUnionMember:
+        Reserve(node[0].get(), kPrefix);
+        if (node[1]) node[1]->Accept(this);
+        if (node[2]) node[2]->Accept(this);
+        return;
+      case NodeEnum::kDataDeclaration:
+      case NodeEnum::kNetDeclaration:
+      case NodeEnum::kInstantiationBase:
+      case NodeEnum::kInstantiationType:
+        TreeContextPathVisitor::Visit(node);
+        return;
+      case NodeEnum::kGateInstanceRegisterVariableList:
+      case NodeEnum::kVariableDeclarationAssignmentList:
+      case NodeEnum::kNetVariableDeclarationAssign:
+      case NodeEnum::kTypeAssignmentList:
+        // Multiple declarators on one row are formatted as a unit.
+        if (!node.empty() && node[0]) node[0]->Accept(this);
+        return;
+      default:
+        return;
+    }
+  }
+
+  Field last_field_ = kPrefix;
+  const SyntaxTreeLeaf *identifier_ = nullptr;
+};
+
+static const SyntaxTreeLeaf *DeclarationIdentifier(
+    const TokenPartitionTree &row, const FormatStyle &style) {
+  const auto *origin = row.Value().Origin();
+  if (!origin) return nullptr;
+  DeclarationColumnSchemaScanner scanner(style);
+  origin->Accept(&scanner);
+  return scanner.Identifier();
+}
+
+static bool IsInheritedDeclaration(const TokenPartitionTree &row,
+                                   const FormatStyle &style) {
+  const auto *id = DeclarationIdentifier(row, style);
+  return id && id == verible::GetLeftmostLeaf(*row.Value().Origin());
+}
+
 // This class marks up token-subranges in case items for alignment.
 // e.g. "value1, value2: x = f(y);"
 // This is suitable for a variety of case-like items: statements, generate
@@ -1404,6 +1652,71 @@ PartitionBetweenBlankLines(AlignableSyntaxSubtype subtype) {
   };
 }
 
+// Declaration lists already use blank lines as boundaries. In the opt-in
+// mode they also honor separator comments when requested. Defer a boundary
+// until the next explicit declaration if the preceding declaration has
+// inherited names on the other side of it.
+static std::function<
+    std::vector<TaggedTokenPartitionRange>(const TokenPartitionRange &)>
+DeclarationListGroups(AlignableSyntaxSubtype subtype,
+                      const FormatStyle &style) {
+  if (!style.declaration_column_alignment) {
+    return PartitionBetweenBlankLines(subtype);
+  }
+  const bool carry_inherited =
+      style.declaration_align_identifier &&
+      (subtype == AlignableSyntaxSubtype::kPortDeclaration ||
+       subtype == AlignableSyntaxSubtype::kParameterDeclaration);
+  const bool separator_comments =
+      SeparatorCommentsBreakGroups(style.alignment_group_boundary);
+  return [subtype, style, carry_inherited,
+          separator_comments](const TokenPartitionRange &range) {
+    std::vector<TaggedTokenPartitionRange> groups;
+    auto start = range.begin();
+    bool boundary = false;
+    bool has_explicit = false;
+    const auto split = [&](verible::TokenPartitionIterator row) {
+      if (start != row) {
+        groups.emplace_back(TokenPartitionRange(start, row),
+                            static_cast<int>(subtype));
+      }
+      start = row;
+      boundary = false;
+      has_explicit = false;
+    };
+    for (const auto &section :
+         verible::GetSubpartitionsBetweenBlankLines(range)) {
+      if (section.begin() != range.begin()) boundary = true;
+      for (auto row = section.begin(); row != section.end(); ++row) {
+        if (separator_comments &&
+            TokensAreAllCommentsOrAttributes(row->Value().TokensRange()) &&
+            IsSeparatorComment(*row)) {
+          boundary = true;
+          continue;
+        }
+        if (IgnoreCommentsAndPreprocessingDirectives(*row)) continue;
+        const bool inherited =
+            carry_inherited && IsInheritedDeclaration(*row, style);
+        if (boundary && !(has_explicit && inherited)) split(row);
+        if (!inherited) {
+          // A declaration containing forced line breaks cannot participate
+          // in tabular alignment. Keep its inherited names with it.
+          if (carry_inherited && DeclarationRowHasLineBreak(*row)) {
+            split(row);
+            boundary = true;
+          }
+          has_explicit = true;
+        }
+      }
+    }
+    if (start != range.end()) {
+      groups.emplace_back(TokenPartitionRange(start, range.end()),
+                          static_cast<int>(subtype));
+    }
+    return groups;
+  };
+}
+
 // Each alignment group subtype maps to a set of functions.
 struct AlignmentGroupHandlers {
   std::function<verible::AlignmentCellScannerFunction(
@@ -1549,6 +1862,22 @@ static const AlignmentHandlerMapType &AlignmentHandlerLibrary() {
 
 static verible::AlignmentCellScannerFunction AlignmentColumnScannerSelector(
     const FormatStyle &vstyle, int subtype) {
+  if (vstyle.declaration_column_alignment) {
+    switch (AlignableSyntaxSubtype(subtype)) {
+      case AlignableSyntaxSubtype::kPortDeclaration:
+      case AlignableSyntaxSubtype::kParameterDeclaration:
+      case AlignableSyntaxSubtype::kBodyParameterDeclaration:
+      case AlignableSyntaxSubtype::kStructUnionMember:
+        return UnstyledAlignmentCellScannerGenerator<
+            DeclarationColumnSchemaScanner>(non_tree_column_scanner)(vstyle);
+      case AlignableSyntaxSubtype::kDataDeclaration:
+      case AlignableSyntaxSubtype::kClassMemberVariables:
+        return UnstyledAlignmentCellScannerGenerator<
+            DeclarationColumnSchemaScanner>()(vstyle);
+      default:
+        break;
+    }
+  }
   static const auto &handler_map = AlignmentHandlerLibrary();
   const auto iter = handler_map.find(AlignableSyntaxSubtype(subtype));
   CHECK(iter != handler_map.end()) << "subtype: " << subtype;
@@ -1576,8 +1905,16 @@ static std::vector<AlignablePartitionGroup> ExtractAlignablePartitionGroups(
     // Use the alignment scanner and policy that correspond to the
     // match_subtype.  This supports aligning a heterogenous collection of
     // alignable partition groups from the same parent partition (full_range).
+    const bool declaration_columns =
+        vstyle.declaration_column_alignment &&
+        IsDeclarationAlignmentSubtype(range.match_subtype);
+    const auto ignore_row = [&](const TokenPartitionTree &row) {
+      if (ignore_group_predicate(row)) return true;
+      if (!declaration_columns) return false;
+      return DeclarationRowHasLineBreak(row);
+    };
     groups.emplace_back(
-        FilterAlignablePartitions(range.range, ignore_group_predicate),
+        FilterAlignablePartitions(range.range, ignore_row),
         AlignmentColumnScannerSelector(vstyle, range.match_subtype),
         AlignmentPolicySelector(vstyle, range.match_subtype));
     if (groups.back().IsEmpty()) groups.pop_back();
@@ -1592,14 +1929,17 @@ using AlignSyntaxGroupsFunction =
 static std::vector<AlignablePartitionGroup> AlignPortDeclarations(
     const TokenPartitionRange &full_range, const FormatStyle &vstyle) {
   return ExtractAlignablePartitionGroups(
-      PartitionBetweenBlankLines(AlignableSyntaxSubtype::kPortDeclaration),
-      &IgnoreWithinPortDeclarationPartitionGroup, full_range, vstyle);
+      DeclarationListGroups(AlignableSyntaxSubtype::kPortDeclaration, vstyle),
+      vstyle.declaration_column_alignment
+          ? &IgnoreWithinDeclarationPortGroup
+          : &IgnoreWithinPortDeclarationPartitionGroup,
+      full_range, vstyle);
 }
 
 static std::vector<AlignablePartitionGroup> AlignStructUnionMembers(
     const TokenPartitionRange &full_range, const FormatStyle &vstyle) {
   return ExtractAlignablePartitionGroups(
-      PartitionBetweenBlankLines(AlignableSyntaxSubtype::kStructUnionMember),
+      DeclarationListGroups(AlignableSyntaxSubtype::kStructUnionMember, vstyle),
       &IgnoreWithinStructUnionMemberPartitionGroup, full_range, vstyle);
 }
 
@@ -1691,7 +2031,8 @@ static std::vector<AlignablePartitionGroup> AlignEnumItems(
 static std::vector<AlignablePartitionGroup> AlignParameterDeclarations(
     const TokenPartitionRange &full_range, const FormatStyle &vstyle) {
   return ExtractAlignablePartitionGroups(
-      PartitionBetweenBlankLines(AlignableSyntaxSubtype::kParameterDeclaration),
+      DeclarationListGroups(AlignableSyntaxSubtype::kParameterDeclaration,
+                            vstyle),
       &IgnoreWithinPortDeclarationPartitionGroup, full_range, vstyle);
 }
 
@@ -1875,6 +2216,102 @@ void PadSingletonNamedConnections(const FormatStyle &style,
   finish_line();
 }
 
+// Measure a declaration's identifier using ordinary token spacing. When
+// a mandatory break separates the identifier into its own partition, use
+// that partition's indentation.
+static int CompactIdentifierColumn(const TokenPartitionTree &row,
+                                   const SyntaxTreeLeaf &identifier,
+                                   int column_limit) {
+  if (DeclarationRowHasLineBreak(row)) {
+    for (const auto &child : row.Children()) {
+      const int column =
+          CompactIdentifierColumn(child, identifier, column_limit);
+      if (column >= 0) return column;
+    }
+    return -1;
+  }
+  int column = row.Value().IndentationSpaces();
+  int identifier_column = -1;
+  const auto tokens = row.Value().TokensRange();
+  for (auto token = tokens.begin(); token != tokens.end(); ++token) {
+    if (token != tokens.begin()) column += token->before.spaces_required;
+    if (*token->token == identifier.get()) identifier_column = column;
+    column += token->Text().size();
+  }
+  return column <= column_limit ? identifier_column : -1;
+}
+
+// When inference selects compact spacing or alignment falls back to it,
+// indent inherited names under the preceding declaration's identifier.
+// Other fields retain their spacing. A successfully aligned declaration
+// already has its continuations in the same identifier column.
+static void IndentInheritedDeclarationRows(
+    const FormatStyle &style, std::string_view full_text,
+    const ByteOffsetSet &disabled_byte_ranges, TokenPartitionTree *list) {
+  using verible::PartitionPolicyEnum;
+  int identifier_column = -1;
+  for (auto it = list->Children().begin(); it != list->Children().end(); ++it) {
+    auto &row = *it;
+    const auto tokens = row.Value().TokensRange();
+    if (TokensAreAllCommentsOrAttributes(tokens) ||
+        (!tokens.empty() &&
+         IsPreprocessorKeyword(
+             static_cast<verilog_tokentype>(tokens.front().TokenEnum())))) {
+      continue;
+    }
+    const auto *identifier = DeclarationIdentifier(row, style);
+    if (!identifier || verible::AnyPartitionSubRangeIsDisabled(
+                           TokenPartitionRange(it, std::next(it)), full_text,
+                           disabled_byte_ranges)) {
+      identifier_column = -1;
+      continue;
+    }
+    const bool inherits =
+        identifier == verible::GetLeftmostLeaf(*row.Value().Origin());
+    const bool already_formatted =
+        row.Value().PartitionPolicy() == PartitionPolicyEnum::kAlreadyFormatted;
+    if (!inherits) {
+      identifier_column =
+          already_formatted
+              ? -1
+              : CompactIdentifierColumn(row, *identifier, style.column_limit);
+      continue;
+    }
+    if (identifier_column < 0 || DeclarationRowHasLineBreak(row) ||
+        tokens.empty() || *tokens.front().token != identifier->get()) {
+      continue;
+    }
+    int width = 0;
+    if (already_formatted) {
+      // Inherited-only aligned groups can align their initializers. Inline
+      // cell indentations are relative to the parent row's indentation.
+      for (const auto &cell : row.Children()) {
+        width += cell.Value().IndentationSpaces();
+        const auto cell_tokens = cell.Value().TokensRange();
+        for (auto token = cell_tokens.begin(); token != cell_tokens.end();
+             ++token) {
+          if (token != cell_tokens.begin())
+            width += token->before.spaces_required;
+          width += token->Text().size();
+        }
+      }
+      if (width == 0) continue;
+    } else {
+      for (auto token = tokens.begin(); token != tokens.end(); ++token) {
+        if (token != tokens.begin()) width += token->before.spaces_required;
+        width += token->Text().size();
+      }
+    }
+    if (identifier_column + width <= style.column_limit) {
+      if (already_formatted) {
+        row.Value().SetIndentationSpaces(identifier_column);
+      } else {
+        verible::AdjustIndentationAbsolute(&row, identifier_column);
+      }
+    }
+  }
+}
+
 void TabularAlignTokenPartitions(const FormatStyle &style,
                                  std::string_view full_text,
                                  const ByteOffsetSet &disabled_byte_ranges,
@@ -1958,6 +2395,21 @@ void TabularAlignTokenPartitions(const FormatStyle &style,
           ? style.indentation_spaces
           : 0,
       style.alignment_tab_stop_subcolumns);
+
+  const auto tag = NodeEnum(node->Tag().tag);
+  const auto aligns = [](verible::AlignmentPolicy policy) {
+    return policy == verible::AlignmentPolicy::kAlign ||
+           policy == verible::AlignmentPolicy::kInferUserIntent;
+  };
+  if (style.declaration_column_alignment &&
+      style.declaration_align_identifier &&
+      (((tag == NodeEnum::kPortDeclarationList || tag == NodeEnum::kPortList) &&
+        aligns(style.port_declarations_alignment)) ||
+       (tag == NodeEnum::kFormalParameterList &&
+        aligns(style.formal_parameters_alignment)))) {
+    IndentInheritedDeclarationRows(style, full_text, disabled_byte_ranges,
+                                   &partition);
+  }
 
   VLOG(1) << "end of " << __FUNCTION__;
 }

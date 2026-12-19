@@ -55,6 +55,19 @@ To pipe from stdin, use '-' as <file>.
       instantiations, e.g. "type#(params...)::method(...)".); default: false;
     --compact_indexing_and_selections (Use compact binary expressions inside
       indexing / bit selection operators); default: true;
+    --declaration_column_alignment (Use semantic declaration columns with
+      compact dimensions and indent inherited names under the preceding
+      declaration.); default: false;
+    --declaration_align_direction (Align direction and parameter keywords in
+      declaration column mode.); default: true;
+    --declaration_align_type (Align data types in declaration column mode.);
+      default: true;
+    --declaration_align_packed_dimensions (Align whole packed dimensions in
+      declaration column mode.); default: true;
+    --declaration_align_identifier (Align declared identifiers in declaration
+      column mode.); default: true;
+    --declaration_align_assignment (Align declaration initializer operators
+      in declaration column mode.); default: true;
     --distribution_items_alignment (Align distribution items:
       {align,flush-left,preserve,infer}); default: infer;
     --enum_assignment_statement_alignment (Format assignments with enums:
@@ -395,6 +408,55 @@ For example, to align named parameter and port connections on four-space stops:
 ```shell
 verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
   --named_parameter_alignment=align --named_port_alignment=align design.sv
+```
+
+### Declaration Columns
+
+Enable `--declaration_column_alignment=true` to use semantic fields for
+alignment of port declarations (including wrapped subprogram arguments),
+formal and body parameters, net and variable declarations, class members,
+and struct and union members. By default, the formatter uses its existing
+declaration alignment style.
+
+Each boolean field option defaults to `true` and applies only in declaration
+column mode.
+
+| Flag | Aligned field |
+| --- | --- |
+| `--declaration_align_direction` | Port direction or parameter declaration keyword |
+| `--declaration_align_type` | Data type, including signing and net type |
+| `--declaration_align_packed_dimensions` | Whole packed dimension sequence |
+| `--declaration_align_identifier` | Declared name, including inherited names |
+| `--declaration_align_assignment` | Initializer `=` |
+
+Set a field option to `false` to use ordinary spacing after the preceding
+field. Later enabled fields can still align. The existing alignment policies
+select which declaration groups align, and `--alignment_column_mode` selects
+the column placement. Inherited names stay under their declaration's
+identifier across line breaks, blank lines and separator comments, including
+when `infer` selects compact spacing. A boundary still starts a new alignment
+group at the next explicit declaration. Explicit `flush-left` and `preserve`
+retain their usual spacing behavior. Dimension contents use ordinary token spacing in this
+mode, even if `--alignment_tab_stop_subcolumns` is enabled. The existing
+`--port_declarations_right_align_packed_dimensions` and
+`--port_declarations_right_align_unpacked_dimensions` flags align whole
+dimension sequences by their right edges. Unpacked dimensions otherwise
+stay attached to their identifier.
+
+For example, combine compact types and packed dimensions with identifier
+and initializer alignment on four-space tab stops.
+
+```shell
+verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
+  --declaration_column_alignment=true --declaration_align_type=false \
+  --declaration_align_packed_dimensions=false --port_declarations_alignment=align \
+  --module_net_variable_alignment=align design.sv
+```
+
+```systemverilog
+    input logic [7:0]   a,
+                        b,
+    output logic        valid
 ```
 
 ### Alignment Group Boundaries

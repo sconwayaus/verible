@@ -86,6 +86,15 @@ struct FormatStyle : public verible::BasicFormatStyle {
            NamedConnectionMinimumGap() > 0;
   }
 
+  // Opt-in semantic declaration fields. Disabled fields use ordinary token
+  // spacing within the preceding aligned column.
+  bool declaration_column_alignment = false;
+  bool declaration_align_direction = true;
+  bool declaration_align_type = true;
+  bool declaration_align_packed_dimensions = true;
+  bool declaration_align_identifier = true;
+  bool declaration_align_assignment = true;
+
   // Control indentation amount for port declarations.
   IndentationStyle port_declarations_indentation = IndentationStyle::kWrap;
 

@@ -892,6 +892,25 @@ Status Formatter::Format(const ExecutionControl &control) {
 
       switch (partition_policy) {
         case PartitionPolicyEnum::kAppendFittingSubPartitions:
+          if (style_.declaration_column_alignment &&
+              !verible::FitsOnLine(uwline, style_).fits) {
+            // Keep a wrapped subprogram's declaration rows together for
+            // alignment, rather than combining some with the header line.
+            auto port_list = std::find_if(
+                node.Children().begin(), node.Children().end(),
+                [](const TokenPartitionTree &child) {
+                  const auto *origin = child.Value().Origin();
+                  return origin &&
+                         origin->Tag() == verible::NodeTag(NodeEnum::kPortList);
+                });
+            if (port_list != node.Children().end()) {
+              node.Value().SetPartitionPolicy(
+                  PartitionPolicyEnum::kAlwaysExpand);
+              port_list->Value().SetPartitionPolicy(
+                  PartitionPolicyEnum::kTabularAlignment);
+              break;
+            }
+          }
           // Reshape partition tree with kAppendFittingSubPartitions policy
           verible::ReshapeFittingSubpartitions(style_, &node);
           break;

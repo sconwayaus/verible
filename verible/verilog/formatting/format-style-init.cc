@@ -114,6 +114,21 @@ ABSL_FLAG(int, named_connection_minimum_gap, -1,
           "Minimum spaces before '(' in aligned named parameters and ports. "
           "A negative value selects 0 for exact-column or 1 for tab-stop.");
 
+ABSL_FLAG(bool, declaration_column_alignment, false,
+          "Use semantic declaration columns with compact dimensions and "
+          "indent inherited names under the preceding declaration.");
+ABSL_FLAG(bool, declaration_align_direction, true,
+          "Align direction and parameter keywords in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_type, true,
+          "Align data types in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_packed_dimensions, true,
+          "Align whole packed dimensions in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_identifier, true,
+          "Align declared identifiers in declaration column mode.");
+ABSL_FLAG(
+    bool, declaration_align_assignment, true,
+    "Align declaration initializer operators in declaration column mode.");
+
 // These flags exist in the short term to disable formatting of some regions.
 // Do not expect to be able to use these in the long term, once they find
 // a better home in a configuration struct.
@@ -225,6 +240,12 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(alignment_column_mode);
   STYLE_FROM_FLAG(alignment_tab_stop_subcolumns);
   STYLE_FROM_FLAG(named_connection_minimum_gap);
+  STYLE_FROM_FLAG(declaration_column_alignment);
+  STYLE_FROM_FLAG(declaration_align_direction);
+  STYLE_FROM_FLAG(declaration_align_type);
+  STYLE_FROM_FLAG(declaration_align_packed_dimensions);
+  STYLE_FROM_FLAG(declaration_align_identifier);
+  STYLE_FROM_FLAG(declaration_align_assignment);
   STYLE_FROM_FLAG(port_declarations_indentation);
   STYLE_FROM_FLAG(port_declarations_alignment);
   STYLE_FROM_FLAG(struct_union_members_alignment);

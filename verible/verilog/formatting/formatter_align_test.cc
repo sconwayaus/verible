@@ -300,6 +300,461 @@ endmodule
   RunFormatterTestCases(style, subcolumns);
 }
 
+TEST(FormatterEndToEndTest, DeclarationColumns) {
+  constexpr std::string_view input =
+      R"(module m #(parameter int W=8, DEPTH=4, localparam bit B=0)(
+input logic [7:0] a,b,
+output wire [15:0] result,
+input logic clk
+);
+logic [7:0] mem[0:W-1];
+logic [15:0] word;
+int index=0;
+int long_index=1;
+endmodule
+)";
+  constexpr FormatterTestCase exact[] = {{input, R"(module m #(
+    parameter  int W     = 8,
+                   DEPTH = 4,
+    localparam bit B     = 0
+) (
+    input  logic [7:0]  a,
+                        b,
+    output wire  [15:0] result,
+    input  logic        clk
+);
+    logic [7:0]  mem[0:W-1];
+    logic [15:0] word;
+    int          index       = 0;
+    int          long_index  = 1;
+endmodule
+)"}};
+  constexpr FormatterTestCase tab[] = {{input, R"(module m #(
+    parameter   int W       = 8,
+                    DEPTH   = 4,
+    localparam  bit B       = 0
+) (
+    input   logic   [7:0]   a,
+                            b,
+    output  wire    [15:0]  result,
+    input   logic           clk
+);
+    logic   [7:0]   mem[0:W-1];
+    logic   [15:0]  word;
+    int             index       = 0;
+    int             long_index  = 1;
+endmodule
+)"}};
+  constexpr FormatterTestCase compact_prefix[] = {{input, R"(module m #(
+    parameter int   W       = 8,
+                    DEPTH   = 4,
+    localparam bit  B       = 0
+) (
+    input logic [7:0]   a,
+                        b,
+    output wire [15:0]  result,
+    input logic         clk
+);
+    logic [7:0]     mem[0:W-1];
+    logic [15:0]    word;
+    int             index       = 0;
+    int             long_index  = 1;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  RunFormatterTestCases(style, exact);
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab);
+  const FormatterTestCase repeat[] = {{tab[0].expected, tab[0].expected}};
+  RunFormatterTestCases(style, repeat);
+  style.declaration_align_type = false;
+  style.declaration_align_packed_dimensions = false;
+  RunFormatterTestCases(style, compact_prefix);
+}
+
+TEST(FormatterEndToEndTest, DeclarationColumnsIndependentFields) {
+  constexpr std::string_view input = R"(module m(
+input logic [7:0] a=0,
+output wire signed [15:0] longer=1
+);
+logic [7:0] a1=0;
+logic signed [31:0] variable=1;
+endmodule
+)";
+  struct Case {
+    bool FormatStyle::*disabled_field;
+    std::string_view expected;
+  };
+  constexpr Case cases[] = {
+      {&FormatStyle::declaration_align_direction, R"(module m (
+    input   logic       [7:0]   a       = 0,
+    output  wire signed [15:0]  longer  = 1
+);
+    logic           [7:0]   a1          = 0;
+    logic signed    [31:0]  variable    = 1;
+endmodule
+)"},
+      {&FormatStyle::declaration_align_type, R"(module m (
+    input logic         [7:0]   a       = 0,
+    output wire signed  [15:0]  longer  = 1
+);
+    logic           [7:0]   a1          = 0;
+    logic signed    [31:0]  variable    = 1;
+endmodule
+)"},
+      {&FormatStyle::declaration_align_packed_dimensions, R"(module m (
+    input   logic [7:0]         a       = 0,
+    output  wire signed [15:0]  longer  = 1
+);
+    logic [7:0]         a1          = 0;
+    logic signed [31:0] variable    = 1;
+endmodule
+)"},
+      {&FormatStyle::declaration_align_identifier, R"(module m (
+    input   logic       [7:0] a         = 0,
+    output  wire signed [15:0] longer   = 1
+);
+    logic           [7:0] a1        = 0;
+    logic signed    [31:0] variable = 1;
+endmodule
+)"},
+      {&FormatStyle::declaration_align_assignment, R"(module m (
+    input   logic       [7:0]   a = 0,
+    output  wire signed [15:0]  longer = 1
+);
+    logic           [7:0]   a1 = 0;
+    logic signed    [31:0]  variable = 1;
+endmodule
+)"},
+  };
+  for (const auto &test : cases) {
+    FormatStyle style;
+    style.indentation_spaces = 4;
+    style.wrap_spaces = 4;
+    style.column_limit = 100;
+    style.declaration_column_alignment = true;
+    style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+    style.*test.disabled_field = false;
+    const FormatterTestCase inputs[] = {{input, test.expected},
+                                        {test.expected, test.expected}};
+    RunFormatterTestCases(style, inputs);
+  }
+}
+
+TEST(FormatterEndToEndTest, DeclarationColumnsWrappedSubprogram) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+function automatic logic [7:0] long_function(input logic [7:0] first, second, output logic [15:0] result);
+return first;
+endfunction
+endmodule
+)",
+                                          R"(module m;
+    function automatic logic [7:0] long_function(
+        input   logic   [7:0]   first,
+                                second,
+        output  logic   [15:0]  result);
+        return first;
+    endfunction
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 55;
+  style.declaration_column_alignment = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, cases);
+  const FormatterTestCase repeat[] = {{cases[0].expected, cases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
+TEST(FormatterEndToEndTest, DeclarationColumnsContextsAndDimensions) {
+  constexpr FormatterTestCase contexts[] = {{R"(package p;
+parameter logic [3:0] A=0;
+localparam int LONG_NAME=1;
+typedef struct packed {
+logic [3:0] a;
+logic [15:0] b;
+int n;
+} s;
+class C;
+logic [3:0] a;
+logic [15:0] b;
+int n=0;
+int nn=1;
+endclass
+endpackage
+)",
+                                             R"(package p;
+    parameter   logic   [3:0]   A           = 0;
+    localparam  int             LONG_NAME   = 1;
+    typedef struct packed {
+        logic   [3:0]   a;
+        logic   [15:0]  b;
+        int             n;
+    } s;
+    class C;
+        logic   [3:0]   a;
+        logic   [15:0]  b;
+        int             n   = 0;
+        int             nn  = 1;
+    endclass
+endpackage
+)"}};
+  constexpr FormatterTestCase dimensions[] = {{R"(module m(
+input logic [7:0] a[3:0],
+input logic [15:0] longer[15:0],
+output logic [2:0][3:0] y[1:0]
+);
+endmodule
+)",
+                                               R"(module m (
+    input   logic      [7:0]    a      [3:0],
+    input   logic     [15:0]    longer[15:0],
+    output  logic [2:0][3:0]    y      [1:0]
+);
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, contexts);
+  style.alignment_tab_stop_subcolumns = true;
+  style.port_declarations_right_align_packed_dimensions = true;
+  style.port_declarations_right_align_unpacked_dimensions = true;
+  RunFormatterTestCases(style, dimensions);
+}
+
+TEST(FormatterEndToEndTest, DeclarationColumnsBoundariesAndComments) {
+  constexpr FormatterTestCase cases[] = {{R"(module m(
+input logic [7:0] alpha,
+beta,
+
+output logic c,
+// ----
+input bit [15:0] d,
+e
+);
+logic [31:0] long_name;
+logic x;
+
+// ----
+int q=1;
+int longer=2;
+endmodule
+)",
+                                          R"(module m (
+    input   logic   [7:0]   alpha,
+                            beta,
+
+    output logic c,
+    // ----
+    input   bit [15:0]  d,
+                        e
+);
+    logic   [31:0]  long_name;
+    logic           x;
+
+    // ----
+    int q       = 1;
+    int longer  = 2;
+endmodule
+)"},
+                                         {R"(module m(
+input // comment
+logic [7:0] a,
+b,
+output logic [15:0] z
+);
+logic // comment
+ [7:0] c;
+logic [15:0] d; // trailing
+logic [31:0] e;
+endmodule
+)",
+                                          R"(module m (
+    input  // comment
+    logic [7:0] a,
+                b,
+    output logic [15:0] z
+);
+    logic // comment
+    [7:0] c;
+    logic   [15:0]  d;  // trailing
+    logic   [31:0]  e;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.alignment_group_boundary =
+      AlignmentGroupBoundary::kBlankLinesAndSeparatorComments;
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, DeclarationInheritedNamesAcrossBoundaries) {
+  constexpr std::string_view input = R"(module m #(
+parameter int W=1,
+
+DEPTH=2,
+// ----
+COUNT=3,
+parameter logic B=0
+) (
+input logic [7:0] a,
+
+b,
+// ----
+c,
+output logic y
+);
+endmodule
+)";
+  constexpr FormatterTestCase aligned[] = {{input, R"(module m #(
+    parameter   int W       = 1,
+
+                    DEPTH   = 2,
+    // ----
+                    COUNT   = 3,
+    parameter logic B = 0
+) (
+    input   logic   [7:0]   a,
+
+                            b,
+    // ----
+                            c,
+    output logic y
+);
+endmodule
+)"}};
+  constexpr FormatterTestCase inferred[] = {{input, R"(module m #(
+    parameter int W = 1,
+
+                  DEPTH = 2,
+    // ----
+                  COUNT = 3,
+    parameter logic B = 0
+) (
+    input logic [7:0] a,
+
+                      b,
+    // ----
+                      c,
+    output logic y
+);
+endmodule
+)"}};
+  constexpr FormatterTestCase flush_left[] = {{input, R"(module m #(
+    parameter int W = 1,
+
+    DEPTH = 2,
+    // ----
+    COUNT = 3,
+    parameter logic B = 0
+) (
+    input logic [7:0] a,
+
+    b,
+    // ----
+    c,
+    output logic y
+);
+endmodule
+)"}};
+  constexpr FormatterTestCase preserved[] = {{input, R"(module m #(
+    parameter int W=1,
+
+    DEPTH=2,
+    // ----
+    COUNT=3,
+    parameter logic B=0
+) (
+    input logic [7:0] a,
+
+    b,
+    // ----
+    c,
+    output logic y
+);
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.alignment_group_boundary =
+      AlignmentGroupBoundary::kBlankLinesAndSeparatorComments;
+  RunFormatterTestCases(style, aligned);
+  style.port_declarations_alignment = AlignmentPolicy::kInferUserIntent;
+  style.formal_parameters_alignment = AlignmentPolicy::kInferUserIntent;
+  RunFormatterTestCases(style, inferred);
+  const FormatterTestCase repeat[] = {
+      {inferred[0].expected, inferred[0].expected}};
+  RunFormatterTestCases(style, repeat);
+  style.port_declarations_alignment = AlignmentPolicy::kFlushLeft;
+  style.formal_parameters_alignment = AlignmentPolicy::kFlushLeft;
+  RunFormatterTestCases(style, flush_left);
+  style.port_declarations_alignment = AlignmentPolicy::kPreserve;
+  style.formal_parameters_alignment = AlignmentPolicy::kPreserve;
+  RunFormatterTestCases(style, preserved);
+}
+
+TEST(FormatterEndToEndTest, DeclarationColumnsDisabledAndColumnLimit) {
+  constexpr FormatterTestCase disabled[] = {{R"(module m(
+input logic [7:0] a,
+// verilog_format: off
+  b,
+  output     logic c,
+// verilog_format: on
+input logic d
+);
+endmodule
+)",
+                                             R"(module m (
+    input logic [7:0] a,
+    // verilog_format: off
+  b,
+  output     logic c,
+// verilog_format: on
+    input logic d
+);
+endmodule
+)"}};
+  constexpr FormatterTestCase limited[] = {{R"(module m(
+input logic [7:0] a,
+output wire signed [15:0] result
+);
+endmodule
+)",
+                                            R"(module m (
+    input logic [7:0] a,
+    output wire signed [15:0] result
+);
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, disabled);
+  style.column_limit = 38;
+  RunFormatterTestCases(style, limited);
+}
+
 static constexpr FormatterTestCase kAlignFormatterTestCases[] = {
     // module instantiation named ports tabular alignment
     //{// module instantiation with no port, only comments
