@@ -233,6 +233,10 @@ ABSL_FLAG(bool, space_before_named_block_colon, true,
           "Insert a space before the colon in named block and declaration "
           "end labels, e.g. \"begin : label\", \"join : label\" and "
           "\"endmodule : m\". If false, omit the space before the colon.");
+ABSL_FLAG(int, macro_continuation_indent, -1,
+          "Indent multiline macro continuations by this many indentation "
+          "levels relative to the directive. Negative values preserve the "
+          "existing indentation.");
 
 ABSL_FLAG(bool, wrap_end_else_clauses, false,
           "Split end and else keywords into separate lines");
@@ -356,6 +360,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(space_before_modport_paren);
   STYLE_FROM_FLAG(space_before_instance_paren);
   STYLE_FROM_FLAG(reindent_block_comments);
+  STYLE_FROM_FLAG(macro_continuation_indent);
   STYLE_FROM_FLAG(alignment_group_boundary);
   STYLE_FROM_FLAG(blank_line_between_design_units);
   STYLE_FROM_FLAG(blank_line_between_instances);

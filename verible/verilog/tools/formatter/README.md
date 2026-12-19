@@ -113,6 +113,9 @@ To pipe from stdin, use '-' as <file>.
       parenthesis on its own line.); default: false;
     --instance_on_parameter_close_line (Keep the instance name on the
       parameter closing parenthesis line.); default: false;
+    --macro_continuation_indent (Indent multiline macro continuations by this
+      many indentation levels relative to the directive. Negative values
+      preserve the existing indentation.); default: -1;
     --module_net_variable_alignment (Format net/variable declarations
       in module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
@@ -705,6 +708,23 @@ item, and leading comments and attributes stay with the following item.
 Preprocessor directives form boundaries, so spacing is applied within each
 conditional branch. The options respect disabled formatting ranges and the
 selected line terminator.
+
+## Multiline macro indentation
+
+Use `--macro_continuation_indent=5 --indentation_spaces=4` to indent
+continuations 20 spaces from the formatted `` `define `` directive column.
+The least-indented nonempty continuation line is moved to that offset, and
+other continuation lines retain their relative indentation. The initial line
+of the macro body, continuation backslashes and internal line endings are
+preserved. A negative value (the default, `-1`) preserves body indentation.
+
+Continuation lines are checked individually when the body contains
+expansion-sensitive whitespace, including macro arguments, token concatenation,
+macro quoting, multiline strings and comments. Sensitive lines retain their original indentation. Tabs in continuation
+indentation are measured on the `indentation_spaces` tab-stop grid and replaced
+with spaces when safe. If the least-indented line cannot safely move, the
+body is preserved. Macros intersecting disabled formatting ranges retain
+their body indentation.
 
 ## Failsafe Behavior
 

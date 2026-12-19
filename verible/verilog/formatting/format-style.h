@@ -229,6 +229,10 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Shift continuation lines of multiline block comments with the opener.
   bool reindent_block_comments = false;
 
+  // Continuation indentation of multiline macro definitions in indentation
+  // levels relative to the directive. Negative values preserve existing text.
+  int macro_continuation_indent = -1;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:

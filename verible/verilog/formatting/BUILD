@@ -220,7 +220,11 @@ cc_test(
     name = "formatter_macro_test",
     srcs = ["formatter_macro_test.cc"],
     deps = [
+        ":format-style",
+        ":formatter",
         ":formatter-test-utils",
+        "//verible/common/formatting:basic-format-style",
+        "//verible/common/strings:position",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

@@ -1327,6 +1327,172 @@ static std::string ReindentBlockComment(std::string_view comment,
   return result;
 }
 
+// Remove continuation markers for an additional lexical check of the text
+// that can result from line splicing during macro expansion.
+static std::string SpliceMacroLines(std::string_view body) {
+  std::string result;
+  while (!body.empty()) {
+    const size_t newline = body.find('\n');
+    if (newline == std::string_view::npos) {
+      result.append(body);
+      break;
+    }
+    size_t end = newline;
+    if (end > 0 && body[end - 1] == '\r') --end;
+    if (end > 0 && body[end - 1] == '\\') {
+      result.append(body.substr(0, end - 1));
+    } else {
+      result.append(body.substr(0, newline + 1));
+    }
+    body.remove_prefix(newline + 1);
+  }
+  return result;
+}
+
+// Unlike FormatEquivalent, compare opaque tokens such as MacroArg verbatim.
+// Whitespace next to a token concatenation or within macro call arguments
+// can affect expansion, so keep it in the comparison as well.
+static bool LexMacroBody(std::string_view body,
+                         std::vector<verible::TokenInfo> *filtered) {
+  VerilogLexer lexer(body);
+  std::vector<verible::TokenInfo> tokens;
+  for (const auto *token = &lexer.DoNextToken(); !token->isEOF();
+       token = &lexer.DoNextToken()) {
+    if (lexer.TokenIsError(*token)) return false;
+    tokens.push_back(*token);
+  }
+  bool in_macro_call = false;
+  for (size_t i = 0; i < tokens.size();) {
+    const auto &token = tokens[i];
+    if (!IsWhitespace(verilog_tokentype(token.token_enum()))) {
+      if (token.token_enum() == MacroCallId) in_macro_call = true;
+      if (token.token_enum() == ')' ||
+          token.token_enum() == MacroCallCloseToEndLine) {
+        in_macro_call = false;
+      }
+      filtered->push_back(token);
+      ++i;
+      continue;
+    }
+    const auto begin = i;
+    while (i < tokens.size() &&
+           IsWhitespace(verilog_tokentype(tokens[i].token_enum()))) {
+      ++i;
+    }
+    if (in_macro_call ||
+        (begin > 0 && tokens[begin - 1].token_enum() == PP_TOKEN_CONCAT) ||
+        (i < tokens.size() && tokens[i].token_enum() == PP_TOKEN_CONCAT)) {
+      filtered->insert(filtered->end(), tokens.begin() + begin,
+                       tokens.begin() + i);
+    }
+  }
+  return true;
+}
+
+static bool MacroBodyTokensMatch(std::string_view before,
+                                 std::string_view after) {
+  std::vector<verible::TokenInfo> original, modified;
+  return LexMacroBody(before, &original) && LexMacroBody(after, &modified) &&
+         std::equal(
+             original.begin(), original.end(), modified.begin(), modified.end(),
+             [](const verible::TokenInfo &a, const verible::TokenInfo &b) {
+               return a.EquivalentWithoutLocation(b);
+             });
+}
+
+static bool MacroIndentationIsSafe(std::string_view before,
+                                   std::string_view after) {
+  return MacroBodyTokensMatch(before, after) &&
+         MacroBodyTokensMatch(SpliceMacroLines(before),
+                              SpliceMacroLines(after));
+}
+
+struct MacroLineIndentation {
+  size_t start;
+  size_t length;
+  size_t columns;
+};
+
+static std::string ShiftMacroLines(
+    std::string_view body, const std::vector<MacroLineIndentation> &lines,
+    size_t min_indent, size_t indent) {
+  std::string result;
+  size_t position = 0;
+  for (const auto &[start, length, columns] : lines) {
+    result.append(body.substr(position, start - position));
+    result.append(indent + columns - min_indent, ' ');
+    position = start + length;
+  }
+  result.append(body.substr(position));
+  return result;
+}
+
+// A definition body is a single opaque token. Only adjust indentation
+// after continuation newlines; retain all other bytes, including backslashes
+// and the original line terminators. Keep relative indentation of safe lines.
+static std::string ReindentMacroBody(std::string_view body, size_t indent,
+                                     size_t tab_width) {
+  const size_t first_newline = body.find('\n');
+  if (first_newline == std::string_view::npos) return std::string(body);
+
+  std::vector<MacroLineIndentation> lines;
+  for (size_t start = first_newline + 1; start < body.size();) {
+    const size_t newline = body.find('\n', start);
+    const auto line = body.substr(start, newline - start);
+    const size_t first = line.find_first_not_of(" \t");
+    if (first != std::string_view::npos) {
+      const auto content = line.substr(first);
+      // Leave empty continuation lines untouched. Nonprinting whitespace
+      // other than tabs has no defined indentation width.
+      if (content != "\\" && content != "\\\r" && content != "\r") {
+        if (line[first] == '\f' || line[first] == '\b')
+          return std::string(body);
+        size_t column = 0;
+        for (const char c : line.substr(0, first)) {
+          if (c == '\t') {
+            if (tab_width == 0) return std::string(body);
+            column += tab_width - column % tab_width;
+          } else {
+            ++column;
+          }
+        }
+        lines.push_back({start, first, column});
+      }
+    }
+    if (newline == std::string_view::npos) break;
+    start = newline + 1;
+  }
+  if (lines.empty()) return std::string(body);
+
+  const size_t min_indent = std::min_element(lines.begin(), lines.end(),
+                                             [](const auto &a, const auto &b) {
+                                               return a.columns < b.columns;
+                                             })
+                                ->columns;
+
+  // The common case is a body whose continuation lines can all move together.
+  std::string result = ShiftMacroLines(body, lines, min_indent, indent);
+  if (result == body || MacroIndentationIsSafe(body, result)) return result;
+
+  // Check each indentation change independently. A sensitive line might be
+  // embedded in a string, comment, macro argument, or token concatenation.
+  // If the anchor cannot move, preserve the entire body to maintain a stable
+  // indentation reference on subsequent formatting passes.
+  std::vector<MacroLineIndentation> safe_lines;
+  for (const auto &line : lines) {
+    std::string candidate(body);
+    candidate.replace(line.start, line.length,
+                      indent + line.columns - min_indent, ' ');
+    if (MacroIndentationIsSafe(body, candidate)) {
+      safe_lines.push_back(line);
+    } else if (line.columns == min_indent) {
+      return std::string(body);
+    }
+  }
+  result = ShiftMacroLines(body, safe_lines, min_indent, indent);
+  return MacroIndentationIsSafe(body, result) ? result : std::string(body);
+}
+
 void Formatter::Emit(bool include_disabled, std::ostringstream &stream,
                      std::string *verification_input) const {
   const std::string_view full_text(text_structure_.Contents());
@@ -1401,6 +1567,8 @@ void Formatter::Emit(bool include_disabled, std::ostringstream &stream,
   const verible::LineTerminatorStyle out_terminator =
       DetermineOutputLineTerminator(style_.line_terminator, full_text);
   int position = 0;  // tracks with the position in the original full_text
+  const verible::TokenInfo *macro_directive = nullptr;
+  size_t macro_directive_column = 0;
   for (const verible::FormattedExcerpt &line : formatted_lines_) {
     // TODO(fangism): The handling of preserved spaces before tokens is messy:
     // some of it is handled here, some of it is inside FormattedToken.
@@ -1425,8 +1593,66 @@ void Formatter::Emit(bool include_disabled, std::ostringstream &stream,
     // being printed twice.
     if (!line.Tokens().empty()) {
       last_token = line.Tokens().back().token;
-      line.FormattedText(stream, !disabled_ranges_.Contains(front_offset),
-                         include_token_p, token_text);
+      const bool indent = !disabled_ranges_.Contains(front_offset);
+      if (style_.macro_continuation_indent < 0) {
+        line.FormattedText(stream, indent, include_token_p, token_text);
+      } else {
+        const verible::TokenInfo *macro_body = nullptr;
+        for (const auto &ftoken : line.Tokens()) {
+          const auto &token = *ftoken.token;
+          if (token.token_enum() == PP_define) {
+            macro_directive = &token;
+            // Render the prefix through the directive, since a long macro
+            // header may span multiple formatted excerpts.
+            std::ostringstream prefix;
+            line.FormattedText(
+                prefix, indent, [&](const verible::TokenInfo &t) {
+                  return include_token_p(t) &&
+                         t.left(full_text) <= token.left(full_text);
+                });
+            const std::string text = prefix.str();
+            if (text.ends_with(token.text())) {
+              macro_directive_column = verible::AdvancingTextNewColumnPosition(
+                  0, std::string_view(text).substr(
+                         0, text.size() - token.text().size()));
+            } else {
+              macro_directive = nullptr;
+            }
+          } else if (token.token_enum() == PP_define_body) {
+            macro_body = &token;
+          }
+        }
+        bool reindent_body = false;
+        if (macro_body != nullptr && macro_directive != nullptr &&
+            include_token_p(*macro_body) &&
+            macro_body->text().find('\n') != std::string_view::npos) {
+          const auto disabled =
+              disabled_ranges_.LowerBound(macro_directive->left(full_text));
+          reindent_body = disabled == disabled_ranges_.end() ||
+                          disabled->first >= macro_body->right(full_text);
+        }
+        if (reindent_body) {
+          std::ostringstream buffer;
+          line.FormattedText(buffer, indent, include_token_p);
+          std::string rendered = buffer.str();
+          const std::string_view body = macro_body->text();
+          if (rendered.ends_with(body)) {
+            const size_t target =
+                macro_directive_column +
+                static_cast<size_t>(style_.macro_continuation_indent) *
+                    style_.indentation_spaces;
+            rendered.replace(
+                rendered.size() - body.size(), body.size(),
+                ReindentMacroBody(body, target, style_.indentation_spaces));
+            stream << rendered;
+          } else {
+            line.FormattedText(stream, indent, include_token_p, token_text);
+          }
+        } else {
+          line.FormattedText(stream, indent, include_token_p, token_text);
+        }
+        if (macro_body != nullptr) macro_directive = nullptr;
+      }
       position = line.Tokens().back().token->right(full_text);
     }
   }
