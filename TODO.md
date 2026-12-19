@@ -281,6 +281,10 @@
 
   Implemented on `format_instance_layout` at `540db5e9`, based on `format_tab_stops`. All 25 requested Bazel test targets passed, all 26 valid corpus files reproduced the default baseline, and all 26 passed syntax, raw-token equivalence and idempotency checks with the new layout enabled. The C++ tests cover the ROM example and all eight delimiter/name line-break combinations.
 
+- [x] Update `format_instance_layout` with the opt-in `--instance_compact_wildcard_ports=true` option to format `rv32i_soc dut (.*);` on one line while preserving explicit and mixed connection layouts. See the [compact wildcard-only port list plan](doc/formatter-plan.md#compact-wildcard-only-port-lists).
+
+  Implemented on `format_instance_layout` at `7b20c6d8`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks across all eight delimiter/name placement combinations. Both instance-parenthesis spacing modes passed in a temporary combined build.
+
 - [x] Verify that Go to Definition and Find References work for package enum values in `verible-verilog-ls`.
 
   The regression in `symbol-table-handler_test.cc` covers wildcard and explicit imports, package-qualified values, and re-exported values.

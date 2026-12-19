@@ -167,7 +167,8 @@ still closes its lists on separate lines.
 ```
 
 Unparameterized instances keep the module and instance names on one line.
-Expand port lists even for a single connection when the new style is enabled.
+Expand port lists even for a single connection when the new style is enabled,
+unless the compact wildcard-only option below applies.
 
 ```systemverilog
     leaf u0 (
@@ -218,6 +219,43 @@ opening lines, as agreed.
 Exercise each row with both port-close settings. A trailing `//` must
 force a safe newline before any following delimiter. Keep positional
 arguments in order and never synthesize parentheses for `.name` or `.*`.
+
+### Compact wildcard-only port lists
+
+Update the existing `format_instance_layout` branch, based on
+`format_tab_stops`, with `--instance_compact_wildcard_ports=true`. The new
+boolean defaults to `false` and takes effect with `--instance_layout=true`.
+Keep a port list consisting solely of `.*` on the instance name's line.
+With the option enabled, the desired output is
+
+```systemverilog
+    rv32i_soc dut (.*);
+
+    rv32i_soc other (
+            .clk    (clk),
+            .reset  (reset));
+
+    rv32i_soc mixed (
+            .clk    (clk),
+            .*);
+```
+
+The compact wildcard list takes precedence over
+`instance_port_close_on_new_line`. Respect `space_before_instance_paren`,
+the existing parameter and instance-name layout, and the column limit.
+Keep the existing expanded layout if comments or preprocessor directives
+require a line break. Explicit named connections, positional connections,
+mixed lists containing `.*`, and ANSI module declarations retain their
+existing formatting.
+
+Extend `formatter_module_test.cc` to cover the flag off and on, parameterized
+and unparameterized instances, multiple instances, single explicit named
+connections, positional connections, mixed lists, ANSI module declarations,
+both port-close settings, column limits, comments, directives, disabled
+ranges, and second-pass idempotence. Wire the flag through
+`format-style.h` and `format-style-init.cc` and document it in the formatter
+CLI guide. Run the branch verification below before integrating into
+`my_master`.
 
 ### How to check a tab stop
 
@@ -322,7 +360,7 @@ without the fork's corpus. Each row is a proposed review unit for an agreed feat
 | --- | --- | --- |
 | `format_paren_spacing` | `master` | Implement all five context switches in `token-annotator.cc`. Verify both modes in `token-annotator_test.cc` and end-to-end tests. |
 | `format_tab_stops` | `master` | Add optional column rounding for all alignable contexts in common formatting and named-list gap handling in Verilog `align.cc`. Test singletons, unequal names, exact stops, limits and unchanged legacy groups. |
-| `format_instance_layout` | `format_tab_stops` | Reshape parameter lists, gate instances and port lists in `tree-unwrapper.cc`. Combine both features for example 12 and the longer ROM example in [TODO](../TODO.md). Test unparameterized and single-port instances, indentation, and all eight break combinations in `formatter_module_test.cc`. |
+| `format_instance_layout` | `format_tab_stops` | Reshape parameter lists, gate instances and port lists in `tree-unwrapper.cc`. Combine both features for example 12 and the longer ROM example in [TODO](../TODO.md). Test unparameterized and single-port instances, indentation, and all eight break combinations in `formatter_module_test.cc`. Extend this branch with the opt-in [compact wildcard-only port list](#compact-wildcard-only-port-lists) option. |
 | `format_declaration_columns` | `format_tab_stops` | Add independent direction, type, packed dimension, identifier and assignment alignment controls without padding dimension contents. Test inherited names and group boundaries in `formatter_align_test.cc`. |
 | `format_modport_lists` | `format_declaration_columns` | Expand and align modport rows while preserving tokens. Test grouped and repeated directions as separate inputs. |
 | `format_section_spacing` | `master` | Add the seven independently selectable blank-line boundaries. Test existing blank lines, documentation comments and directives. |
