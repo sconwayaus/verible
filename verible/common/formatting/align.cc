@@ -608,7 +608,8 @@ using AlignedFormattingColumnSchema = VectorTree<AlignedColumnConfiguration>;
 
 static AlignedFormattingColumnSchema ComputeColumnWidths(
     const AlignmentMatrix &matrix,
-    const VectorTree<AlignmentColumnProperties> &column_properties) {
+    const VectorTree<AlignmentColumnProperties> &column_properties,
+    bool apply_optional_spacing) {
   VLOG(2) << __FUNCTION__;
 
   AlignedFormattingColumnSchema column_configs =
@@ -656,6 +657,11 @@ static AlignedFormattingColumnSchema ComputeColumnWidths(
           column_iter->Value().left_border =
               column_prop_iter->Value().left_border_override;
         }
+        if (apply_optional_spacing) {
+          column_iter->Value().left_border =
+              std::max(column_iter->Value().left_border,
+                       column_prop_iter->Value().minimum_left_border);
+        }
       }
       ++column_iter;
       ++column_prop_iter;
@@ -681,6 +687,61 @@ static AlignedFormattingColumnSchema ComputeColumnWidths(
 
   VLOG(2) << "end of " << __FUNCTION__;
   return column_configs;
+}
+
+// Move a column's left boundary, including the first subcolumn of each
+// composite column. Padding is outside the contents of the column.
+static void PadColumnLeft(AlignedFormattingColumnSchema *column, int padding) {
+  for (;;) {
+    column->Value().left_border += padding;
+    if (column->Children().empty()) break;
+    column = &column->Children().front();
+  }
+}
+
+static void RoundColumnPositions(
+    AlignedFormattingColumnSchema *columns,
+    const VectorTree<AlignmentColumnProperties> &properties, int indentation,
+    int tab_stop_width, bool round_subcolumns, bool round_first = false) {
+  int position = indentation;
+  auto property = properties.Children().begin();
+  for (auto &column : columns->Children()) {
+    // The first column starts at the row indentation. Delimiters stay
+    // attached to the preceding token.
+    const bool flush_left = property->Value().flush_left;
+    const bool round_children = round_subcolumns && !column.Children().empty();
+    const int original_width = column.Value().TotalWidth();
+    // When subcolumns are enabled, their placement determines a composite
+    // right-aligned column's extent. Avoid shifting the finished subcolumns
+    // off their individual stops by aligning that extent a second time.
+    if ((round_first || !flush_left ||
+         &column != &columns->Children().front()) &&
+        !property->Value().contains_delimiter &&
+        (flush_left || !round_children)) {
+      const int edge = position + column.Value().left_border +
+                       (flush_left ? 0 : column.Value().width);
+      const int padding =
+          (tab_stop_width - edge % tab_stop_width) % tab_stop_width;
+      PadColumnLeft(&column, padding);
+    }
+    if (round_children) {
+      // Match the placement of composite cells in
+      // ComputeAlignedRowCellSpacings.
+      const int child_width = std::accumulate(
+          column.Children().begin(), column.Children().end(), 0,
+          [](int width, const AlignedFormattingColumnSchema &child) {
+            return width + child.Value().TotalWidth();
+          });
+      const int child_position =
+          position +
+          (flush_left ? 0 : column.Value().TotalWidth() - child_width);
+      RoundColumnPositions(&column, *property, child_position, tab_stop_width,
+                           true, true);
+    }
+    columns->Value().width += column.Value().TotalWidth() - original_width;
+    position += column.Value().TotalWidth();
+    ++property;
+  }
 }
 
 // Saved spacing mutation so that it can be examined before applying.
@@ -843,6 +904,33 @@ static bool AlignedRowsFitUnderColumnLimit(
   return true;
 }
 
+// Check the actual spacing decisions over the entire row, including tokens
+// outside alignment columns, before applying optional padding.
+static bool PaddedRowsFitUnderColumnLimit(
+    const std::vector<TokenPartitionIterator> &rows,
+    const std::vector<std::vector<DeferredTokenAlignment>> &actions,
+    int column_limit) {
+  auto row = rows.begin();
+  for (const auto &row_actions : actions) {
+    const auto &line = (*row)->Value();
+    const auto tokens = line.TokensRange();
+    int width = line.IndentationSpaces();
+    auto action = row_actions.begin();
+    for (auto token = tokens.begin(); token != tokens.end(); ++token) {
+      if (action != row_actions.end() && action->ftoken == token) {
+        width += action->new_before_spacing;
+        ++action;
+      } else if (token != tokens.begin()) {
+        width += token->LeadingSpacesLength();
+      }
+      width += token->Text().length();
+      if (width > column_limit) return false;
+    }
+    ++row;
+  }
+  return true;
+}
+
 // Holds alignment calculations for an alignable group of token partitions.
 struct AlignablePartitionGroup::GroupAlignmentData {
   // Contains alignment calculations.
@@ -850,6 +938,10 @@ struct AlignablePartitionGroup::GroupAlignmentData {
 
   // If this is empty, don't do any alignment.
   std::vector<std::vector<DeferredTokenAlignment>> align_actions_2D;
+
+  // A second pass is needed after inference when the schema requests a
+  // different minimum spacing for aligned columns.
+  bool has_minimum_left_border = false;
 
   int MaxAbsoluteAlignVsFlushLeftSpacingDifference() const {
     int result = std::numeric_limits<int>::min();
@@ -868,11 +960,13 @@ struct AlignablePartitionGroup::GroupAlignmentData {
 
 AlignablePartitionGroup::GroupAlignmentData
 AlignablePartitionGroup::CalculateAlignmentSpacings(
-    const std::vector<TokenPartitionIterator> &rows,
-    const AlignmentCellScannerFunction &cell_scanner_gen, int column_limit) {
+    int column_limit, int tab_stop_width, bool round_subcolumns,
+    bool apply_optional_spacing) const {
   VLOG(1) << __FUNCTION__;
   GroupAlignmentData result;
-  // Alignment requires 2+ rows.
+  const auto &rows = alignable_rows_;
+  // Alignment requires multiple rows. Singleton named connections are handled
+  // by the language-specific formatter after line wrapping.
   if (rows.size() <= 1) return result;
 
   // Rows validation:
@@ -892,7 +986,7 @@ AlignablePartitionGroup::CalculateAlignmentSpacings(
 
     // Scan each token-range for cell boundaries based on syntax,
     // and establish partial ordering based on syntax tree paths.
-    auto sparse_columns = cell_scanner_gen(*row);
+    auto sparse_columns = alignment_cell_scanner_(*row);
     // Make sure columns are properly ordered.
     std::sort(
         sparse_columns.Children().begin(), sparse_columns.Children().end(),
@@ -942,10 +1036,22 @@ AlignablePartitionGroup::CalculateAlignmentSpacings(
 
   // Extract other non-computed column properties.
   const auto column_properties = column_schema.ColumnProperties();
+  for (const auto &column : VectorTreePreOrderTraversal(column_properties)) {
+    if (column.Value().minimum_left_border > 0) {
+      result.has_minimum_left_border = true;
+      break;
+    }
+  }
 
   // Compute max widths per column.
-  VectorTree<AlignedColumnConfiguration> column_configs(
-      ComputeColumnWidths(result.matrix, column_properties));
+  VectorTree<AlignedColumnConfiguration> column_configs(ComputeColumnWidths(
+      result.matrix, column_properties, apply_optional_spacing));
+
+  if (tab_stop_width > 1) {
+    RoundColumnPositions(&column_configs, column_properties,
+                         rows.front()->Value().IndentationSpaces(),
+                         tab_stop_width, round_subcolumns);
+  }
 
   VLOG(2) << "Column widths:\n" << column_configs;
 
@@ -984,6 +1090,12 @@ AlignablePartitionGroup::CalculateAlignmentSpacings(
   for (const auto &row : result.matrix) {
     result.align_actions_2D.push_back(
         ComputeAlignedRowSpacings(column_configs, column_properties, row));
+  }
+  if (apply_optional_spacing &&
+      (tab_stop_width > 1 || result.has_minimum_left_border) &&
+      !PaddedRowsFitUnderColumnLimit(rows, result.align_actions_2D,
+                                     column_limit)) {
+    result.align_actions_2D.clear();
   }
   return result;
 }
@@ -1240,16 +1352,19 @@ void FormatUsingOriginalSpacing(TokenPartitionRange partition_range) {
   }
 }
 
-void AlignablePartitionGroup::Align(int column_limit) const {
+void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
+                                    bool round_subcolumns) const {
   // Compute dry-run of alignment spacings if it is needed.
   AlignmentPolicy policy = alignment_policy_;
   VLOG(2) << "AlignmentPolicy: " << policy;
   GroupAlignmentData align_data;
   switch (policy) {
-    case AlignmentPolicy::kAlign:
     case AlignmentPolicy::kInferUserIntent:
-      align_data = CalculateAlignmentSpacings(
-          alignable_rows_, alignment_cell_scanner_, column_limit);
+      align_data = CalculateAlignmentSpacings(column_limit, 0, false, false);
+      break;
+    case AlignmentPolicy::kAlign:
+      align_data = CalculateAlignmentSpacings(column_limit, tab_stop_width,
+                                              round_subcolumns, true);
       break;
     default:
       break;
@@ -1260,6 +1375,11 @@ void AlignablePartitionGroup::Align(int column_limit) const {
   if (policy == AlignmentPolicy::kInferUserIntent) {
     policy = align_data.InferUserIntendedAlignmentPolicy(partition_range);
     VLOG(2) << "AlignmentPolicy (automatic): " << policy;
+    if (policy == AlignmentPolicy::kAlign &&
+        (tab_stop_width > 1 || align_data.has_minimum_left_border)) {
+      align_data = CalculateAlignmentSpacings(column_limit, tab_stop_width,
+                                              round_subcolumns, true);
+    }
   }
 
   // Align or not, depending on user-elected or inferred policy.
@@ -1290,7 +1410,8 @@ void TabularAlignTokens(
     int column_limit, std::string_view full_text,
     const ByteOffsetSet &disabled_byte_ranges,
     const ExtractAlignmentGroupsFunction &extract_alignment_groups,
-    TokenPartitionTree *partition_ptr) {
+    TokenPartitionTree *partition_ptr, int tab_stop_width,
+    bool round_subcolumns) {
   VLOG(1) << __FUNCTION__;
   // Each subpartition is presumed to correspond to a list element or
   // possibly some other ignored element like comments.
@@ -1325,7 +1446,7 @@ void TabularAlignTokens(
     }
 
     // Calculate alignment and possibly apply it depending on alignment policy.
-    alignment_group.Align(column_limit);
+    alignment_group.Align(column_limit, tab_stop_width, round_subcolumns);
   }
   VLOG(1) << "end of " << __FUNCTION__;
 }

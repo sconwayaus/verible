@@ -15,14 +15,30 @@
 #ifndef VERIBLE_VERILOG_FORMATTING_ALIGN_H_
 #define VERIBLE_VERILOG_FORMATTING_ALIGN_H_
 
+#include <set>
 #include <string_view>
 
 #include "verible/common/formatting/token-partition-tree.h"
+#include "verible/common/formatting/unwrapped-line.h"
 #include "verible/common/strings/position.h"  // for ByteOffsetSet
+#include "verible/common/text/symbol.h"
 #include "verible/verilog/formatting/format-style.h"
 
 namespace verilog {
 namespace formatter {
+
+// Opening-parenthesis byte offsets of singleton named connections. Their
+// spacing is computed after line wrapping, when the physical column is known.
+using SingletonNamedConnections = std::set<int>;
+
+SingletonNamedConnections FindSingletonNamedConnections(
+    const FormatStyle &style, const verible::Symbol &root,
+    std::string_view full_text, const verible::ByteOffsetSet &disabled_ranges);
+
+void PadSingletonNamedConnections(const FormatStyle &style,
+                                  std::string_view full_text,
+                                  const SingletonNamedConnections &connections,
+                                  verible::FormattedExcerpt *line);
 
 // For certain Verilog language construct groups, vertically align some
 // tokens by inserting padding-spaces.
@@ -30,7 +46,8 @@ namespace formatter {
 void TabularAlignTokenPartitions(
     const FormatStyle &style, std::string_view full_text,
     const verible::ByteOffsetSet &disabled_byte_ranges,
-    verible::TokenPartitionTree *partition_ptr);
+    verible::TokenPartitionTree *partition_ptr,
+    SingletonNamedConnections *singletons);
 
 }  // namespace formatter
 }  // namespace verilog

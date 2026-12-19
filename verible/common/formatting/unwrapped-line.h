@@ -219,7 +219,7 @@ class FormattedExcerpt {
 
   const std::vector<FormattedToken> &Tokens() const { return tokens_; }
 
-  // Note: The mutable variant is only intended for use in StateNode.
+  // Used by StateNode and by final token-spacing adjustments after wrapping.
   std::vector<FormattedToken> &MutableTokens() { return tokens_; }
 
   // Prints formatted text.  If indent is true, include the spacing

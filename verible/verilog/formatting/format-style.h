@@ -25,6 +25,14 @@
 namespace verilog {
 namespace formatter {
 
+// Placement of columns in groups selected for alignment.
+enum class AlignmentColumnMode { kExactColumn, kTabStop };
+
+std::ostream &operator<<(std::ostream &, AlignmentColumnMode);
+bool AbslParseFlag(std::string_view text, AlignmentColumnMode *mode,
+                   std::string *error);
+std::string AbslUnparseFlag(const AlignmentColumnMode &mode);
+
 // Control what breaks alignment groups for module items, statements,
 // and class items.
 enum class AlignmentGroupBoundary {
@@ -58,6 +66,25 @@ struct FormatStyle : public verible::BasicFormatStyle {
 
   // TODO(hzeller): some of these are plural, some singular. Come up with
   // a consistent scheme.
+
+  AlignmentColumnMode alignment_column_mode = AlignmentColumnMode::kExactColumn;
+
+  // Include internal subcolumns (e.g. inside dimensions) in tab-stop placement.
+  bool alignment_tab_stop_subcolumns = false;
+
+  // Minimum spaces before a named connection's opening parenthesis when
+  // aligned. A negative value selects the default for the column mode.
+  int named_connection_minimum_gap = -1;
+
+  int NamedConnectionMinimumGap() const {
+    if (named_connection_minimum_gap >= 0) return named_connection_minimum_gap;
+    return alignment_column_mode == AlignmentColumnMode::kTabStop ? 1 : 0;
+  }
+
+  bool NamedConnectionSpacingEnabled() const {
+    return alignment_column_mode == AlignmentColumnMode::kTabStop ||
+           NamedConnectionMinimumGap() > 0;
+  }
 
   // Control indentation amount for port declarations.
   IndentationStyle port_declarations_indentation = IndentationStyle::kWrap;

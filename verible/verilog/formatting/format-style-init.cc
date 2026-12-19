@@ -28,11 +28,37 @@
 
 using verible::AlignmentPolicy;
 using verible::IndentationStyle;
+using verilog::formatter::AlignmentColumnMode;
 using verilog::formatter::AlignmentGroupBoundary;
 
-// AlignmentGroupBoundary flag support.
+// Alignment enum flag support.
 namespace verilog {
 namespace formatter {
+
+static const verible::EnumNameMap<AlignmentColumnMode> &
+AlignmentColumnModeNameMap() {
+  static const verible::EnumNameMap<AlignmentColumnMode> names({
+      {"exact-column", AlignmentColumnMode::kExactColumn},
+      {"tab-stop", AlignmentColumnMode::kTabStop},
+  });
+  return names;
+}
+
+std::ostream &operator<<(std::ostream &stream, AlignmentColumnMode mode) {
+  return AlignmentColumnModeNameMap().Unparse(mode, stream);
+}
+
+bool AbslParseFlag(std::string_view text, AlignmentColumnMode *mode,
+                   std::string *error) {
+  return AlignmentColumnModeNameMap().Parse(text, mode, error,
+                                            "AlignmentColumnMode");
+}
+
+std::string AbslUnparseFlag(const AlignmentColumnMode &mode) {
+  std::ostringstream stream;
+  stream << mode;
+  return stream.str();
+}
 
 static const verible::EnumNameMap<AlignmentGroupBoundary> &
 AlignmentGroupBoundaryNameMap() {
@@ -74,6 +100,19 @@ ABSL_FLAG(bool, try_wrap_long_lines, false,
 
 ABSL_FLAG(bool, expand_coverpoints, false,
           "If true, always expand coverpoints.");
+
+ABSL_FLAG(AlignmentColumnMode, alignment_column_mode,
+          AlignmentColumnMode::kExactColumn,
+          "Place aligned columns: {exact-column,tab-stop}. Tab stops use "
+          "indentation_spaces and are measured from the start of the line.");
+
+ABSL_FLAG(bool, alignment_tab_stop_subcolumns, false,
+          "Round internal alignment subcolumns to tab stops, including "
+          "columns inside dimensions, when alignment_column_mode=tab-stop.");
+
+ABSL_FLAG(int, named_connection_minimum_gap, -1,
+          "Minimum spaces before '(' in aligned named parameters and ports. "
+          "A negative value selects 0 for exact-column or 1 for tab-stop.");
 
 // These flags exist in the short term to disable formatting of some regions.
 // Do not expect to be able to use these in the long term, once they find
@@ -183,6 +222,9 @@ void InitializeFromFlags(FormatStyle *style) {
 #define STYLE_FROM_FLAG(name) style->name = absl::GetFlag(FLAGS_##name)
 
   // In the same sequence as declared in struct FormatStyle
+  STYLE_FROM_FLAG(alignment_column_mode);
+  STYLE_FROM_FLAG(alignment_tab_stop_subcolumns);
+  STYLE_FROM_FLAG(named_connection_minimum_gap);
   STYLE_FROM_FLAG(port_declarations_indentation);
   STYLE_FROM_FLAG(port_declarations_alignment);
   STYLE_FROM_FLAG(struct_union_members_alignment);
