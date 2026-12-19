@@ -595,6 +595,11 @@ void TreeUnwrapper::InterChildNodeHook(const SyntaxTreeNode &node) {
     case NodeEnum::kStructUnionMemberList:
       LookAheadBeyondCurrentNode();
       break;
+    case NodeEnum::kModportPortList:
+    case NodeEnum::kModportSimplePortsDeclaration:
+    case NodeEnum::kModportTFPortsDeclaration:
+      if (style_.expand_modport_lists) LookAheadBeyondCurrentNode();
+      break;
     case NodeEnum::kArgumentList:
     case NodeEnum::kMacroArgList:
       // Put each argument, separator, and comment in a new unwrapped line
@@ -856,7 +861,6 @@ void TreeUnwrapper::SetIndentationsAndCreatePartitions(
     case NodeEnum::kGateInstantiation:
     case NodeEnum::kLoopHeader:
     case NodeEnum::kCovergroupHeader:
-    case NodeEnum::kModportDeclaration:
     case NodeEnum::kInstantiationType:
     case NodeEnum::kVariableDeclarationAssignment:
     case NodeEnum::kCaseItem:
@@ -878,6 +882,40 @@ void TreeUnwrapper::SetIndentationsAndCreatePartitions(
     case NodeEnum::kAssumePropertyClause:
     case NodeEnum::kExpectPropertyClause: {
       VisitIndentedSection(node, 0, PartitionPolicyEnum::kFitOnLineElseExpand);
+      break;
+    }
+    case NodeEnum::kModportDeclaration: {
+      VisitIndentedSection(node, 0,
+                           style_.expand_modport_lists
+                               ? PartitionPolicyEnum::kAlwaysExpand
+                               : PartitionPolicyEnum::kFitOnLineElseExpand);
+      break;
+    }
+    case NodeEnum::kModportItem: {
+      if (style_.expand_modport_lists) {
+        VisitIndentedSection(node, 0, PartitionPolicyEnum::kAlwaysExpand);
+      } else {
+        TraverseChildren(node);
+      }
+      break;
+    }
+    case NodeEnum::kModportPortList: {
+      if (style_.expand_modport_lists) {
+        VisitIndentedSection(node, style_.indentation_spaces,
+                             PartitionPolicyEnum::kTabularAlignment);
+      } else {
+        TraverseChildren(node);
+      }
+      break;
+    }
+    case NodeEnum::kModportClockingPortsDeclaration:
+    case NodeEnum::kModportSimplePort: {
+      if (style_.expand_modport_lists) {
+        VisitIndentedSection(node, 0,
+                             PartitionPolicyEnum::kFitOnLineElseExpand);
+      } else {
+        TraverseChildren(node);
+      }
       break;
     }
       // The following cases will always expand into their constituent
@@ -1254,6 +1292,17 @@ void TreeUnwrapper::SetIndentationsAndCreatePartitions(
       break;
     }
 
+    case NodeEnum::kModportSimplePortsDeclaration:
+    case NodeEnum::kModportTFPortsDeclaration: {
+      const int indent = style_.expand_modport_lists
+                             ? 0
+                             : (suppress_indentation ? 0 : style_.wrap_spaces);
+      VisitIndentedSection(node, indent,
+                           style_.expand_modport_lists
+                               ? PartitionPolicyEnum::kAlwaysExpand
+                               : PartitionPolicyEnum::kFitOnLineElseExpand);
+      break;
+    }
     case NodeEnum::kMacroArgList: {
       if (node.front() == nullptr ||
           node.front()->Tag().tag == verible::kUntagged) {
@@ -1273,8 +1322,6 @@ void TreeUnwrapper::SetIndentationsAndCreatePartitions(
     // Add a level of grouping that is treated as wrapping.
     case NodeEnum::kMacroFormalParameterList:
     case NodeEnum::kForSpec:
-    case NodeEnum::kModportSimplePortsDeclaration:
-    case NodeEnum::kModportTFPortsDeclaration:
     case NodeEnum::kGateInstanceRegisterVariableList:
     case NodeEnum::kVariableDeclarationAssignmentList: {
       // Do not further indent preprocessor clauses.
@@ -1548,7 +1595,7 @@ static bool PartitionIsForcedIntoNewLine(const TokenPartitionTree &partition) {
 // Joins partition containing only a ',' (and optionally comments) with
 // a partition preceding or following it.
 static void AttachSeparatorToPreviousOrNextPartition(
-    TokenPartitionTree *partition) {
+    TokenPartitionTree *partition, bool prefer_previous = false) {
   CHECK_NOTNULL(partition);
   VLOG(5) << __FUNCTION__ << ": subpartition:\n" << *partition;
 
@@ -1579,6 +1626,18 @@ static void AttachSeparatorToPreviousOrNextPartition(
   }
   if (separator == nullptr) {
     VLOG(5) << "  skip: separator token not found.";
+    return;
+  }
+
+  // Expanded modport rows end with their comma even if it was originally
+  // on another line. A required break (e.g. after //) keeps it separate.
+  if (prefer_previous) {
+    if (PreviousLeaf(*partition) && !PartitionIsForcedIntoNewLine(*partition) &&
+        separator->before.break_decision != SpacingOptions::kMustWrap) {
+      verible::MergeLeafIntoPreviousLeaf(partition);
+    } else {
+      partition->Value().SetOrigin(nullptr);
+    }
     return;
   }
 
@@ -1640,13 +1699,13 @@ static void AttachSeparatorToPreviousOrNextPartition(
 }
 
 static void AttachSeparatorsToListElementPartitions(
-    TokenPartitionTree *partition) {
+    TokenPartitionTree *partition, bool prefer_previous = false) {
   CHECK_NOTNULL(partition);
   // Skip the first partition, it can't contain just a separator.
   for (int i = 1; i < static_cast<int>(partition->Children().size()); ++i) {
     auto &subpartition = partition->Children()[i];
     // This can change children count
-    AttachSeparatorToPreviousOrNextPartition(&subpartition);
+    AttachSeparatorToPreviousOrNextPartition(&subpartition, prefer_previous);
   }
 }
 
@@ -3178,8 +3237,66 @@ void TreeUnwrapper::ReshapeTokenPartitions(
       break;
     }
 
+    case NodeEnum::kModportSimplePortsDeclaration:
+    case NodeEnum::kModportTFPortsDeclaration: {
+      if (style.expand_modport_lists) {
+        // The direction is a separate partition before the first port.
+        // Attach it to that port unless a comment requires a line break.
+        auto &children = partition.Children();
+        for (size_t i = 0; i + 1 < children.size(); ++i) {
+          const auto tokens = children[i].Value().TokensRange();
+          if (!tokens.empty() && node[0] &&
+              *tokens.front().token ==
+                  verible::GetLeftmostLeaf(*node[0])->get() &&
+              is_leaf(children[i]) &&
+              !PartitionContainsEOLComment(children[i]) &&
+              children[i + 1].Value().Origin() == node[1].get()) {
+            verible::MergeLeafIntoNextLeaf(&children[i]);
+            break;
+          }
+        }
+        AttachSeparatorsToListElementPartitions(&partition, true);
+        skip_singleton_hoisting = true;
+      }
+      break;
+    }
+    case NodeEnum::kModportPortList: {
+      if (style.expand_modport_lists) {
+        // Flatten direction groups into individual signal rows, spanning
+        // repeated and inherited directions in the same alignment table.
+        for (size_t i = 0; i < partition.Children().size();) {
+          const auto *origin = partition.Children()[i].Value().Origin();
+          if (origin &&
+              origin->Tag() ==
+                  verible::NodeTag(NodeEnum::kModportSimplePortsDeclaration) &&
+              !partition.Children()[i].Children().empty()) {
+            const size_t count = partition.Children()[i].Children().size();
+            verible::FlattenOneChild(partition, i);
+            i += count;
+          } else {
+            ++i;
+          }
+        }
+        AttachSeparatorsToListElementPartitions(&partition, true);
+        skip_singleton_hoisting = true;
+      }
+      break;
+    }
     case NodeEnum::kModportDeclaration: {
-      AttachSeparatorsToListElementPartitions(&partition);
+      if (style.expand_modport_lists) {
+        // Move the declaration keyword onto the first item's header, and
+        // the final semicolon onto the closing parenthesis.
+        auto &children = partition.Children();
+        if (children.size() > 1 && is_leaf(children.front()) &&
+            !PartitionContainsEOLComment(children.front()) &&
+            children.front().Value().TokensRange().front().TokenEnum() ==
+                TK_modport) {
+          verible::MergeLeafIntoNextLeaf(&children.front());
+        }
+        AttachTrailingSemicolonToPreviousPartition(&partition);
+      }
+      AttachSeparatorsToListElementPartitions(&partition,
+                                              style.expand_modport_lists);
       break;
     }
 
@@ -3296,6 +3413,13 @@ void TreeUnwrapper::Visit(const verible::SyntaxTreeLeaf &leaf) {
         IsPreprocessorClause(NodeEnum(Context().top().Tag().tag))) {
       CurrentUnwrappedLine().SetIndentationSpaces(0);
     }
+  } else if (style_.expand_modport_lists &&
+             Context().DirectParentIs(NodeEnum::kModportTFPortsDeclaration) &&
+             tag != TK_import && tag != TK_export && tag != ',' &&
+             Context().top()[1].get() != &leaf) {
+    // Each inherited task/function identifier starts its own row. Prototype
+    // nodes already create their own partitions.
+    StartNewUnwrappedLine(PartitionPolicyEnum::kFitOnLineElseExpand, &leaf);
   } else if (IsEndKeyword(tag)) {
     VLOG(4) << "handling end* keyword";
     StartNewUnwrappedLine(PartitionPolicyEnum::kAlwaysExpand, &leaf);

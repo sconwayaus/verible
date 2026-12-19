@@ -73,6 +73,8 @@ To pipe from stdin, use '-' as <file>.
     --enum_assignment_statement_alignment (Format assignments with enums:
       {align,flush-left,preserve,infer}); default: infer;
     --expand_coverpoints (If true, always expand coverpoints.); default: false;
+    --expand_modport_lists (Expand modport lists with one entry per line and
+      aligned signal names.); default: false;
     --formal_parameters_alignment (Format formal parameters in module/
       interface/class headers (inside #(...)): {align,flush-left,preserve,infer});
       default: infer;
@@ -418,8 +420,9 @@ formal and body parameters, net and variable declarations, class members,
 and struct and union members. By default, the formatter uses its existing
 declaration alignment style.
 
-Each boolean field option defaults to `true` and applies only in declaration
-column mode.
+Each boolean field option defaults to `true`. These options apply in declaration
+column mode, and the direction and identifier options also apply to expanded
+modport lists.
 
 | Flag | Aligned field |
 | --- | --- |
@@ -457,6 +460,37 @@ verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
     input logic [7:0]   a,
                         b,
     output logic        valid
+```
+
+### Modport Lists
+
+Enable `--expand_modport_lists=true` to expand modport lists, including
+single-entry lists. Each entry starts on its own line at one indentation
+level beyond the modport header, and the closing `);` occupies a separate
+line. Multiple modport items in a single declaration each have a header and
+closing line, using `),` between items.
+
+Signal directions and names align using `--alignment_column_mode` and the
+`--declaration_align_direction` and `--declaration_align_identifier` field
+controls. Directions begin at the row indentation. Disable identifier
+alignment for compact spacing. Inherited directions are preserved, and their
+names align with the preceding explicit direction when alignment is enabled.
+Task/function imports and exports and clocking entries expand in separate
+groups. Blank lines and configured separator comments break alignment groups
+at the next explicit direction.
+
+```shell
+verible-verilog-format --expand_modport_lists=true --indentation_spaces=4 \
+  --alignment_column_mode=tab-stop design.sv
+```
+
+```systemverilog
+    modport sink(
+        input   valid,
+                data,
+                clk,
+        output  ready
+    );
 ```
 
 ### Alignment Group Boundaries

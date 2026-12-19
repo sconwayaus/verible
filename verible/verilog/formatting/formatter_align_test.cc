@@ -300,6 +300,201 @@ endmodule
   RunFormatterTestCases(style, subcolumns);
 }
 
+TEST(FormatterEndToEndTest, ExpandedModportLists) {
+  constexpr std::string_view input = R"(interface i;
+modport grouped(input a,b,output c,d);
+modport repeated(input a,input b,output c,output d);
+modport singleton(ref x);
+endinterface
+)";
+  constexpr FormatterTestCase legacy[] = {{input, R"(interface i;
+    modport grouped(input a, b, output c, d);
+    modport repeated(input a, input b, output c, output d);
+    modport singleton(ref x);
+endinterface
+)"}};
+  constexpr FormatterTestCase exact[] = {{input, R"(interface i;
+    modport grouped(
+        input  a,
+               b,
+        output c,
+               d
+    );
+    modport repeated(
+        input  a,
+        input  b,
+        output c,
+        output d
+    );
+    modport singleton(
+        ref x
+    );
+endinterface
+)"}};
+  constexpr FormatterTestCase tab[] = {{input, R"(interface i;
+    modport grouped(
+        input   a,
+                b,
+        output  c,
+                d
+    );
+    modport repeated(
+        input   a,
+        input   b,
+        output  c,
+        output  d
+    );
+    modport singleton(
+        ref x
+    );
+endinterface
+)"}};
+  constexpr FormatterTestCase compact[] = {{input, R"(interface i;
+    modport grouped(
+        input a,
+        b,
+        output c,
+        d
+    );
+    modport repeated(
+        input a,
+        input b,
+        output c,
+        output d
+    );
+    modport singleton(
+        ref x
+    );
+endinterface
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.column_limit = 100;
+  RunFormatterTestCases(style, legacy);
+  style.expand_modport_lists = true;
+  RunFormatterTestCases(style, exact);
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab);
+  const FormatterTestCase repeat[] = {{tab[0].expected, tab[0].expected}};
+  RunFormatterTestCases(style, repeat);
+  style.declaration_column_alignment = true;
+  style.declaration_align_direction = false;
+  RunFormatterTestCases(style, tab);
+  style.declaration_align_identifier = false;
+  RunFormatterTestCases(style, compact);
+}
+
+TEST(FormatterEndToEndTest, ExpandedModportMixedEntriesAndMultipleItems) {
+  constexpr FormatterTestCase cases[] = {{R"(interface i;
+modport a(input a,b,output c, import f,g, clocking clk, ref .x(foo(a,b)),.y({a,b}), export task t(input int j),function int ff(input int a),zz)
+, b(output z);
+endinterface
+)",
+                                          R"(interface i;
+    modport a(
+        input   a,
+                b,
+        output  c,
+        import f,
+        g,
+        clocking clk,
+        ref .x(foo(a, b)),
+            .y({a, b}),
+        export task t(input int j),
+        function int ff(input int a),
+        zz
+    ),
+    b(
+        output z
+    );
+endinterface
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.column_limit = 100;
+  style.expand_modport_lists = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, cases);
+  const FormatterTestCase repeat[] = {{cases[0].expected, cases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
+TEST(FormatterEndToEndTest, ExpandedModportCommentsAndBoundaries) {
+  constexpr FormatterTestCase cases[] = {{R"(interface i;
+modport a(input a, // note
+// ---
+b,
+
+c, output d, e);
+modport b(input x // note
+, y, output z);
+modport c(input x, // verilog_format: off
+ y  , z, // verilog_format: on
+ output   w);
+endinterface
+)",
+                                          R"(interface i;
+    modport a(
+        input   a,  // note
+        // ---
+                b,
+
+                c,
+        output  d,
+                e
+    );
+    modport b(
+        input   x  // note
+        ,
+                y,
+        output  z
+    );
+    modport c(
+        input x, // verilog_format: off
+ y  , z, // verilog_format: on
+        output   w
+    );
+endinterface
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.column_limit = 100;
+  style.expand_modport_lists = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.alignment_group_boundary =
+      AlignmentGroupBoundary::kBlankLinesAndSeparatorComments;
+  RunFormatterTestCases(style, cases);
+  const FormatterTestCase repeat[] = {{cases[0].expected, cases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
+TEST(FormatterEndToEndTest, ExpandedModportColumnLimit) {
+  constexpr FormatterTestCase cases[] = {{R"(interface i;
+modport a(input long_identifier, b, output c);
+endinterface
+)",
+                                          R"(interface i;
+    modport a(
+        input long_identifier,
+              b,
+        output c
+    );
+endinterface
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.column_limit = 30;
+  style.expand_modport_lists = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, cases);
+  const FormatterTestCase repeat[] = {{cases[0].expected, cases[0].expected}};
+  RunFormatterTestCases(style, repeat);
+}
+
 TEST(FormatterEndToEndTest, DeclarationColumns) {
   constexpr std::string_view input =
       R"(module m #(parameter int W=8, DEPTH=4, localparam bit B=0)(
