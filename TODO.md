@@ -257,7 +257,7 @@
 
   - [x] `format_paren_spacing`: implement the five independent parenthesis spacing flags. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with the new settings.
 
-- [ ] Add an opt-in `verible-verilog-format` style for module instantiations. For parameterized instances, allow the instance name and opening port parenthesis on a new, indented line. Keep unparameterized instance names on the module type line and expand even single-port lists in the new style. See the [instance layout settings](doc/formatter-plan.md#instantiation-layout). Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
+- [x] Add an opt-in `verible-verilog-format` style for module instantiations. For parameterized instances, allow the instance name and opening port parenthesis on a new, indented line. Keep unparameterized instance names on the module type line and expand even single-port lists in the new style. See the [instance layout settings](doc/formatter-plan.md#instantiation-layout). Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
 
   Expected output with four-space indentation and an eight-space continuation from the module type line.
 
@@ -275,6 +275,8 @@
   `--indentation_spaces=4 --wrap_spaces=8` gives both lists the requested indentation with the default `wrap` modes. The named parameter and port `align` modes align the opening parentheses with zero padding after the longest name. The `preserve` modes keep the example's padding when already present, but still move `) rom (` and `);` onto their own lines. `--try_wrap_long_lines` made no difference on this example.
 
   Start with the instantiation and named-list handling in `verible/verilog/formatting/tree-unwrapper.cc` for line breaks and `verible/verilog/formatting/align.cc` for padding. Add a formatter regression case for this example that checks both the expected output and idempotence.
+
+  Implemented on `format_instance_layout` at `540db5e9`, based on `format_tab_stops`. All 25 requested Bazel test targets passed, all 26 valid corpus files reproduced the default baseline, and all 26 passed syntax, raw-token equivalence and idempotency checks with the new layout enabled. The C++ tests cover the ROM example and all eight delimiter/name line-break combinations.
 
 - [x] Verify that Go to Definition and Find References work for package enum values in `verible-verilog-ls`.
 

@@ -59,6 +59,7 @@ BRANCHES_TO_UPDATE=(
     "fix_windows_parser_error_recovery"
     "format_paren_spacing"
     "format_tab_stops"
+    "format_instance_layout format_tab_stops"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
