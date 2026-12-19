@@ -134,6 +134,20 @@ ABSL_FLAG(bool, instance_port_close_on_new_line, false,
           "Place the instance port closing parenthesis on its own line.");
 ABSL_FLAG(bool, instance_on_parameter_close_line, false,
           "Keep the instance name on the parameter closing parenthesis line.");
+ABSL_FLAG(bool, declaration_column_alignment, false,
+          "Use semantic declaration columns with compact dimensions and "
+          "indent inherited names under the preceding declaration.");
+ABSL_FLAG(bool, declaration_align_direction, true,
+          "Align direction and parameter keywords in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_type, true,
+          "Align data types in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_packed_dimensions, true,
+          "Align whole packed dimensions in declaration column mode.");
+ABSL_FLAG(bool, declaration_align_identifier, true,
+          "Align declared identifiers in declaration column mode.");
+ABSL_FLAG(
+    bool, declaration_align_assignment, true,
+    "Align declaration initializer operators in declaration column mode.");
 
 // These flags exist in the short term to disable formatting of some regions.
 // Do not expect to be able to use these in the long term, once they find
@@ -266,6 +280,12 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(instance_parameter_close_on_new_line);
   STYLE_FROM_FLAG(instance_port_close_on_new_line);
   STYLE_FROM_FLAG(instance_on_parameter_close_line);
+  STYLE_FROM_FLAG(declaration_column_alignment);
+  STYLE_FROM_FLAG(declaration_align_direction);
+  STYLE_FROM_FLAG(declaration_align_type);
+  STYLE_FROM_FLAG(declaration_align_packed_dimensions);
+  STYLE_FROM_FLAG(declaration_align_identifier);
+  STYLE_FROM_FLAG(declaration_align_assignment);
   STYLE_FROM_FLAG(port_declarations_indentation);
   STYLE_FROM_FLAG(port_declarations_alignment);
   STYLE_FROM_FLAG(struct_union_members_alignment);
