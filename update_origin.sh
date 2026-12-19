@@ -62,6 +62,7 @@ BRANCHES_TO_UPDATE=(
     "format_instance_layout format_tab_stops"
     "format_declaration_columns format_tab_stops"
     "format_modport_lists format_declaration_columns"
+    "format_named_block_spacing"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||
