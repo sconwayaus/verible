@@ -69,6 +69,7 @@ BRANCHES_TO_MERGE=(
     "origin/format_tab_stops"
     "origin/format_instance_layout"
     "origin/format_declaration_columns"
+    "origin/format_modport_lists"
 )
 
 # 1. Ensure no uncommitted changes exist on tracked files (ignores untracked files like this script)

@@ -257,6 +257,7 @@
 
   - [x] `format_paren_spacing`: implement the five independent parenthesis spacing flags. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with the new settings.
   - [x] `format_declaration_columns`: implemented semantic declaration columns on `4a8e8bd5`, based on `format_tab_stops`. All 25 requested Bazel test targets passed. All 26 valid corpus files reproduced the default baseline and passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes, with independent field controls and inherited-name alignment.
+  - [x] `format_modport_lists`: implemented opt-in modport expansion and alignment on `66bb1439`, based on `format_declaration_columns`. All 25 requested Bazel test targets passed, all 26 valid corpus files matched the default baseline, and the interface corpus passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes.
 
 - [x] Add an opt-in `verible-verilog-format` style for module instantiations. For parameterized instances, allow the instance name and opening port parenthesis on a new, indented line. Keep unparameterized instance names on the module type line and expand even single-port lists in the new style. See the [instance layout settings](doc/formatter-plan.md#instantiation-layout). Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
 
