@@ -70,6 +70,7 @@ BRANCHES_TO_MERGE=(
     "origin/format_instance_layout"
     "origin/format_declaration_columns"
     "origin/format_modport_lists"
+    "origin/format_section_spacing"
     "origin/format_named_block_spacing"
     "origin/format_case_item_spacing"
 )
