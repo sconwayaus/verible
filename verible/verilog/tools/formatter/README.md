@@ -38,6 +38,9 @@ To pipe from stdin, use '-' as <file>.
     --assignment_statement_alignment (Format various assignments in
       module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
+    --case_item_body_single_space (Use a single space after case item colons
+      before same-line bodies. Overrides case_items_alignment=align or infer;
+      preserve keeps original spacing.); default: false;
     --case_items_alignment (Format case items:
       {align,flush-left,preserve,infer}); default: infer;
     --class_member_variable_alignment (Format class member variables:

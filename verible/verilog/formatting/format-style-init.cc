@@ -125,6 +125,10 @@ ABSL_FLAG(AlignmentPolicy, class_member_variable_alignment,
 ABSL_FLAG(AlignmentPolicy, case_items_alignment,
           AlignmentPolicy::kInferUserIntent,
           "Format case items: {align,flush-left,preserve,infer}");
+ABSL_FLAG(bool, case_item_body_single_space, false,
+          "Use a single space after case item colons before same-line bodies. "
+          "Overrides case_items_alignment=align or infer; preserve keeps "
+          "original spacing.");
 ABSL_FLAG(AlignmentPolicy, distribution_items_alignment,
           AlignmentPolicy::kInferUserIntent,
           "Align distribution items: {align,flush-left,preserve,infer}");
@@ -198,6 +202,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(parameter_declaration_alignment);
   STYLE_FROM_FLAG(class_member_variable_alignment);
   STYLE_FROM_FLAG(case_items_alignment);
+  STYLE_FROM_FLAG(case_item_body_single_space);
   STYLE_FROM_FLAG(distribution_items_alignment);
   STYLE_FROM_FLAG(port_declarations_right_align_packed_dimensions);
   STYLE_FROM_FLAG(port_declarations_right_align_unpacked_dimensions);

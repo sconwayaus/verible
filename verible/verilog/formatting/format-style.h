@@ -123,6 +123,10 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Internal tests assume these are forced to kAlign.
   AlignmentPolicy case_items_alignment = AlignmentPolicy::kAlign;
 
+  // Use a single space between case item colons and same-line bodies.
+  // Overrides case_items_alignment except when explicitly set to kPreserve.
+  bool case_item_body_single_space = false;
+
   // Control how distribution items are formatted.
   // Internal tests assume these are forced to kAlign.
   AlignmentPolicy distribution_items_alignment = AlignmentPolicy::kAlign;

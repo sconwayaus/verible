@@ -3209,6 +3209,160 @@ TEST(FormatterEndToEndTest, AlignFormatterTestCases) {
   RunFormatterTestCases40(kAlignFormatterTestCases);
 }
 
+TEST(FormatterEndToEndTest, CaseItemBodySingleSpace) {
+  static constexpr std::string_view kAligned =
+      "function f;\n"
+      "  case (x)\n"
+      "    A:       y = a[3:0];\n"
+      "    LONG_ID: y = c ? d : e;\n"
+      "    default: ;\n"
+      "  endcase\n"
+      "endfunction\n";
+  static constexpr std::string_view kSingleSpace =
+      "function f;\n"
+      "  case (x)\n"
+      "    A: y = a[3:0];\n"
+      "    LONG_ID: y = c ? d : e;\n"
+      "    default: ;\n"
+      "  endcase\n"
+      "endfunction\n";
+
+  FormatStyle style;
+  style.case_items_alignment = AlignmentPolicy::kAlign;
+  const FormatterTestCase legacy_cases[] = {{kAligned, kAligned}};
+  RunFormatterTestCases(style, legacy_cases);
+  style.case_item_body_single_space = true;
+  const FormatterTestCase cases[] = {{kAligned, kSingleSpace},
+                                     {kSingleSpace, kSingleSpace}};
+  for (const auto policy :
+       {AlignmentPolicy::kAlign, AlignmentPolicy::kInferUserIntent,
+        AlignmentPolicy::kFlushLeft}) {
+    style.case_items_alignment = policy;
+    RunFormatterTestCases(style, cases);
+  }
+  // Explicit preservation has priority even with the option enabled.
+  static constexpr std::string_view kPreserved =
+      "function f;\n"
+      "  case (x)\n"
+      "    A:       y = a[3:0];\n"
+      "    LONG_ID: y = c ? d : e;\n"
+      "    default:     ;\n"
+      "  endcase\n"
+      "endfunction\n";
+  style.case_items_alignment = AlignmentPolicy::kPreserve;
+  const FormatterTestCase preserve_cases[] = {{kPreserved, kPreserved}};
+  RunFormatterTestCases(style, preserve_cases);
+}
+
+TEST(FormatterEndToEndTest, CaseItemBodySingleSpaceCaseVariants) {
+  static constexpr FormatterTestCase kTestCases[] = {
+      {"function f; casez (x) A:y=1; LONG_ID:y=2; endcase endfunction",
+       "function f;\n"
+       "  casez (x)\n"
+       "    A: y = 1;\n"
+       "    LONG_ID: y = 2;\n"
+       "  endcase\n"
+       "endfunction\n"},
+      {"function f; casex (x) A:; LONG_ID:y=2; default y=3; "
+       "endcase endfunction",
+       "function f;\n"
+       "  casex (x)\n"
+       "    A: ;\n"
+       "    LONG_ID: y = 2;\n"
+       "    default y = 3;\n"
+       "  endcase\n"
+       "endfunction\n"},
+      {"function f; case (y) matches .foo:return 0; .*:return 1; "
+       "endcase endfunction",
+       "function f;\n"
+       "  case (y) matches\n"
+       "    .foo: return 0;\n"
+       "    .*: return 1;\n"
+       "  endcase\n"
+       "endfunction\n"},
+      {"function f; case (x) inside [0:3]:y=1; [4:11]:y=2; "
+       "endcase endfunction",
+       "function f;\n"
+       "  case (x) inside\n"
+       "    [0 : 3]: y = 1;\n"
+       "    [4 : 11]: y = 2;\n"
+       "  endcase\n"
+       "endfunction\n"},
+      {"module m; case (x) A:foo u(); LONG_ID:bar v(); endcase endmodule",
+       "module m;\n"
+       "  case (x)\n"
+       "    A: foo u ();\n"
+       "    LONG_ID: bar v ();\n"
+       "  endcase\n"
+       "endmodule\n"},
+      {"task t; randcase 10:x=1; 1:x=3; endcase endtask",
+       "task t;\n"
+       "  randcase\n"
+       "    10: x = 1;\n"
+       "    1: x = 3;\n"
+       "  endcase\n"
+       "endtask\n"},
+      {"function f; case(x) A:begin y=1; end \n// comment\n"
+       "LONG_ID: y=2; default: y=3; endcase endfunction",
+       "function f;\n"
+       "  case (x)\n"
+       "    A: begin\n"
+       "      y = 1;\n"
+       "    end\n"
+       "    // comment\n"
+       "    LONG_ID: y = 2;\n"
+       "    default: y = 3;\n"
+       "  endcase\n"
+       "endfunction\n"},
+  };
+  FormatStyle style;
+  style.case_item_body_single_space = true;
+  style.case_items_alignment = AlignmentPolicy::kAlign;
+  RunFormatterTestCases(style, kTestCases);
+}
+
+TEST(FormatterEndToEndTest, CaseItemBodySingleSpaceDisabledGroup) {
+  static constexpr FormatterTestCase kTestCases[] = {
+      {"module m;\n"
+       "  initial begin\n"
+       "    a = 1;\n"
+       "    long_id = 2;\n"
+       "    case (x)\n"
+       "      A:   y=1;\n"
+       "      // verilog_format: off\n"
+       "      LONG_ID:      y=2;\n"
+       "      // verilog_format: on\n"
+       "      default:     ;\n"
+       "\n"
+       "      C:    y=3;\n"
+       "      DDDD: y=4;\n"
+       "    endcase\n"
+       "  end\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial begin\n"
+       "    a       = 1;\n"
+       "    long_id = 2;\n"
+       "    case (x)\n"
+       "      A:   y=1;\n"
+       "      // verilog_format: off\n"
+       "      LONG_ID:      y=2;\n"
+       "      // verilog_format: on\n"
+       "      default:     ;\n"
+       "\n"
+       "      C: y = 3;\n"
+       "      DDDD: y = 4;\n"
+       "    endcase\n"
+       "  end\n"
+       "endmodule\n"},
+  };
+  FormatStyle style;
+  style.case_item_body_single_space = true;
+  style.case_items_alignment = AlignmentPolicy::kAlign;
+  style.assignment_statement_alignment = AlignmentPolicy::kAlign;
+  RunFormatterTestCases(style, kTestCases);
+}
+
 TEST(FormatterEndToEndTest, AlignmentGroupBoundaryNone) {
   // Default behavior: separator comments and blank lines do NOT break groups.
   static constexpr FormatterTestCase kTestCases[] = {
