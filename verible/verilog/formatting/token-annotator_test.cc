@@ -4871,6 +4871,102 @@ TEST(TokenAnnotatorTest, AnnotateFormattingWithContextTest) {
   }
 }  // NOLINT(readability/fn_size)
 
+TEST(TokenAnnotatorTest, NamedBlockColonSpacing) {
+  const struct {
+    verible::TokenInfo left;
+    InitializedSyntaxTreeContext left_context;
+    InitializedSyntaxTreeContext right_context;
+    int compact_spaces;
+    int legacy_spaces;
+  } cases[] = {
+      {{TK_begin, "begin"},
+       {NodeEnum::kBegin},
+       {NodeEnum::kBegin, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_end, "end"},
+       {NodeEnum::kEnd},
+       {NodeEnum::kEnd, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_fork, "fork"},
+       {NodeEnum::kParBlock},
+       {NodeEnum::kParBlock, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_join, "join"},
+       {NodeEnum::kParBlock},
+       {NodeEnum::kParBlock, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_join_any, "join_any"},
+       {NodeEnum::kParBlock},
+       {NodeEnum::kParBlock, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_join_none, "join_none"},
+       {NodeEnum::kParBlock},
+       {NodeEnum::kParBlock, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_endmodule, "endmodule"},
+       {NodeEnum::kModuleDeclaration},
+       {NodeEnum::kModuleDeclaration, NodeEnum::kLabel},
+       0,
+       1},
+      {{TK_endfunction, "endfunction"},
+       {NodeEnum::kFunctionDeclaration},
+       {NodeEnum::kFunctionDeclaration, NodeEnum::kFunctionEndlabel},
+       0,
+       1},
+      {{TK_endfunction, "endfunction"},
+       {NodeEnum::kClassConstructor},
+       {NodeEnum::kClassConstructor, NodeEnum::kEndNew},
+       0,
+       1},
+      {{TK_endsequence, "endsequence"},
+       {NodeEnum::kSequenceDeclaration},
+       {NodeEnum::kSequenceDeclaration, NodeEnum::kLabel},
+       0,
+       1},
+      {{SymbolIdentifier, "name"},
+       {NodeEnum::kBegin, NodeEnum::kLabel},
+       {NodeEnum::kBegin, NodeEnum::kLabel},
+       1,
+       1},
+      {{SymbolIdentifier, "name"},
+       {NodeEnum::kLabeledStatement},
+       {NodeEnum::kLabeledStatement},
+       1,
+       1},
+      {{TK_DecNumber, "0"}, {NodeEnum::kCaseItem}, {NodeEnum::kCaseItem}, 0, 0},
+      {{SymbolIdentifier, "a"},
+       {NodeEnum::kConditionExpression},
+       {NodeEnum::kConditionExpression},
+       1,
+       1},
+  };
+  const verible::TokenInfo colon(':', ":");
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.left);
+    for (const bool space_before_colon : {false, true}) {
+      FormatStyle style;
+      style.space_before_named_block_colon = space_before_colon;
+      PreFormatToken left(&test_case.left);
+      PreFormatToken right(&colon);
+      left.format_token_enum =
+          GetFormatTokenType(static_cast<verilog_tokentype>(left.TokenEnum()));
+      right.format_token_enum =
+          GetFormatTokenType(static_cast<verilog_tokentype>(right.TokenEnum()));
+      AnnotateFormatToken(style, left, &right, test_case.left_context,
+                          test_case.right_context);
+      EXPECT_EQ(right.before.spaces_required, space_before_colon
+                                                  ? test_case.legacy_spaces
+                                                  : test_case.compact_spaces);
+    }
+  }
+}
+
 struct OriginalSpacingSensitiveTestCase {
   FormatStyle style;
 

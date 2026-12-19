@@ -147,6 +147,11 @@ ABSL_FLAG(bool, class_parameter_space, false,
           "matching the convention used for IEEE parameterized class "
           "instantiations, e.g. \"type#(params...)::method(...)\".");
 
+ABSL_FLAG(bool, space_before_named_block_colon, true,
+          "Insert a space before the colon in named block and declaration "
+          "end labels, e.g. \"begin : label\", \"join : label\" and "
+          "\"endmodule : m\". If false, omit the space before the colon.");
+
 ABSL_FLAG(bool, wrap_end_else_clauses, false,
           "Split end and else keywords into separate lines");
 
@@ -205,6 +210,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(expand_coverpoints);
   STYLE_FROM_FLAG(compact_indexing_and_selections);
   STYLE_FROM_FLAG(class_parameter_space);
+  STYLE_FROM_FLAG(space_before_named_block_colon);
   STYLE_FROM_FLAG(wrap_end_else_clauses);
   STYLE_FROM_FLAG(alignment_group_boundary);
 

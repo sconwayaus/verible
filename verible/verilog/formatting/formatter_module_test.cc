@@ -3055,6 +3055,136 @@ TEST(FormatterEndToEndTest, ModuleFormatterTestCases) {
   RunFormatterTestCases40(kModuleFormatterTestCases);
 }
 
+TEST(FormatterEndToEndTest, NamedBlockColonSpacing) {
+  static constexpr char kSpaced[] =
+      "module m;\n"
+      "  if (1) begin : gen\n"
+      "  end : gen\n"
+      "  initial begin : outer\n"
+      "    if (1) begin : inner\n"
+      "    end : inner\n"
+      "    case (sel)\n"
+      "      0: begin : case_body\n"
+      "        y = sel ? a : b;\n"
+      "      end : case_body\n"
+      "    endcase\n"
+      "    prefix : begin\n"
+      "      y = x[1:0];\n"
+      "    end\n"
+      "    fork : one\n"
+      "      a = 1;\n"
+      "    join : one\n"
+      "    fork : two\n"
+      "      a = 2;\n"
+      "    join_any : two\n"
+      "    fork : three\n"
+      "      a = 3;\n"
+      "    join_none : three\n"
+      "  end : outer\n"
+      "endmodule : m\n";
+  static constexpr char kCompact[] =
+      "module m;\n"
+      "  if (1) begin: gen\n"
+      "  end: gen\n"
+      "  initial begin: outer\n"
+      "    if (1) begin: inner\n"
+      "    end: inner\n"
+      "    case (sel)\n"
+      "      0: begin: case_body\n"
+      "        y = sel ? a : b;\n"
+      "      end: case_body\n"
+      "    endcase\n"
+      "    prefix : begin\n"
+      "      y = x[1:0];\n"
+      "    end\n"
+      "    fork: one\n"
+      "      a = 1;\n"
+      "    join: one\n"
+      "    fork: two\n"
+      "      a = 2;\n"
+      "    join_any: two\n"
+      "    fork: three\n"
+      "      a = 3;\n"
+      "    join_none: three\n"
+      "  end: outer\n"
+      "endmodule: m\n";
+  const FormatterTestCase spaced[] = {{kCompact, kSpaced}, {kSpaced, kSpaced}};
+  const FormatterTestCase compact[] = {{kSpaced, kCompact},
+                                       {kCompact, kCompact}};
+  FormatStyle style;
+  RunFormatterTestCases(style, spaced);
+  style.space_before_named_block_colon = false;
+  RunFormatterTestCases(style, compact);
+}
+
+TEST(FormatterEndToEndTest, DeclarationEndLabelColonSpacing) {
+  static constexpr char kSpaced[] =
+      "package p;\n"
+      "  class c;\n"
+      "    function new();\n"
+      "    endfunction : new\n"
+      "    function void f();\n"
+      "    endfunction : f\n"
+      "    task t;\n"
+      "    endtask : t\n"
+      "  endclass : c\n"
+      "endpackage : p\n"
+      "interface i;\n"
+      "endinterface : i\n"
+      "program pr;\n"
+      "endprogram : pr\n";
+  static constexpr char kCompact[] =
+      "package p;\n"
+      "  class c;\n"
+      "    function new();\n"
+      "    endfunction: new\n"
+      "    function void f();\n"
+      "    endfunction: f\n"
+      "    task t;\n"
+      "    endtask: t\n"
+      "  endclass: c\n"
+      "endpackage: p\n"
+      "interface i;\n"
+      "endinterface: i\n"
+      "program pr;\n"
+      "endprogram: pr\n";
+  const FormatterTestCase spaced[] = {{kCompact, kSpaced}, {kSpaced, kSpaced}};
+  const FormatterTestCase compact[] = {{kSpaced, kCompact},
+                                       {kCompact, kCompact}};
+  FormatStyle style;
+  RunFormatterTestCases(style, spaced);
+  style.space_before_named_block_colon = false;
+  RunFormatterTestCases(style, compact);
+}
+
+TEST(FormatterEndToEndTest, NamedBlockColonSpacingWithComments) {
+  const FormatterTestCase cases[] = {{
+      "module m;\n"
+      "initial begin /* block */ : outer\n"
+      "begin : \\escaped.label\n"
+      "end : \\escaped.label\n"
+      "// verilog_format: off\n"
+      "begin   : untouched\n"
+      "end:untouched\n"
+      "// verilog_format: on\n"
+      "end : outer\n"
+      "endmodule\n",
+      "module m;\n"
+      "  initial begin  /* block */ : outer\n"
+      "    begin: \\escaped.label\n"
+      "    end: \\escaped.label\n"
+      "    // verilog_format: off\n"
+      "begin   : untouched\n"
+      "end:untouched\n"
+      "// verilog_format: on\n"
+      "  end: outer\n"
+      "endmodule\n",
+  }};
+  FormatStyle style;
+  style.space_before_named_block_colon = false;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, TernaryInsideSubscriptExpression_issue2597) {
   static constexpr FormatterTestCase kTestCases[] = {
       // Outside subscript

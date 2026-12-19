@@ -84,6 +84,10 @@ To pipe from stdin, use '-' as <file>.
     --port_declarations_right_align_unpacked_dimensions (If true, unpacked
       dimensions in contexts with enabled alignment are aligned to the right.);
       default: false;
+    --space_before_named_block_colon (Insert a space before the colon in
+      named block and declaration end labels, e.g. "begin : label",
+      "join : label" and "endmodule : m". If false, omit the space before
+      the colon.); default: true;
     --struct_union_members_alignment (Format struct/union members:
       {align,flush-left,preserve,infer}); default: infer;
     --try_wrap_long_lines (If true, let the formatter attempt to optimize line
