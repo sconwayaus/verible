@@ -44,6 +44,20 @@ To pipe from stdin, use '-' as <file>.
     --assignment_statement_alignment (Format various assignments in
       module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
+    --blank_line_between_design_units (Insert a blank line between design units.);
+      default: false;
+    --blank_line_between_instances (Insert a blank line between module instance
+      declarations.); default: false;
+    --blank_line_between_procedural_blocks (Insert a blank line between
+      procedural blocks.); default: false;
+    --blank_line_between_subprograms (Insert a blank line between function and
+      task declarations.); default: false;
+    --blank_line_between_typedefs (Insert a blank line between typedef
+      declarations.); default: false;
+    --blank_line_between_modports (Insert a blank line between modport
+      declarations.); default: false;
+    --blank_line_between_declarations_and_statements (Insert a blank line between
+      declaration and implementation sections.); default: false;
     --case_items_alignment (Format case items:
       {align,flush-left,preserve,infer}); default: infer;
     --class_member_variable_alignment (Format class member variables:
@@ -645,6 +659,28 @@ logic [7:0] count;
 ```
 
 This applies to module items, statements, and class items.
+
+### Section spacing
+
+The seven `--blank_line_between_*` Boolean options are independent and default
+to `false`. Enable them to insert an empty line between adjacent items in the
+same enclosing scope.
+
+| Option | Boundary |
+| --- | --- |
+| `--blank_line_between_design_units` | Modules, interfaces, programs, packages and classes |
+| `--blank_line_between_instances` | Separate module instantiation declarations (comma-separated instance lists stay together) |
+| `--blank_line_between_procedural_blocks` | `always` (including `always_comb`, `always_ff` and `always_latch`), `initial` and `final` blocks |
+| `--blank_line_between_subprograms` | Functions, tasks and class constructors, including method prototypes |
+| `--blank_line_between_typedefs` | Consecutive `typedef` declarations |
+| `--blank_line_between_modports` | Consecutive modport declarations |
+| `--blank_line_between_declarations_and_statements` | Changes between parameter/import, typedef, data declaration, modport, subprogram, instance, procedural block, continuous assignment, clocking, constraint, covergroup and executable statement sections |
+
+Existing blank lines are preserved. Trailing comments stay with the preceding
+item, and leading comments and attributes stay with the following item.
+Preprocessor directives form boundaries, so spacing is applied within each
+conditional branch. The options respect disabled formatting ranges and the
+selected line terminator.
 
 ## Failsafe Behavior
 

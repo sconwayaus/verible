@@ -3567,6 +3567,211 @@ endmodule
   }
 }
 
+TEST(FormatterEndToEndTest, IndependentSectionSpacingOptions) {
+  struct TestCase {
+    bool FormatStyle::*option;
+    std::string_view input;
+    std::string_view legacy;
+    std::string_view spaced;
+  };
+  static constexpr TestCase kCases[] = {
+      {&FormatStyle::blank_line_between_design_units,
+       "package p; class a; endclass class b; endclass endpackage "
+       "module m; endmodule interface i; endinterface",
+       "package p;\n  class a;\n  endclass\n  class b;\n  endclass\n"
+       "endpackage\nmodule m;\nendmodule\ninterface i;\nendinterface\n",
+       "package p;\n  class a;\n  endclass\n\n  class b;\n  endclass\n"
+       "endpackage\n\nmodule m;\nendmodule\n\ninterface i;\nendinterface\n"},
+      {&FormatStyle::blank_line_between_instances,
+       "module m; int x; leaf u(); leaf v(); leaf w(); endmodule",
+       "module m;\n  int x;\n  leaf u ();\n  leaf v ();\n  leaf w "
+       "();\nendmodule\n",
+       "module m;\n  int x;\n  leaf u ();\n\n  leaf v ();\n\n  leaf w "
+       "();\nendmodule\n"},
+      {&FormatStyle::blank_line_between_instances,
+       "module m; leaf u(), v(); leaf w(); endmodule",
+       "module m;\n  leaf u (), v ();\n  leaf w ();\nendmodule\n",
+       "module m;\n  leaf u (), v ();\n\n  leaf w ();\nendmodule\n"},
+      {&FormatStyle::blank_line_between_procedural_blocks,
+       "module m; int x; initial x=0; always_comb x=1; final x=2; endmodule",
+       "module m;\n  int x;\n  initial x = 0;\n  always_comb x = 1;\n"
+       "  final x = 2;\nendmodule\n",
+       "module m;\n  int x;\n  initial x = 0;\n\n  always_comb x = 1;\n"
+       "\n  final x = 2;\nendmodule\n"},
+      {&FormatStyle::blank_line_between_subprograms,
+       "package p; int x; function void f(); endfunction task t(); endtask "
+       "endpackage",
+       "package p;\n  int x;\n  function void f();\n  endfunction\n"
+       "  task t();\n  endtask\nendpackage\n",
+       "package p;\n  int x;\n  function void f();\n  endfunction\n\n"
+       "  task t();\n  endtask\nendpackage\n"},
+      {&FormatStyle::blank_line_between_typedefs,
+       "package p; typedef int a; typedef int b; int x; endpackage",
+       "package p;\n  typedef int a;\n  typedef int b;\n  int x;\nendpackage\n",
+       "package p;\n  typedef int a;\n\n  typedef int b;\n  int "
+       "x;\nendpackage\n"},
+      {&FormatStyle::blank_line_between_modports,
+       "interface i; logic a; modport p(input a); modport q(output a); "
+       "endinterface",
+       "interface i;\n  logic a;\n  modport p(input a);\n  modport q(output "
+       "a);\nendinterface\n",
+       "interface i;\n  logic a;\n  modport p(input a);\n\n  modport q(output "
+       "a);\nendinterface\n"},
+      {&FormatStyle::blank_line_between_declarations_and_statements,
+       "module m; parameter int W=1; typedef int t; t x; leaf u(); leaf v(); "
+       "initial begin int y; y=1; y=2; end assign x=1; endmodule",
+       "module m;\n  parameter int W = 1;\n  typedef int t;\n  t x;\n"
+       "  leaf u ();\n  leaf v ();\n  initial begin\n    int y;\n    y = 1;\n"
+       "    y = 2;\n  end\n  assign x = 1;\nendmodule\n",
+       "module m;\n  parameter int W = 1;\n\n  typedef int t;\n\n  t x;\n"
+       "\n  leaf u ();\n  leaf v ();\n\n  initial begin\n    int y;\n\n    y = "
+       "1;\n"
+       "    y = 2;\n  end\n\n  assign x = 1;\nendmodule\n"},
+  };
+  for (const auto &test : kCases) {
+    FormatStyle style;
+    style.indentation_spaces = 2;
+    const FormatterTestCase legacy[] = {{test.input, test.legacy}};
+    RunFormatterTestCases(style, legacy);
+    style.*test.option = true;
+    const FormatterTestCase spaced[] = {{test.input, test.spaced}};
+    RunFormatterTestCases(style, spaced);
+  }
+}
+
+TEST(FormatterEndToEndTest, SectionSpacingCommentsAndDirectives) {
+  constexpr FormatterTestCase kCases[] = {
+      {"module m;\n"
+       "  initial x = 0;  // trailing\n"
+       "                  // continuation\n"
+       "  // documentation\n"
+       "  /** more documentation */\n"
+       "  initial x = 1;\n"
+       "\n\n"
+       "  initial x = 2;\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial x = 0;  // trailing\n"
+       "                  // continuation\n"
+       "\n"
+       "  // documentation\n"
+       "  /** more documentation */\n"
+       "  initial x = 1;\n"
+       "\n\n"
+       "  initial x = 2;\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "  initial x = 0;\n"
+       "  (* keep = 1 *) initial x = 1;\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial x = 0;\n\n"
+       "  (* keep = 1 *) initial x = 1;\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "  initial x = 0;\n"
+       "`ifdef A\n"
+       "  initial x = 1;\n"
+       "  initial x = 2;\n"
+       "`else\n"
+       "  initial x = 3;\n"
+       "  initial x = 4;\n"
+       "`endif\n"
+       "  initial x = 5;\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial x = 0;\n"
+       "`ifdef A\n"
+       "  initial x = 1;\n\n"
+       "  initial x = 2;\n"
+       "`else\n"
+       "  initial x = 3;\n\n"
+       "  initial x = 4;\n"
+       "`endif\n"
+       "  initial x = 5;\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "  initial x = 0;\n"
+       "  // verilog_format: off\n"
+       "  initial x=1;\n"
+       "  initial x=2;\n"
+       "  // verilog_format: on\n"
+       "  initial x = 3;\n"
+       "  initial x = 4;\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial x = 0;\n"
+       "  // verilog_format: off\n"
+       "  initial x=1;\n"
+       "  initial x=2;\n"
+       "  // verilog_format: on\n"
+       "  initial x = 3;\n\n"
+       "  initial x = 4;\n"
+       "endmodule\n"},
+      {"module m;\r\n  initial x = 0;\r\n  initial x = 1;\r\nendmodule\r\n",
+       "module m;\r\n  initial x = 0;\r\n\r\n  initial x = "
+       "1;\r\nendmodule\r\n"},
+  };
+  FormatStyle style;
+  style.blank_line_between_procedural_blocks = true;
+  style.line_terminator = verible::LineTerminatorOptionStyle::kAuto;
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterEndToEndTest, SectionSpacingSelectedLines) {
+  constexpr std::string_view kInput =
+      "module m;\n"
+      "  initial x = 0;\n"
+      "  initial x = 1;\n"
+      "  initial x = 2;\n"
+      "endmodule\n";
+  FormatStyle style;
+  style.blank_line_between_procedural_blocks = true;
+  std::ostringstream output;
+  EXPECT_OK(FormatVerilog(kInput, "<filename>", style, output, {{2, 4}}));
+  EXPECT_EQ(output.str(),
+            "module m;\n"
+            "  initial x = 0;\n\n"
+            "  initial x = 1;\n"
+            "  initial x = 2;\n"
+            "endmodule\n");
+}
+
+TEST(FormatterEndToEndTest, SectionSpacingAcrossCategories) {
+  constexpr FormatterTestCase kCases[] = {
+      {"interface i;\n  logic a;\n  modport p(input a);\n"
+       "  modport q(output a);\nendinterface\n",
+       "interface i;\n  logic a;\n\n  modport p(input a);\n\n"
+       "  modport q(output a);\nendinterface\n"},
+      {"class c;\n  int x;\n  function new();\n    x = 0;\n  endfunction\n"
+       "  function void f();\n    int y;\n    y = x;\n  "
+       "endfunction\nendclass\n",
+       "class c;\n  int x;\n\n  function new();\n    x = 0;\n  endfunction\n\n"
+       "  function void f();\n    int y;\n\n    y = x;\n  "
+       "endfunction\nendclass\n"},
+      {"module m;\n  if (1) begin : g\n    leaf u();\n    leaf v();\n  "
+       "end\nendmodule\n",
+       "module m;\n  if (1) begin : g\n    leaf u ();\n\n    leaf v ();\n  "
+       "end\nendmodule\n"},
+      {"class c;\n  rand int x;\n  constraint legal {x > 0;}\nendclass\n",
+       "class c;\n  rand int x;\n\n  constraint legal {x > 0;}\nendclass\n"},
+      {"module m;\n  covergroup cg;\n    coverpoint a;\n  endgroup\n"
+       "  cg cov = new();\nendmodule\n",
+       "module m;\n  covergroup cg;\n    coverpoint a;\n  endgroup\n\n"
+       "  cg cov = new();\nendmodule\n"},
+      {"interface i;\n  logic a;\n  clocking cb @(posedge a);\n"
+       "    input a;\n  endclocking\nendinterface\n",
+       "interface i;\n  logic a;\n\n  clocking cb @(posedge a);\n"
+       "    input a;\n  endclocking\nendinterface\n"},
+  };
+  FormatStyle style;
+  style.blank_line_between_declarations_and_statements = true;
+  style.blank_line_between_instances = true;
+  style.blank_line_between_modports = true;
+  style.blank_line_between_subprograms = true;
+  RunFormatterTestCases(style, kCases);
+}
+
 TEST(FormatterEndToEndTest, TimeunitsDeclarations) {
   static constexpr FormatterTestCase kTestCases[] = {
       // Top-level timeunit and timeprecision stay on separate lines.

@@ -21,6 +21,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -41,6 +42,8 @@
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/position.h"
 #include "verible/common/strings/range.h"
+#include "verible/common/text/concrete-syntax-leaf.h"
+#include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/line-terminator.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/text-structure.h"
@@ -63,6 +66,7 @@
 #include "verible/verilog/formatting/format-style.h"
 #include "verible/verilog/formatting/token-annotator.h"
 #include "verible/verilog/formatting/tree-unwrapper.h"
+#include "verible/verilog/parser/verilog-token-classifications.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
 
@@ -111,6 +115,9 @@ class Formatter {
 
   // Ranges of text where formatter is disabled (by comment directives).
   ByteOffsetSet disabled_ranges_;
+
+  // Original token offsets at which an empty line should be emitted.
+  std::set<int> blank_line_offsets_;
 
   // Set of formatted lines, populated by calling Format().
   std::vector<verible::FormattedExcerpt> formatted_lines_;
@@ -641,6 +648,215 @@ static void DisableSyntaxBasedRanges(ByteOffsetSet *disabled_ranges,
   **/
 }
 
+// Section boundaries are meaningful only between siblings in a declaration or
+// statement list. Classify the whole item, not tokens nested inside it.
+enum class SectionKind {
+  kOther,
+  kDesignUnit,
+  kInstance,
+  kProceduralBlock,
+  kSubprogram,
+  kTypedef,
+  kModport,
+  kParameterOrImport,
+  kDataDeclaration,
+  kContinuousAssignment,
+  kClocking,
+  kConstraint,
+  kCovergroup,
+  kStatement,
+};
+
+static SectionKind ClassifySection(const verible::Symbol &symbol,
+                                   bool statement_list) {
+  if (symbol.Kind() == verible::SymbolKind::kNode) {
+    switch (static_cast<NodeEnum>(symbol.Tag().tag)) {
+      case NodeEnum::kModuleDeclaration:
+      case NodeEnum::kMacroModuleDeclaration:
+      case NodeEnum::kInterfaceDeclaration:
+      case NodeEnum::kProgramDeclaration:
+      case NodeEnum::kPackageDeclaration:
+      case NodeEnum::kClassDeclaration:
+      case NodeEnum::kInterfaceClassDeclaration:
+        return SectionKind::kDesignUnit;
+      case NodeEnum::kDataDeclaration: {
+        const auto *instances = GetInstanceListFromDataDeclaration(symbol);
+        if (instances && !FindAllGateInstances(*instances).empty()) {
+          return SectionKind::kInstance;
+        }
+        return SectionKind::kDataDeclaration;
+      }
+      case NodeEnum::kAlwaysStatement:
+      case NodeEnum::kInitialStatement:
+      case NodeEnum::kFinalStatement:
+        return SectionKind::kProceduralBlock;
+      case NodeEnum::kFunctionDeclaration:
+      case NodeEnum::kTaskDeclaration:
+      case NodeEnum::kClassConstructor:
+      case NodeEnum::kForwardDeclaration:
+      case NodeEnum::kInterfaceClassMethod:
+        return SectionKind::kSubprogram;
+      case NodeEnum::kTypeDeclaration:
+        return SectionKind::kTypedef;
+      case NodeEnum::kModportDeclaration:
+        return SectionKind::kModport;
+      case NodeEnum::kParamDeclaration:
+      case NodeEnum::kPackageImportDeclaration:
+      case NodeEnum::kPackageExportDeclaration:
+        return SectionKind::kParameterOrImport;
+      case NodeEnum::kNetDeclaration:
+      case NodeEnum::kNetTypeDeclaration:
+      case NodeEnum::kModulePortDeclaration:
+      case NodeEnum::kTFPortDeclaration:
+      case NodeEnum::kGenvarDeclaration:
+      case NodeEnum::kLetDeclaration:
+        return SectionKind::kDataDeclaration;
+      case NodeEnum::kContinuousAssignmentStatement:
+        return SectionKind::kContinuousAssignment;
+      case NodeEnum::kClockingDeclaration:
+        return SectionKind::kClocking;
+      case NodeEnum::kConstraintDeclaration:
+        return SectionKind::kConstraint;
+      case NodeEnum::kCovergroupDeclaration:
+        return SectionKind::kCovergroup;
+      case NodeEnum::kMacroCall:
+      case NodeEnum::kMacroGenericItem:
+        return SectionKind::kOther;
+      default:
+        break;
+    }
+  }
+  if (statement_list) {
+    const auto *first = verible::GetLeftmostLeaf(symbol);
+    if (first && !IsPreprocessorKeyword(static_cast<verilog_tokentype>(
+                     first->get().token_enum()))) {
+      return SectionKind::kStatement;
+    }
+  }
+  return SectionKind::kOther;
+}
+
+static bool NeedsSectionBlankLine(SectionKind previous, SectionKind next,
+                                  const FormatStyle &style) {
+  if (previous == SectionKind::kOther || next == SectionKind::kOther) {
+    return false;
+  }
+  if (previous != next) {
+    return style.blank_line_between_declarations_and_statements &&
+           previous != SectionKind::kDesignUnit &&
+           next != SectionKind::kDesignUnit;
+  }
+  switch (next) {
+    case SectionKind::kDesignUnit:
+      return style.blank_line_between_design_units;
+    case SectionKind::kInstance:
+      return style.blank_line_between_instances;
+    case SectionKind::kProceduralBlock:
+      return style.blank_line_between_procedural_blocks;
+    case SectionKind::kSubprogram:
+      return style.blank_line_between_subprograms;
+    case SectionKind::kTypedef:
+      return style.blank_line_between_typedefs;
+    case SectionKind::kModport:
+      return style.blank_line_between_modports;
+    default:
+      return false;
+  }
+}
+
+// Locate the line that starts the next section. Trailing comments belong to
+// the preceding item; standalone comments and attributes introduce the next
+// item. Existing blank lines anywhere in the boundary already separate it.
+static void AddSectionBoundary(const verible::Symbol &previous,
+                               const verible::Symbol &next,
+                               const verible::TextStructureView &text_structure,
+                               const ByteOffsetSet &disabled_ranges,
+                               std::set<int> *blank_line_offsets) {
+  const auto *left = verible::GetRightmostLeaf(previous);
+  const auto *right = verible::GetLeftmostLeaf(next);
+  if (!left || !right) return;
+  const auto text = text_structure.Contents();
+  const int begin = left->get().right(text);
+  const int end = right->get().left(text);
+  if (begin > end) return;
+
+  // Do not modify boundaries that overlap a disabled range or selected-line
+  // edge, including either of the adjacent tokens.
+  const auto disabled = disabled_ranges.LowerBound(begin - 1);
+  if (disabled != disabled_ranges.end() && disabled->first <= end) return;
+
+  const auto &tokens = text_structure.TokenStream();
+  auto token =
+      std::lower_bound(tokens.begin(), tokens.end(), begin,
+                       [text](const verible::TokenInfo &t, int offset) {
+                         return t.left(text) < offset;
+                       });
+  int last_end = begin;
+  int offset = end;
+  bool leading = false;
+  for (; token != tokens.end() && token->left(text) < end; ++token) {
+    const auto kind = static_cast<verilog_tokentype>(token->token_enum());
+    if (IsWhitespace(kind)) continue;
+    // A directive or another unrepresented token is a section boundary.
+    if (!IsComment(kind) && kind != TK_ATTRIBUTE) return;
+    const auto gap = text.substr(last_end, token->left(text) - last_end);
+    const auto newlines = std::count(gap.begin(), gap.end(), '\n');
+    if (newlines >= 2) return;
+    if (!leading && (newlines != 0 || kind == TK_ATTRIBUTE)) {
+      offset = token->left(text);
+      leading = true;
+    }
+    last_end = token->right(text);
+  }
+  const auto final_gap = text.substr(last_end, end - last_end);
+  if (std::count(final_gap.begin(), final_gap.end(), '\n') >= 2) return;
+  blank_line_offsets->insert(offset);
+}
+
+static void CollectSectionBoundaries(
+    const verible::Symbol &symbol, const FormatStyle &style,
+    const verible::TextStructureView &text_structure,
+    const ByteOffsetSet &disabled_ranges, std::set<int> *blank_line_offsets) {
+  if (symbol.Kind() != verible::SymbolKind::kNode) return;
+  const auto &node = verible::SymbolCastToNode(symbol);
+  const auto tag = static_cast<NodeEnum>(node.Tag().tag);
+  switch (tag) {
+    case NodeEnum::kDescriptionList:
+    case NodeEnum::kPackageItemList:
+    case NodeEnum::kModuleItemList:
+    case NodeEnum::kGenerateItemList:
+    case NodeEnum::kClassItems:
+    case NodeEnum::kInterfaceClassItemList:
+    case NodeEnum::kStatementList:
+    case NodeEnum::kBlockItemStatementList:
+    case NodeEnum::kFunctionItemList: {
+      const bool statement_list = tag == NodeEnum::kStatementList ||
+                                  tag == NodeEnum::kBlockItemStatementList;
+      const verible::Symbol *previous = nullptr;
+      SectionKind previous_kind = SectionKind::kOther;
+      for (const auto &child : node.children()) {
+        if (!child) continue;
+        const auto kind = ClassifySection(*child, statement_list);
+        if (previous && NeedsSectionBlankLine(previous_kind, kind, style)) {
+          AddSectionBoundary(*previous, *child, text_structure, disabled_ranges,
+                             blank_line_offsets);
+        }
+        previous = child.get();
+        previous_kind = kind;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  for (const auto &child : node.children()) {
+    if (child) {
+      CollectSectionBoundaries(*child, style, text_structure, disabled_ranges,
+                               blank_line_offsets);
+    }
+  }
+}
+
 // Keeps multi-line EOL comments aligned to the same column.
 //
 // When a line containing nothing else than a single EOL comment follows a line
@@ -849,6 +1065,16 @@ Status Formatter::Format(const ExecutionControl &control) {
     // habitually prefer to format themselves.
     if (const auto &root = text_structure_.SyntaxTree()) {
       DisableSyntaxBasedRanges(&disabled_ranges_, *root, style_, full_text);
+      if (style_.blank_line_between_design_units ||
+          style_.blank_line_between_instances ||
+          style_.blank_line_between_procedural_blocks ||
+          style_.blank_line_between_subprograms ||
+          style_.blank_line_between_typedefs ||
+          style_.blank_line_between_modports ||
+          style_.blank_line_between_declarations_and_statements) {
+        CollectSectionBoundaries(*root, style_, text_structure_,
+                                 disabled_ranges_, &blank_line_offsets_);
+      }
     }
 
     // Disable formatting ranges.
@@ -975,12 +1201,22 @@ Status Formatter::Format(const ExecutionControl &control) {
   formatted_lines_.reserve(unwrapped_lines.size());
   ContinuationCommentAligner continuation_comment_aligner(
       text_structure_.GetLineColumnMap(), text_structure_.Contents());
+  bool pending_blank_line = false;
   for (const auto &uwline : unwrapped_lines) {
     // TODO(fangism): Use different formatting strategies depending on
     // uwline.PartitionPolicy().
     if (continuation_comment_aligner.HandleLine(uwline, &formatted_lines_)) {
-    } else if (uwline.PartitionPolicy() ==
-               PartitionPolicyEnum::kAlreadyFormatted) {
+      // Keep a trailing comment's continuation with the preceding section.
+      const int offset = uwline.TokensRange().front().token->left(full_text);
+      pending_blank_line |= blank_line_offsets_.erase(offset) != 0;
+      continue;
+    }
+    if (pending_blank_line && !uwline.IsEmpty()) {
+      blank_line_offsets_.insert(
+          uwline.TokensRange().front().token->left(full_text));
+      pending_blank_line = false;
+    }
+    if (uwline.PartitionPolicy() == PartitionPolicyEnum::kAlreadyFormatted) {
       // For partitions that were successfully aligned, do not search
       // line-wrapping, but instead accept the adjusted padded spacing.
       formatted_lines_.emplace_back(uwline);
@@ -1060,6 +1296,11 @@ void Formatter::Emit(bool include_disabled, std::ostream &stream) const {
                               : line.Tokens().front().token->left(full_text);
     const std::string_view leading_whitespace(
         full_text.substr(position, front_offset - position));
+    if (!line.Tokens().empty() && blank_line_offsets_.contains(front_offset) &&
+        std::count(leading_whitespace.begin(), leading_whitespace.end(), '\n') <
+            2) {
+      verible::EmitLineTerminator(out_terminator, stream);
+    }
     FormatWhitespaceWithDisabledByteRanges(full_text, leading_whitespace,
                                            disabled_ranges_, include_disabled,
                                            stream, out_terminator);

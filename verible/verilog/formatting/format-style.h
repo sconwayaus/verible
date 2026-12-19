@@ -210,6 +210,15 @@ struct FormatStyle : public verible::BasicFormatStyle {
   bool space_before_modport_paren = false;
   bool space_before_instance_paren = true;
 
+  // Insert blank lines at selected section boundaries.
+  bool blank_line_between_design_units = false;
+  bool blank_line_between_instances = false;
+  bool blank_line_between_procedural_blocks = false;
+  bool blank_line_between_subprograms = false;
+  bool blank_line_between_typedefs = false;
+  bool blank_line_between_modports = false;
+  bool blank_line_between_declarations_and_statements = false;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:

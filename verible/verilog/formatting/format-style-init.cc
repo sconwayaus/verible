@@ -254,6 +254,28 @@ ABSL_FLAG(bool, port_declarations_right_align_unpacked_dimensions, false,
           "If true, unpacked dimensions in contexts with enabled alignment are "
           "aligned to the right.");
 
+ABSL_FLAG(bool, blank_line_between_design_units, false,
+          "Insert a blank line between design units.");
+
+ABSL_FLAG(bool, blank_line_between_instances, false,
+          "Insert a blank line between module instance declarations.");
+
+ABSL_FLAG(bool, blank_line_between_procedural_blocks, false,
+          "Insert a blank line between procedural blocks.");
+
+ABSL_FLAG(bool, blank_line_between_subprograms, false,
+          "Insert a blank line between function and task declarations.");
+
+ABSL_FLAG(bool, blank_line_between_typedefs, false,
+          "Insert a blank line between typedef declarations.");
+
+ABSL_FLAG(bool, blank_line_between_modports, false,
+          "Insert a blank line between modport declarations.");
+
+ABSL_FLAG(
+    bool, blank_line_between_declarations_and_statements, false,
+    "Insert a blank line between declaration and implementation sections.");
+
 // -- Deprecated flags. These were typos. Remove after 2022-01-01
 ABSL_RETIRED_FLAG(
     AlignmentPolicy, net_variable_alignment,  //
@@ -320,6 +342,13 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(space_before_modport_paren);
   STYLE_FROM_FLAG(space_before_instance_paren);
   STYLE_FROM_FLAG(alignment_group_boundary);
+  STYLE_FROM_FLAG(blank_line_between_design_units);
+  STYLE_FROM_FLAG(blank_line_between_instances);
+  STYLE_FROM_FLAG(blank_line_between_procedural_blocks);
+  STYLE_FROM_FLAG(blank_line_between_subprograms);
+  STYLE_FROM_FLAG(blank_line_between_typedefs);
+  STYLE_FROM_FLAG(blank_line_between_modports);
+  STYLE_FROM_FLAG(blank_line_between_declarations_and_statements);
 
 #undef STYLE_FROM_FLAG
 }
