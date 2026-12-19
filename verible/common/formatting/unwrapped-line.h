@@ -19,6 +19,7 @@
 #include <functional>
 #include <iosfwd>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "verible/common/formatting/format-token.h"
@@ -226,12 +227,15 @@ class FormattedExcerpt {
   // that is to the left of the first token.
   // Only tokens for which include_token_p() return true are emitted (default:
   // always emit).
+  // token_text returns the token spelling to emit after its leading spacing.
   // TODO(hzeller): instead of "indent" parameter, handle that with the
   // include_token_p() predicate ?
   std::ostream &FormattedText(
       std::ostream &, bool indent,
       const std::function<bool(const TokenInfo &)> &include_token_p =
-          [](const TokenInfo &) { return true; }) const;
+          [](const TokenInfo &) { return true; },
+      const std::function<std::string_view(const TokenInfo &)> &token_text =
+          [](const TokenInfo &token) { return token.text(); }) const;
 
   // Returns formatted code as a string.
   std::string Render() const;

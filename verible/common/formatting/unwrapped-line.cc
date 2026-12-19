@@ -119,7 +119,9 @@ FormattedExcerpt::FormattedExcerpt(const UnwrappedLine &uwline)
 
 std::ostream &FormattedExcerpt::FormattedText(
     std::ostream &stream, bool indent,
-    const std::function<bool(const TokenInfo &)> &include_token_p) const {
+    const std::function<bool(const TokenInfo &)> &include_token_p,
+    const std::function<std::string_view(const TokenInfo &)> &token_text)
+    const {
   if (tokens_.empty()) return stream;
   // Let caller print the preceding/trailing newline.
   if (indent) {
@@ -134,14 +136,16 @@ std::ostream &FormattedExcerpt::FormattedText(
     VLOG(2) << "action: " << front.before.action;
     if (indent && front.before.action == SpacingDecision::kAlign) {
       // When aligning tokens, the first token might be further indented.
-      stream << Spacer(front.before.spaces) << front.token->text();
-    } else {
-      stream << front.token->text();
+      stream << Spacer(front.before.spaces);
     }
+    stream << token_text(*front.token);
   }
   for (const auto &ftoken :
        verible::make_range(tokens_.begin() + 1, tokens_.end())) {
-    if (include_token_p(*ftoken.token)) stream << ftoken;
+    if (include_token_p(*ftoken.token)) {
+      ftoken.FormattedLeadingWhitespace(stream);
+      stream << token_text(*ftoken.token);
+    }
   }
   return stream;
 }

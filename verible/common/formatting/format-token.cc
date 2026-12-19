@@ -161,7 +161,8 @@ std::string_view FormattedToken::OriginalLeadingSpaces() const {
                                     token->text().begin());
 }
 
-std::ostream &FormattedToken::FormattedText(std::ostream &stream) const {
+std::ostream &FormattedToken::FormattedLeadingWhitespace(
+    std::ostream &stream) const {
   switch (before.action) {
     case SpacingDecision::kPreserve: {
       if (before.preserved_space_start != string_view_null_iterator()) {
@@ -183,7 +184,11 @@ std::ostream &FormattedToken::FormattedText(std::ostream &stream) const {
       stream << Spacer(before.spaces);
       break;
   }
-  return stream << token->text();
+  return stream;
+}
+
+std::ostream &FormattedToken::FormattedText(std::ostream &stream) const {
+  return FormattedLeadingWhitespace(stream) << token->text();
 }
 
 std::ostream &operator<<(std::ostream &stream, const FormattedToken &token) {

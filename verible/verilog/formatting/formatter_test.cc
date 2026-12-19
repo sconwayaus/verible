@@ -36,9 +36,9 @@ namespace verilog {
 namespace formatter {
 
 // private, extern function in formatter.cc, directly tested here.
-extern absl::Status VerifyFormatting(
-    const verible::TextStructureView &text_structure,
-    std::string_view formatted_output, std::string_view filename);
+extern absl::Status VerifyFormatting(std::string_view verification_input,
+                                     std::string_view formatted_output,
+                                     std::string_view filename);
 
 namespace {
 
@@ -51,7 +51,8 @@ TEST(VerifyFormattingTest, NoError) {
   const std::unique_ptr<VerilogAnalyzer> analyzer =
       VerilogAnalyzer::AnalyzeAutomaticMode(code, "<file>", kDefaultPreprocess);
   const auto &text_structure = ABSL_DIE_IF_NULL(analyzer)->Data();
-  const auto status = VerifyFormatting(text_structure, code, "<filename>");
+  const auto status =
+      VerifyFormatting(text_structure.Contents(), code, "<filename>");
   EXPECT_OK(status);
 }
 
@@ -62,7 +63,8 @@ TEST(VerifyFormattingTest, LexError) {
       VerilogAnalyzer::AnalyzeAutomaticMode(code, "<file>", kDefaultPreprocess);
   const auto &text_structure = ABSL_DIE_IF_NULL(analyzer)->Data();
   const std::string_view bad_code("1class c;endclass\n");  // lexical error
-  const auto status = VerifyFormatting(text_structure, bad_code, "<filename>");
+  const auto status =
+      VerifyFormatting(text_structure.Contents(), bad_code, "<filename>");
   EXPECT_FALSE(status.ok());
   EXPECT_EQ(status.code(), StatusCode::kDataLoss);
 }
@@ -74,7 +76,8 @@ TEST(VerifyFormattingTest, ParseError) {
       VerilogAnalyzer::AnalyzeAutomaticMode(code, "<file>", kDefaultPreprocess);
   const auto &text_structure = ABSL_DIE_IF_NULL(analyzer)->Data();
   const std::string_view bad_code("classc;endclass\n");  // syntax error
-  const auto status = VerifyFormatting(text_structure, bad_code, "<filename>");
+  const auto status =
+      VerifyFormatting(text_structure.Contents(), bad_code, "<filename>");
   EXPECT_FALSE(status.ok());
   EXPECT_EQ(status.code(), StatusCode::kDataLoss);
 }
@@ -86,8 +89,18 @@ TEST(VerifyFormattingTest, LexicalDifference) {
       VerilogAnalyzer::AnalyzeAutomaticMode(code, "<file>", kDefaultPreprocess);
   const auto &text_structure = ABSL_DIE_IF_NULL(analyzer)->Data();
   const std::string_view bad_code("class c;;endclass\n");  // different tokens
-  const auto status = VerifyFormatting(text_structure, bad_code, "<filename>");
+  const auto status =
+      VerifyFormatting(text_structure.Contents(), bad_code, "<filename>");
   EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.code(), StatusCode::kDataLoss);
+}
+
+// Without an explicitly calculated replacement, even leading whitespace
+// within a block comment is part of its token spelling.
+TEST(VerifyFormattingTest, BlockCommentIndentationDifference) {
+  const auto status =
+      VerifyFormatting("/* text\n * content\n */\n",
+                       "/* text\n  * content\n  */\n", "<filename>");
   EXPECT_EQ(status.code(), StatusCode::kDataLoss);
 }
 

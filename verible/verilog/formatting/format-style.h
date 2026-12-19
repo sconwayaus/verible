@@ -226,6 +226,9 @@ struct FormatStyle : public verible::BasicFormatStyle {
   bool blank_line_between_modports = false;
   bool blank_line_between_declarations_and_statements = false;
 
+  // Shift continuation lines of multiline block comments with the opener.
+  bool reindent_block_comments = false;
+
   // -- Note: When adding new fields, add them in format-style-init.cc
 
   // TODO(fangism): introduce the following knobs:

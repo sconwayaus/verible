@@ -248,6 +248,9 @@ ABSL_FLAG(bool, space_before_modport_paren, false,
           "Insert a space between a modport name and its port list.");
 ABSL_FLAG(bool, space_before_instance_paren, true,
           "Insert a space between an instance name and its port list.");
+ABSL_FLAG(bool, reindent_block_comments, false,
+          "Shift continuation lines of multiline block comments with the "
+          "opener, preserving their relative layout.");
 
 ABSL_FLAG(AlignmentGroupBoundary, alignment_group_boundary,
           AlignmentGroupBoundary::kNone,
@@ -352,6 +355,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(space_before_declaration_paren);
   STYLE_FROM_FLAG(space_before_modport_paren);
   STYLE_FROM_FLAG(space_before_instance_paren);
+  STYLE_FROM_FLAG(reindent_block_comments);
   STYLE_FROM_FLAG(alignment_group_boundary);
   STYLE_FROM_FLAG(blank_line_between_design_units);
   STYLE_FROM_FLAG(blank_line_between_instances);

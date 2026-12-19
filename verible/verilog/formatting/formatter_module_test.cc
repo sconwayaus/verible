@@ -3987,6 +3987,201 @@ TEST(FormatterEndToEndTest, TimeunitsDeclarations) {
   RunFormatterTestCases(style, kTestCases);
 }
 
+TEST(FormatterModuleTest, ReindentBlockComments) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\n"
+       "/* Preserve this block.\n"
+       " * ┌─────┐    ┌─────┐\n"
+       " * │  D  ├───►│  Q  │\n"
+       " * └─────┘    └─────┘\n"
+       " */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* Preserve this block.\n"
+       "     * ┌─────┐    ┌─────┐\n"
+       "     * │  D  ├───►│  Q  │\n"
+       "     * └─────┘    └─────┘\n"
+       "     */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "      /* left shift\n"
+       "        content  \n"
+       "       */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* left shift\n"
+       "      content  \n"
+       "     */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "/* first\n"
+       " * content\n"
+       " */\n"
+       "      /* second\n"
+       "       * content\n"
+       "       */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* first\n"
+       "     * content\n"
+       "     */\n"
+       "    /* second\n"
+       "     * content\n"
+       "     */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "/* tabs and blank lines\n"
+       " \t* detail\n"
+       " \t\n"
+       "\n"
+       "\t */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* tabs and blank lines\n"
+       "        * detail\n"
+       " \t\n"
+       "\n"
+       "         */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "\t/* already at column four\n"
+       "\t * detail\n"
+       "\t */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* already at column four\n"
+       "\t * detail\n"
+       "\t */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "/* CRLF\r\n"
+       " * detail\r\n"
+       " */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* CRLF\r\n"
+       "     * detail\r\n"
+       "     */\n"
+       "endmodule\n"},
+      {"`define FOO(a) a\n"
+       "module m;\n"
+       "initial $display(`FOO(1 /* comment\n"
+       " * content\n"
+       " */ + 2));\n"
+       "endmodule\n",
+       "`define FOO(a) a\n"
+       "module m;\n"
+       "    initial $display(`FOO(1  /* comment\n"
+       " * content\n"
+       " */ + 2));\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "wire a; /* inline\n"
+       "         * detail\n"
+       "         */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    wire a;  /* inline\n"
+       "              * detail\n"
+       "              */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "        /* cannot shift uniformly\n"
+       " * detail\n"
+       "         */\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* cannot shift uniformly\n"
+       " * detail\n"
+       "         */\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "/* one line */\n"
+       "// unchanged comment spelling\n"
+       "endmodule\n",
+       "module m;\n"
+       "    /* one line */\n"
+       "    // unchanged comment spelling\n"
+       "endmodule\n"},
+      {"module m;\n"
+       "// verilog_format: off\n"
+       "/* disabled\n"
+       " * content\n"
+       " */\n"
+       "// verilog_format: on\n"
+       "endmodule\n",
+       "module m;\n"
+       "    // verilog_format: off\n"
+       "/* disabled\n"
+       " * content\n"
+       " */\n"
+       "// verilog_format: on\n"
+       "endmodule\n"},
+  };
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.reindent_block_comments = true;
+  RunFormatterTestCases(style, kCases);
+}
+
+// The last line of a multiline comment contributes to the width of the
+// following code. Changing that width after wrapping could prevent convergence.
+TEST(FormatterModuleTest, PreserveBlockCommentBeforeFollowingCode) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\n"
+       "wire /* note\n"
+       " * detail\n"
+       " */ a, b, c, d, e, f;\n"
+       "endmodule\n",
+       "module m;\n"
+       "    wire  /* note\n"
+       " * detail\n"
+       " */ a, b, c, d, e,\n"
+       "        f;\n"
+       "endmodule\n"},
+  };
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.column_limit = 19;
+  style.reindent_block_comments = true;
+  RunFormatterTestCases(style, kCases);
+}
+
+TEST(FormatterModuleTest, ReindentBlockCommentsSelectedLines) {
+  constexpr std::string_view kInput =
+      "module m;\n/* text\n * content\n */\nendmodule\n";
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.reindent_block_comments = true;
+
+  std::ostringstream partial;
+  auto status = FormatVerilog(kInput, "<filename>", style, partial, {{2, 3}});
+  EXPECT_OK(status) << status.message();
+  EXPECT_EQ(partial.str(),
+            "module m;\n    /* text\n * content\n */\nendmodule\n");
+
+  std::ostringstream complete;
+  status = FormatVerilog(kInput, "<filename>", style, complete, {{2, 5}});
+  EXPECT_OK(status) << status.message();
+  EXPECT_EQ(complete.str(),
+            "module m;\n    /* text\n     * content\n     */\nendmodule\n");
+
+  std::string range;
+  status = FormatVerilogRange(kInput, "<filename>", style, &range, {2, 5});
+  EXPECT_OK(status) << status.message();
+  EXPECT_EQ(range, "    /* text\n     * content\n     */\n");
+}
+
+TEST(FormatterModuleTest, ReindentBlockCommentsDisabledByDefault) {
+  static constexpr FormatterTestCase kCases[] = {
+      {"module m;\n/* text\n * content\n */\nendmodule\n",
+       "module m;\n    /* text\n * content\n */\nendmodule\n"},
+  };
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  RunFormatterTestCases(style, kCases);
+}
+
 }  // namespace
 }  // namespace formatter
 }  // namespace verilog

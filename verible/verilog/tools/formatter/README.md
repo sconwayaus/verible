@@ -155,6 +155,9 @@ To pipe from stdin, use '-' as <file>.
       named block and declaration end labels, e.g. "begin : label",
       "join : label" and "endmodule : m". If false, omit the space before
       the colon.); default: true;
+    --reindent_block_comments (Shift continuation lines of multiline block
+      comments with the opener, preserving their relative layout.);
+      default: false;
     --struct_union_members_alignment (Format struct/union members:
       {align,flush-left,preserve,infer}); default: infer;
     --try_wrap_long_lines (If true, let the formatter attempt to optimize line
@@ -252,6 +255,20 @@ As a good practice, include a reason why you choose to disable a section.
 ```
 
 These directives take precedence over `--lines` specifications.
+
+## Reindenting block comments
+
+Enable `--reindent_block_comments` to shift the continuation lines of a
+multiline `/* ... */` comment by the change in its opener's column, including
+comments that begin after other code. The shift preserves relative indentation,
+content, line endings, and whitespace-only lines. Leading tabs in shifted
+lines are expanded to spaces using tab stops of `--indentation_spaces` columns.
+
+The interior is preserved when a uniform left shift would cross column zero,
+when the opener's column is unchanged, or when additional tokens follow the
+closing delimiter on the same line or in the same wrapping partition. Comments
+inside opaque macro tokens and comments that overlap disabled formatting ranges
+are also preserved.
 
 ## Formatting included files
 
@@ -708,7 +725,8 @@ tree to work with.
 Before outputting the formatted result, several properties are checked:
 
 *   **Equivalence**: The output is lexically equivalent to the input, meaning
-    that only whitespaces may have changed, but all other tokens are equal. For
+    that only whitespace between tokens may have changed, along with the
+    exact indentation changes requested by `--reindent_block_comments`. For
     example, if two identifiers accidentally got merged together into one (by
     removing spaces between them), this check would fail. Lexical equivalence
     also implies that the output is still parseable.

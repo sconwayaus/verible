@@ -42,6 +42,7 @@
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/strings/position.h"
 #include "verible/common/strings/range.h"
+#include "verible/common/strings/utf8.h"
 #include "verible/common/text/concrete-syntax-leaf.h"
 #include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/line-terminator.h"
@@ -66,6 +67,7 @@
 #include "verible/verilog/formatting/format-style.h"
 #include "verible/verilog/formatting/token-annotator.h"
 #include "verible/verilog/formatting/tree-unwrapper.h"
+#include "verible/verilog/parser/verilog-lexer.h"
 #include "verible/verilog/parser/verilog-token-classifications.h"
 #include "verible/verilog/parser/verilog-token-enum.h"
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
@@ -103,7 +105,10 @@ class Formatter {
 
   // Outputs all of the FormattedExcerpt lines to stream.
   // If "include_disabled" is false, does not contain the disabled ranges.
-  void Emit(bool include_disabled, std::ostream &stream) const;
+  // If requested, verification_input receives the original source with only
+  // the explicitly permitted token spelling changes applied.
+  void Emit(bool include_disabled, std::ostringstream &stream,
+            std::string *verification_input = nullptr) const;
 
  private:
   // Contains structural information about the code to format, such as
@@ -125,7 +130,7 @@ class Formatter {
 
 // TODO(b/148482625): make this public/re-usable for general content comparison.
 // Not declared in any header, but also used in formatter_test
-extern Status VerifyFormatting(const verible::TextStructureView &text_structure,
+extern Status VerifyFormatting(std::string_view verification_input,
                                std::string_view formatted_output,
                                std::string_view filename) {
   // Verify that the formatted output creates the same lexical
@@ -154,14 +159,11 @@ extern Status VerifyFormatting(const verible::TextStructureView &text_structure,
     // Filter out only whitespaces and compare.
     // First difference will be printed to cerr for debugging.
     std::ostringstream errstream;
-    // Note: text_structure.TokenStream() and reanalyzer->Data().TokenStream()
-    // contain already lexed tokens, so this comparison check is repeating the
-    // work done by the lexers.
-    // Should performance be a concern, we could pass in those tokens to
-    // avoid lexing twice, but for now, using plain strings as an interface
-    // to comparator functions is simpler and more intuitive.
+    // Compare the source strings using the lexer, including unfiltered tokens
+    // such as comments. The source includes any explicitly permitted comment
+    // indentation changes, so token spellings can still be compared exactly.
     // See analysis/verilog_equivalence.cc implementation.
-    if (verilog::FormatEquivalent(text_structure.Contents(), formatted_output,
+    if (verilog::FormatEquivalent(verification_input, formatted_output,
                                   &errstream) != DiffStatus::kEquivalent) {
       return absl::DataLossError(absl::StrCat(
           "Formatted output is lexically different from the input.    "
@@ -266,12 +268,16 @@ absl::Status FormatVerilog(const verible::TextStructureView &text_structure,
 
   // Render formatted text to the output buffer.
   std::ostringstream output_buffer;
-  fmt.Emit(true, output_buffer);
+  std::string verification_input;
+  fmt.Emit(true, output_buffer,
+           style.reindent_block_comments ? &verification_input : nullptr);
   *formatted_text = output_buffer.str();
 
   // For now, unconditionally verify.
-  if (Status verify_status =
-          VerifyFormatting(text_structure, *formatted_text, filename);
+  if (Status verify_status = VerifyFormatting(
+          style.reindent_block_comments ? std::string_view(verification_input)
+                                        : text_structure.Contents(),
+          *formatted_text, filename);
       !verify_status.ok()) {
     return verify_status;
   }
@@ -1273,8 +1279,116 @@ static verible::LineTerminatorStyle DetermineOutputLineTerminator(
   return verible::LineTerminatorStyle::kLF;
 }
 
-void Formatter::Emit(bool include_disabled, std::ostream &stream) const {
+// Measure a physical line in character columns, expanding tabs to stops.
+static int ColumnWithTabs(std::string_view line, int tab_width) {
+  int column = 0;
+  for (auto tab = line.find('\t'); tab != std::string_view::npos;
+       tab = line.find('\t')) {
+    column += verible::utf8_len(line.substr(0, tab));
+    column += tab_width - column % tab_width;
+    line.remove_prefix(tab + 1);
+  }
+  return column + verible::utf8_len(line);
+}
+
+// Shift a block comment by the change in the column of its opener. Only the
+// leading whitespace of continuation lines may change; keep all other bytes.
+static std::string ReindentBlockComment(std::string_view comment,
+                                        std::string_view original_prefix,
+                                        std::string_view formatted_prefix,
+                                        int tab_width) {
+  original_prefix.remove_prefix(original_prefix.find_last_of('\n') + 1);
+  formatted_prefix.remove_prefix(formatted_prefix.find_last_of('\n') + 1);
+  const int delta = ColumnWithTabs(formatted_prefix, tab_width) -
+                    ColumnWithTabs(original_prefix, tab_width);
+  if (delta == 0) return std::string(comment);
+
+  const auto first_newline = comment.find('\n');
+  std::string result(comment.substr(0, first_newline + 1));
+  auto remaining = comment.substr(first_newline + 1);
+  while (!remaining.empty()) {
+    const auto newline = remaining.find('\n');
+    const auto line = remaining.substr(0, newline);
+    const auto content = line.find_first_not_of(" \t");
+    if (content == std::string_view::npos || line.substr(content) == "\r") {
+      result.append(line);
+    } else {
+      const int indentation =
+          ColumnWithTabs(line.substr(0, content), tab_width);
+      // A uniform shift is impossible when a line would cross the left margin.
+      if (indentation + delta < 0) return std::string(comment);
+      result.append(indentation + delta, ' ');
+      result.append(line.substr(content));
+    }
+    if (newline == std::string_view::npos) break;
+    result.push_back('\n');
+    remaining.remove_prefix(newline + 1);
+  }
+  return result;
+}
+
+void Formatter::Emit(bool include_disabled, std::ostringstream &stream,
+                     std::string *verification_input) const {
   const std::string_view full_text(text_structure_.Contents());
+
+  // Only reindent actual block-comment tokens in the raw lexer stream. The
+  // analyzer can expose comments inside otherwise opaque macro arguments.
+  // Keep those macro tokens intact.
+  ByteOffsetSet block_comments;
+  if (style_.reindent_block_comments) {
+    VerilogLexer lexer(full_text);
+    for (auto token = lexer.DoNextToken(); !token.isEOF();
+         token = lexer.DoNextToken()) {
+      if (token.token_enum() == TK_COMMENT_BLOCK) {
+        block_comments.Add({token.left(full_text), token.right(full_text)});
+      }
+    }
+  }
+
+  int verification_position = 0;
+  const verible::TokenInfo *last_token = nullptr;
+  std::string replacement;
+  const auto token_text =
+      [&](const verible::TokenInfo &token) -> std::string_view {
+    const auto text = token.text();
+    if (!style_.reindent_block_comments ||
+        token.token_enum() != TK_COMMENT_BLOCK ||
+        text.find('\n') == std::string_view::npos) {
+      return text;
+    }
+    const int start = token.left(full_text);
+    const int end = token.right(full_text);
+    if (!block_comments.Contains({start, end})) return text;
+    // The wrapping optimizer uses the current width of the last line of a
+    // multiline token. Shifting that line could change its wrapping choices
+    // for following tokens on a second formatting pass. Preserve these
+    // comments, including when the original closing line contains more tokens.
+    const auto closing_line_suffix =
+        full_text.substr(end, full_text.find('\n', end) - end);
+    const bool has_closing_line_suffix = closing_line_suffix.find_first_not_of(
+                                             " \t\r") != std::string_view::npos;
+    if (&token != last_token || has_closing_line_suffix) {
+      return text;
+    }
+    const auto disabled = disabled_ranges_.LowerBound(start);
+    if (disabled != disabled_ranges_.end() && disabled->first < end) {
+      return text;
+    }
+
+    const auto original_prefix = full_text.substr(0, start);
+    replacement = ReindentBlockComment(text, original_prefix, stream.view(),
+                                       std::max(1, style_.indentation_spaces));
+    if (replacement == text) return text;
+
+    if (verification_input != nullptr) {
+      verification_input->append(full_text.substr(
+          verification_position, start - verification_position));
+      verification_input->append(replacement);
+      verification_position = end;
+    }
+    return replacement;
+  };
+
   std::function<bool(const verible::TokenInfo &)> include_token_p;
   if (include_disabled) {
     include_token_p = [](const verible::TokenInfo &) { return true; };
@@ -1310,8 +1424,9 @@ void Formatter::Emit(bool include_disabled, std::ostream &stream) const {
     // the left-indentation for this line should be suppressed to avoid
     // being printed twice.
     if (!line.Tokens().empty()) {
+      last_token = line.Tokens().back().token;
       line.FormattedText(stream, !disabled_ranges_.Contains(front_offset),
-                         include_token_p);
+                         include_token_p, token_text);
       position = line.Tokens().back().token->right(full_text);
     }
   }
@@ -1321,6 +1436,9 @@ void Formatter::Emit(bool include_disabled, std::ostream &stream) const {
   FormatWhitespaceWithDisabledByteRanges(full_text, trailing_whitespace,
                                          disabled_ranges_, include_disabled,
                                          stream, out_terminator);
+  if (verification_input != nullptr) {
+    verification_input->append(full_text.substr(verification_position));
+  }
 }
 
 }  // namespace formatter

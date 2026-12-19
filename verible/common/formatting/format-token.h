@@ -229,6 +229,9 @@ struct FormattedToken {
   // Reconstructs the original spacing that preceded this token.
   std::string_view OriginalLeadingSpaces() const;
 
+  // Print the whitespace preceding this token after formatting.
+  std::ostream &FormattedLeadingWhitespace(std::ostream &) const;
+
   // Print out formatted result after formatting decision optimization.
   std::ostream &FormattedText(std::ostream &) const;
 
