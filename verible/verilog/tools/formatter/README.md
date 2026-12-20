@@ -41,6 +41,9 @@ To pipe from stdin, use '-' as <file>.
     --alignment_tab_stop_subcolumns (Round internal alignment subcolumns,
       including those inside packed and unpacked dimensions, to tab stops when
       alignment_column_mode=tab-stop.); default: false;
+    --assign_keyword_single_space (Keep one space after assign in simple
+      continuous assignments while retaining assignment operator alignment.);
+      default: false;
     --assignment_statement_alignment (Format various assignments in
       module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
@@ -507,6 +510,12 @@ For example, to align named parameter and port connections on four-space stops:
 verible-verilog-format --indentation_spaces=4 --alignment_column_mode=tab-stop \
   --named_parameter_alignment=align --named_port_alignment=align design.sv
 ```
+
+With `--assign_keyword_single_space=true`, aligned continuous assignments use
+normal spacing for the keyword, optional drive strength, delay and left-hand
+side. The assignment operators still align according to the selected column
+mode. The option respects `--assignment_statement_alignment` and is disabled
+by default.
 
 ### Instance Layout
 

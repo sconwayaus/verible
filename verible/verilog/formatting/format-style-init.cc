@@ -213,6 +213,9 @@ ABSL_FLAG(bool, case_item_body_single_space, false,
 ABSL_FLAG(AlignmentPolicy, distribution_items_alignment,
           AlignmentPolicy::kInferUserIntent,
           "Align distribution items: {align,flush-left,preserve,infer}");
+ABSL_FLAG(bool, assign_keyword_single_space, false,
+          "Keep one space after assign in simple continuous assignments "
+          "while retaining assignment operator alignment.");
 ABSL_FLAG(AlignmentPolicy, assignment_statement_alignment,
           AlignmentPolicy::kInferUserIntent,
           "Format various assignments in module, generate, interface, "
@@ -347,6 +350,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(named_port_alignment);
   STYLE_FROM_FLAG(module_net_variable_alignment);
   STYLE_FROM_FLAG(assignment_statement_alignment);
+  STYLE_FROM_FLAG(assign_keyword_single_space);
   STYLE_FROM_FLAG(enum_assignment_statement_alignment);
   STYLE_FROM_FLAG(formal_parameters_indentation);
   STYLE_FROM_FLAG(formal_parameters_alignment);
