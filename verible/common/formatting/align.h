@@ -263,11 +263,13 @@ std::string AbslUnparseFlag(const AlignmentPolicy &policy);
 // subset of partitions within a contiguous range of partitions.
 class AlignablePartitionGroup {
  public:
-  AlignablePartitionGroup(const std::vector<TokenPartitionIterator> &rows,
-                          const AlignmentCellScannerFunction &scanner,
-                          AlignmentPolicy policy)
+  AlignablePartitionGroup(
+      const std::vector<TokenPartitionIterator> &rows,
+      const AlignmentCellScannerFunction &scanner, AlignmentPolicy policy,
+      const AlignmentCellScannerFunction &inference_scanner = {})
       : alignable_rows_(rows),
         alignment_cell_scanner_(scanner),
+        inference_cell_scanner_(inference_scanner),
         alignment_policy_(policy) {}
 
   bool IsEmpty() const { return alignable_rows_.empty(); }
@@ -298,6 +300,10 @@ class AlignablePartitionGroup {
   // This function scans each row to identify column positions and properties of
   // alignable cells (containing token ranges).
   const AlignmentCellScannerFunction alignment_cell_scanner_;
+
+  // Optional legacy schema used to infer alignment before applying an opt-in
+  // change to the column layout.
+  const AlignmentCellScannerFunction inference_cell_scanner_;
 
   // Controls how this group should be aligned or flushed or preserved.
   const AlignmentPolicy alignment_policy_;

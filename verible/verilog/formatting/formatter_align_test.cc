@@ -55,6 +55,139 @@ TEST(FormatterEndToEndTest, TabStopAlignmentAcrossContexts) {
   EXPECT_EQ(stream.str(), test_case.expected);
 }
 
+TEST(FormatterEndToEndTest, AssignKeywordSingleSpace) {
+  constexpr std::string_view input = R"(module m;
+wire a;
+wire [7:0] bb;
+assign x = y;
+assign abc = d;
+endmodule
+)";
+  constexpr FormatterTestCase tab_stop[] = {{input, R"(module m;
+    wire            a;
+    wire   [7:0]    bb;
+    assign x    = y;
+    assign abc  = d;
+endmodule
+)"}};
+  constexpr FormatterTestCase exact[] = {{input, R"(module m;
+    wire       a;
+    wire [7:0] bb;
+    assign x   = y;
+    assign abc = d;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.assign_keyword_single_space = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab_stop);
+  style.alignment_column_mode = AlignmentColumnMode::kExactColumn;
+  RunFormatterTestCases(style, exact);
+}
+
+TEST(FormatterEndToEndTest, AssignKeywordSingleSpaceWithModifiers) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+assign ready=valid;
+assign #5 data=value;
+assign (strong1,pull0) ack=valid;
+assign {x,y}=value;
+assign \escaped = value;
+assign /* comment */ error=fault;
+endmodule
+)",
+                                          R"(module m;
+    assign ready                = valid;
+    assign #5 data              = value;
+    assign (strong1, pull0) ack = valid;
+    assign {x, y}               = value;
+    assign \escaped             = value;
+    assign  /* comment */ error = fault;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.assign_keyword_single_space = true;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, cases);
+  style.alignment_column_mode = AlignmentColumnMode::kExactColumn;
+  RunFormatterTestCases(style, cases);
+}
+
+TEST(FormatterEndToEndTest, AssignKeywordSingleSpacePolicies) {
+  constexpr std::string_view input = R"(module m;
+    assign  a   = b;
+    assign  abc = d;
+endmodule
+)";
+  constexpr FormatterTestCase aligned[] = {{input, R"(module m;
+    assign a    = b;
+    assign abc  = d;
+endmodule
+)"}};
+  constexpr FormatterTestCase flush_left[] = {{input, R"(module m;
+    assign a = b;
+    assign abc = d;
+endmodule
+)"}};
+  constexpr FormatterTestCase preserved[] = {{input, input}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.assign_keyword_single_space = true;
+  style.assignment_statement_alignment = AlignmentPolicy::kInferUserIntent;
+  RunFormatterTestCases(style, aligned);
+  style.assignment_statement_alignment = AlignmentPolicy::kFlushLeft;
+  RunFormatterTestCases(style, flush_left);
+  style.assignment_statement_alignment = AlignmentPolicy::kPreserve;
+  RunFormatterTestCases(style, preserved);
+  style.assignment_statement_alignment = AlignmentPolicy::kAlign;
+  style.column_limit = 19;
+  RunFormatterTestCases(style, flush_left);
+}
+
+TEST(FormatterEndToEndTest, AssignKeywordSingleSpaceDisabledAndProcedural) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+assign a=b;
+assign abc=d;
+// verilog_format: off
+assign    q = b;
+assign    longer=q;
+// verilog_format: on
+always_comb begin
+a=b;
+abc=d;
+end
+always_ff @(posedge clk) begin
+a<=b;
+abc<=d;
+end
+endmodule
+)",
+                                          R"(module m;
+    assign a=b;
+    assign abc=d;
+    // verilog_format: off
+assign    q = b;
+assign    longer=q;
+// verilog_format: on
+    always_comb begin
+        a   = b;
+        abc = d;
+    end
+    always_ff @(posedge clk) begin
+        a   <= b;
+        abc <= d;
+    end
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  style.assign_keyword_single_space = true;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, TabStopNamedConnections) {
   constexpr FormatterTestCase cases[] = {
       {R"(module m;

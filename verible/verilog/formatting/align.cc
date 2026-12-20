@@ -1249,6 +1249,16 @@ class AssignmentColumnSchemaScanner : public VerilogColumnSchemaScanner {
 
     switch (tag) {
       case NodeEnum::kNetVariableAssignment:
+        // Keep the first left-hand side in the same cell as assign (and
+        // any drive strength or delay). The '=' column is still shared by
+        // all rows, including rows with modifiers.
+        if (style_.assign_keyword_single_space &&
+            Context().DirectParentIs(NodeEnum::kAssignmentList) &&
+            Context().IsInside(NodeEnum::kContinuousAssignmentStatement) &&
+            Path().back() == 0) {
+          break;
+        }
+        [[fallthrough]];
       case NodeEnum::kBlockingAssignmentStatement:
       case NodeEnum::kNonblockingAssignmentStatement:
       case NodeEnum::kContinuousAssignmentStatement: {
@@ -1576,10 +1586,22 @@ static std::vector<AlignablePartitionGroup> ExtractAlignablePartitionGroups(
     // Use the alignment scanner and policy that correspond to the
     // match_subtype.  This supports aligning a heterogenous collection of
     // alignable partition groups from the same parent partition (full_range).
+    verible::AlignmentCellScannerFunction inference_scanner;
+    if (vstyle.assign_keyword_single_space &&
+        AlignableSyntaxSubtype(range.match_subtype) ==
+            AlignableSyntaxSubtype::kContinuousAssignment) {
+      // Preserve the existing inference heuristics before applying the new
+      // column layout to groups that choose alignment.
+      FormatStyle inference_style = vstyle;
+      inference_style.assign_keyword_single_space = false;
+      inference_scanner =
+          AlignmentColumnScannerSelector(inference_style, range.match_subtype);
+    }
     groups.emplace_back(
         FilterAlignablePartitions(range.range, ignore_group_predicate),
         AlignmentColumnScannerSelector(vstyle, range.match_subtype),
-        AlignmentPolicySelector(vstyle, range.match_subtype));
+        AlignmentPolicySelector(vstyle, range.match_subtype),
+        inference_scanner);
     if (groups.back().IsEmpty()) groups.pop_back();
   }
   return groups;

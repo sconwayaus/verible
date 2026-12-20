@@ -986,7 +986,10 @@ AlignablePartitionGroup::CalculateAlignmentSpacings(
 
     // Scan each token-range for cell boundaries based on syntax,
     // and establish partial ordering based on syntax tree paths.
-    auto sparse_columns = alignment_cell_scanner_(*row);
+    const auto &scanner = !apply_optional_spacing && inference_cell_scanner_
+                              ? inference_cell_scanner_
+                              : alignment_cell_scanner_;
+    auto sparse_columns = scanner(*row);
     // Make sure columns are properly ordered.
     std::sort(
         sparse_columns.Children().begin(), sparse_columns.Children().end(),
@@ -1092,7 +1095,8 @@ AlignablePartitionGroup::CalculateAlignmentSpacings(
         ComputeAlignedRowSpacings(column_configs, column_properties, row));
   }
   if (apply_optional_spacing &&
-      (tab_stop_width > 1 || result.has_minimum_left_border) &&
+      (tab_stop_width > 1 || result.has_minimum_left_border ||
+       inference_cell_scanner_) &&
       !PaddedRowsFitUnderColumnLimit(rows, result.align_actions_2D,
                                      column_limit)) {
     result.align_actions_2D.clear();
@@ -1376,7 +1380,8 @@ void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
     policy = align_data.InferUserIntendedAlignmentPolicy(partition_range);
     VLOG(2) << "AlignmentPolicy (automatic): " << policy;
     if (policy == AlignmentPolicy::kAlign &&
-        (tab_stop_width > 1 || align_data.has_minimum_left_border)) {
+        (tab_stop_width > 1 || align_data.has_minimum_left_border ||
+         inference_cell_scanner_)) {
       align_data = CalculateAlignmentSpacings(column_limit, tab_stop_width,
                                               round_subcolumns, true);
     }
