@@ -3965,6 +3965,197 @@ TEST(FormatterEndToEndTest, IndependentSectionSpacingOptions) {
   }
 }
 
+TEST(FormatterEndToEndTest, SectionSpacingCompactInstances) {
+  constexpr std::string_view input = R"(module m;
+foo a();
+foo b(.*);
+foo c(.x(x),.y(y));
+foo d(a,b);
+foo #(.W(8)) e();
+foo f(.a(a));
+
+foo g();
+foo h(), i();
+endmodule
+)";
+  constexpr FormatterTestCase separated[] = {{input, R"(module m;
+    foo a ();
+
+    foo b (.*);
+
+    foo c (
+            .x(x),
+            .y(y)
+    );
+
+    foo d (
+            a,
+            b
+    );
+
+    foo #(.W(8)) e ();
+
+    foo f (.a(a));
+
+    foo g ();
+
+    foo h (), i ();
+endmodule
+)"}};
+  constexpr FormatterTestCase compact[] = {{input, R"(module m;
+    foo a ();
+    foo b (.*);
+
+    foo c (
+            .x(x),
+            .y(y)
+    );
+
+    foo d (
+            a,
+            b
+    );
+
+    foo #(.W(8)) e ();
+    foo f (.a(a));
+
+    foo g ();
+    foo h (), i ();
+endmodule
+)"}};
+  constexpr FormatterTestCase no_separation[] = {{input, R"(module m;
+    foo a ();
+    foo b (.*);
+    foo c (
+            .x(x),
+            .y(y)
+    );
+    foo d (
+            a,
+            b
+    );
+    foo #(.W(8)) e ();
+    foo f (.a(a));
+
+    foo g ();
+    foo h (), i ();
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.blank_line_between_instances = true;
+  RunFormatterTestCases(style, separated);
+  style.blank_line_between_compact_instances = false;
+  RunFormatterTestCases(style, compact);
+  style.blank_line_between_instances = false;
+  RunFormatterTestCases(style, no_separation);
+}
+
+TEST(FormatterEndToEndTest, SectionSpacingUsesFormattedInstanceLayout) {
+  constexpr FormatterTestCase collapsed[] = {{R"(module m;
+foo a(
+);
+foo #(
+.W(8)
+) e();
+foo f(
+.a(a)
+);
+foo b();
+endmodule
+)",
+                                              R"(module m;
+    foo a ();
+    foo #(.W(8)) e ();
+    foo f (.a(a));
+    foo b ();
+endmodule
+)"}};
+  constexpr FormatterTestCase wrapped[] = {{R"(module m;
+foo a();
+very_long_module_name very_long_instance_name();
+foo b();
+endmodule
+)",
+                                            R"(module m;
+    foo a ();
+
+    very_long_module_name
+            very_long_instance_name
+            ();
+
+    foo b ();
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.blank_line_between_instances = true;
+  style.blank_line_between_compact_instances = false;
+  RunFormatterTestCases(style, collapsed);
+  style.column_limit = 24;
+  style.try_wrap_long_lines = true;
+  RunFormatterTestCases(style, wrapped);
+}
+
+TEST(FormatterEndToEndTest,
+     SectionSpacingCompactInstanceCommentsAndDirectives) {
+  constexpr FormatterTestCase cases[] = {{R"(module m;
+foo a(); // trailing
+         // continuation
+// docs
+foo b();
+(* keep = 1 *) foo c();
+foo d(.x(x),.y(y));
+// docs
+foo e();
+`ifdef A
+foo f();
+foo g();
+`endif
+// verilog_format: off
+foo h( );
+foo i( );
+// verilog_format: on
+foo j();
+foo k();
+endmodule
+)",
+                                          R"(module m;
+    foo a ();  // trailing
+               // continuation
+    // docs
+    foo b ();
+    (* keep = 1 *) foo c ();
+
+    foo d (
+            .x(x),
+            .y(y)
+    );
+
+    // docs
+    foo e ();
+`ifdef A
+    foo f ();
+    foo g ();
+`endif
+    // verilog_format: off
+foo h( );
+foo i( );
+// verilog_format: on
+    foo j ();
+    foo k ();
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 8;
+  style.blank_line_between_instances = true;
+  style.blank_line_between_compact_instances = false;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, SectionSpacingCommentsAndDirectives) {
   constexpr FormatterTestCase kCases[] = {
       {"module m;\n"

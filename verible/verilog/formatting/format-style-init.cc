@@ -281,6 +281,10 @@ ABSL_FLAG(bool, port_declarations_right_align_unpacked_dimensions, false,
           "If true, unpacked dimensions in contexts with enabled alignment are "
           "aligned to the right.");
 
+ABSL_FLAG(bool, blank_line_between_compact_instances, true,
+          "When blank_line_between_instances is enabled, also separate "
+          "adjacent single-line instance declarations.");
+
 ABSL_FLAG(bool, blank_line_between_design_units, false,
           "Insert a blank line between design units.");
 
@@ -379,6 +383,7 @@ void InitializeFromFlags(FormatStyle *style) {
   STYLE_FROM_FLAG(alignment_group_boundary);
   STYLE_FROM_FLAG(blank_line_between_design_units);
   STYLE_FROM_FLAG(blank_line_between_instances);
+  STYLE_FROM_FLAG(blank_line_between_compact_instances);
   STYLE_FROM_FLAG(blank_line_between_procedural_blocks);
   STYLE_FROM_FLAG(blank_line_between_subprograms);
   STYLE_FROM_FLAG(blank_line_between_typedefs);

@@ -224,6 +224,8 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // Insert blank lines at selected section boundaries.
   bool blank_line_between_design_units = false;
   bool blank_line_between_instances = false;
+  // When separating instances, also separate adjacent single-line instances.
+  bool blank_line_between_compact_instances = true;
   bool blank_line_between_procedural_blocks = false;
   bool blank_line_between_subprograms = false;
   bool blank_line_between_typedefs = false;

@@ -47,6 +47,9 @@ To pipe from stdin, use '-' as <file>.
     --assignment_statement_alignment (Format various assignments in
       module, generate, interface, and package bodies:
       {align,flush-left,preserve,infer}); default: infer;
+    --blank_line_between_compact_instances (When blank_line_between_instances
+      is enabled, also separate adjacent single-line instance declarations.);
+      default: true;
     --blank_line_between_design_units (Insert a blank line between design units.);
       default: false;
     --blank_line_between_instances (Insert a blank line between module instance
@@ -732,6 +735,13 @@ same enclosing scope.
 | `--blank_line_between_typedefs` | Consecutive `typedef` declarations |
 | `--blank_line_between_modports` | Consecutive modport declarations |
 | `--blank_line_between_declarations_and_statements` | Changes between parameter/import, typedef, data declaration, modport, subprogram, instance, procedural block, continuous assignment, clocking, constraint, covergroup and executable statement sections |
+
+Set `--blank_line_between_compact_instances=false` to suppress new blank lines
+between adjacent single-line module or interface instantiation declarations
+when `--blank_line_between_instances=true`. Any boundary involving a multiline
+instance still receives a blank line. Compactness is measured after formatting,
+including wrapping of parameters and ports. The exception defaults to off
+(`true` preserves the normal separation behavior).
 
 Existing blank lines are preserved. Trailing comments stay with the preceding
 item, and leading comments and attributes stay with the following item.
