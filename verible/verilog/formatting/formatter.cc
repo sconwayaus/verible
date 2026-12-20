@@ -813,10 +813,62 @@ static void AddSectionBoundary(const verible::Symbol &previous,
   blank_line_offsets->insert(offset);
 }
 
+// Record line breaks at source offsets from the formatted excerpts, including
+// wraps and preserved newlines inside an excerpt. An instance can fit in one
+// excerpt and still span multiple physical lines.
+static std::set<int> FormattedLineBreakOffsets(
+    const std::vector<verible::FormattedExcerpt> &lines,
+    std::string_view full_text, const ByteOffsetSet &disabled_ranges) {
+  std::set<int> breaks;
+  int previous_end = 0;
+  for (const auto &line : lines) {
+    if (line.Tokens().empty()) continue;
+    const int offset = line.Tokens().front().token->left(full_text);
+    const auto whitespace =
+        full_text.substr(previous_end, offset - previous_end);
+    // Emit inserts a newline between excerpts except when their intervening
+    // whitespace is entirely preserved.
+    const bool preserve_gap =
+        whitespace.empty() ? disabled_ranges.Contains(offset)
+                           : disabled_ranges.Contains({previous_end, offset});
+    if (!preserve_gap || whitespace.find('\n') != std::string_view::npos) {
+      breaks.insert(offset);
+    }
+    for (const auto &token : line.Tokens()) {
+      const int token_offset = token.token->left(full_text);
+      if (&token != &line.Tokens().front() &&
+          (token.before.action == verible::SpacingDecision::kWrap ||
+           (token.before.action == verible::SpacingDecision::kPreserve &&
+            token.OriginalLeadingSpaces().find('\n') !=
+                std::string_view::npos))) {
+        breaks.insert(token_offset);
+      }
+      const auto newline = token.token->text().find('\n');
+      if (newline != std::string_view::npos) {
+        breaks.insert(token_offset + newline);
+      }
+    }
+    previous_end = line.Tokens().back().token->right(full_text);
+  }
+  return breaks;
+}
+
+static bool IsCompactInstance(const verible::Symbol &instance,
+                              std::string_view full_text,
+                              const std::set<int> &line_breaks) {
+  const auto *first = verible::GetLeftmostLeaf(instance);
+  const auto *last = verible::GetRightmostLeaf(instance);
+  if (!first || !last) return false;
+  const auto next_break = line_breaks.upper_bound(first->get().left(full_text));
+  return next_break == line_breaks.end() ||
+         *next_break >= last->get().right(full_text);
+}
+
 static void CollectSectionBoundaries(
     const verible::Symbol &symbol, const FormatStyle &style,
     const verible::TextStructureView &text_structure,
-    const ByteOffsetSet &disabled_ranges, std::set<int> *blank_line_offsets) {
+    const ByteOffsetSet &disabled_ranges, const std::set<int> &line_breaks,
+    std::set<int> *blank_line_offsets) {
   if (symbol.Kind() != verible::SymbolKind::kNode) return;
   const auto &node = verible::SymbolCastToNode(symbol);
   const auto tag = static_cast<NodeEnum>(node.Tag().tag);
@@ -838,8 +890,17 @@ static void CollectSectionBoundaries(
         if (!child) continue;
         const auto kind = ClassifySection(*child, statement_list);
         if (previous && NeedsSectionBlankLine(previous_kind, kind, style)) {
-          AddSectionBoundary(*previous, *child, text_structure, disabled_ranges,
-                             blank_line_offsets);
+          const bool adjacent_compact_instances =
+              !style.blank_line_between_compact_instances &&
+              previous_kind == SectionKind::kInstance &&
+              kind == SectionKind::kInstance &&
+              IsCompactInstance(*previous, text_structure.Contents(),
+                                line_breaks) &&
+              IsCompactInstance(*child, text_structure.Contents(), line_breaks);
+          if (!adjacent_compact_instances) {
+            AddSectionBoundary(*previous, *child, text_structure,
+                               disabled_ranges, blank_line_offsets);
+          }
         }
         previous = child.get();
         previous_kind = kind;
@@ -852,7 +913,7 @@ static void CollectSectionBoundaries(
   for (const auto &child : node.children()) {
     if (child) {
       CollectSectionBoundaries(*child, style, text_structure, disabled_ranges,
-                               blank_line_offsets);
+                               line_breaks, blank_line_offsets);
     }
   }
 }
@@ -1065,16 +1126,6 @@ Status Formatter::Format(const ExecutionControl &control) {
     // habitually prefer to format themselves.
     if (const auto &root = text_structure_.SyntaxTree()) {
       DisableSyntaxBasedRanges(&disabled_ranges_, *root, style_, full_text);
-      if (style_.blank_line_between_design_units ||
-          style_.blank_line_between_instances ||
-          style_.blank_line_between_procedural_blocks ||
-          style_.blank_line_between_subprograms ||
-          style_.blank_line_between_typedefs ||
-          style_.blank_line_between_modports ||
-          style_.blank_line_between_declarations_and_statements) {
-        CollectSectionBoundaries(*root, style_, text_structure_,
-                                 disabled_ranges_, &blank_line_offsets_);
-      }
     }
 
     // Disable formatting ranges.
@@ -1176,20 +1227,24 @@ Status Formatter::Format(const ExecutionControl &control) {
   formatted_lines_.reserve(unwrapped_lines.size());
   ContinuationCommentAligner continuation_comment_aligner(
       text_structure_.GetLineColumnMap(), text_structure_.Contents());
-  bool pending_blank_line = false;
+  const bool section_spacing_enabled =
+      style_.blank_line_between_design_units ||
+      style_.blank_line_between_instances ||
+      style_.blank_line_between_procedural_blocks ||
+      style_.blank_line_between_subprograms ||
+      style_.blank_line_between_typedefs ||
+      style_.blank_line_between_modports ||
+      style_.blank_line_between_declarations_and_statements;
+  std::set<int> continuation_comment_offsets;
   for (const auto &uwline : unwrapped_lines) {
     // TODO(fangism): Use different formatting strategies depending on
     // uwline.PartitionPolicy().
     if (continuation_comment_aligner.HandleLine(uwline, &formatted_lines_)) {
-      // Keep a trailing comment's continuation with the preceding section.
-      const int offset = uwline.TokensRange().front().token->left(full_text);
-      pending_blank_line |= blank_line_offsets_.erase(offset) != 0;
+      if (section_spacing_enabled) {
+        continuation_comment_offsets.insert(
+            uwline.TokensRange().front().token->left(full_text));
+      }
       continue;
-    }
-    if (pending_blank_line && !uwline.IsEmpty()) {
-      blank_line_offsets_.insert(
-          uwline.TokensRange().front().token->left(full_text));
-      pending_blank_line = false;
     }
     if (uwline.PartitionPolicy() == PartitionPolicyEnum::kAlreadyFormatted) {
       // For partitions that were successfully aligned, do not search
@@ -1209,6 +1264,32 @@ Status Formatter::Format(const ExecutionControl &control) {
       if (!formatted_lines_.back().CompletedFormatting()) {
         // Copy over any lines that did not finish wrap searching.
         partially_formatted_lines.push_back(&uwline);
+      }
+    }
+  }
+
+  // Decide section spacing after line wrapping so compactness reflects the
+  // final layout, including any instance layout options.
+  if (section_spacing_enabled && text_structure_.SyntaxTree()) {
+    std::set<int> line_breaks;
+    if (style_.blank_line_between_instances &&
+        !style_.blank_line_between_compact_instances) {
+      line_breaks = FormattedLineBreakOffsets(formatted_lines_, full_text,
+                                              disabled_ranges_);
+    }
+    CollectSectionBoundaries(*text_structure_.SyntaxTree(), style_,
+                             text_structure_, disabled_ranges_, line_breaks,
+                             &blank_line_offsets_);
+    // Keep a trailing comment's continuation with the preceding section.
+    bool pending_blank_line = false;
+    for (const auto &line : formatted_lines_) {
+      if (line.Tokens().empty()) continue;
+      const int offset = line.Tokens().front().token->left(full_text);
+      if (continuation_comment_offsets.contains(offset)) {
+        pending_blank_line |= blank_line_offsets_.erase(offset) != 0;
+      } else if (pending_blank_line) {
+        blank_line_offsets_.insert(offset);
+        pending_blank_line = false;
       }
     }
   }
