@@ -260,6 +260,16 @@
   - [x] `format_modport_lists`: implemented opt-in modport expansion and alignment on `66bb1439`, based on `format_declaration_columns`. All 25 requested Bazel test targets passed, all 26 valid corpus files matched the default baseline, and the interface corpus passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes.
   - [x] `format_section_spacing`: implemented seven independent opt-in section spacing flags on `fe0d065e`, based on `master`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with each flag individually and all seven enabled together.
 
+- [x] Update `format_tab_stops` with an opt-in [single-space continuous assignment keyword option](doc/formatter-plan.md#single-space-after-continuous-assignment-keywords), retaining assignment operator alignment and the global column mode for other columns and contexts.
+
+  Implemented on `format_tab_stops` at `9d9bbc8c` and `5b00602c`. Plain and modified continuous assignments share the aligned `=` column. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks in both column modes with explicit and inferred alignment.
+
+- [x] Update `format_section_spacing` with a [compact-instance spacing exception](doc/formatter-plan.md#adjacent-compact-instances) to avoid automatic blank lines between adjacent single-line module and interface instances.
+
+  Implemented on `format_section_spacing` at `caab786b`. Compactness is measured after wrapping. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks with both exception settings.
+
+  Both updates are integrated into local `my_master` at `e8f972ca`. All 25 formatter test targets passed, and all 26 valid corpus files passed combined verification in both column modes and all eight instance-layout combinations. With the existing preferred flag configuration, the two new options leave the corpus output unchanged, including the 17 pre-existing differences from the expected fixtures.
+
 - [x] Add an opt-in `verible-verilog-format` style for module instantiations. For parameterized instances, allow the instance name and opening port parenthesis on a new, indented line. Keep unparameterized instance names on the module type line and expand even single-port lists in the new style. See the [instance layout settings](doc/formatter-plan.md#instantiation-layout). Keep each list's closing parenthesis on its last entry's line and leave room for padding before the named argument parentheses.
 
   Expected output with four-space indentation and an eight-space continuation from the module type line.
@@ -280,6 +290,10 @@
   Start with the instantiation and named-list handling in `verible/verilog/formatting/tree-unwrapper.cc` for line breaks and `verible/verilog/formatting/align.cc` for padding. Add a formatter regression case for this example that checks both the expected output and idempotence.
 
   Implemented on `format_instance_layout` at `540db5e9`, based on `format_tab_stops`. All 25 requested Bazel test targets passed, all 26 valid corpus files reproduced the default baseline, and all 26 passed syntax, raw-token equivalence and idempotency checks with the new layout enabled. The C++ tests cover the ROM example and all eight delimiter/name line-break combinations.
+
+- [x] Update `format_instance_layout` with the opt-in `--instance_compact_wildcard_ports=true` option to format `rv32i_soc dut (.*);` on one line while preserving explicit and mixed connection layouts. See the [compact wildcard-only port list plan](doc/formatter-plan.md#compact-wildcard-only-port-lists).
+
+  Implemented on `format_instance_layout` at `7b20c6d8`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks across all eight delimiter/name placement combinations. Both instance-parenthesis spacing modes passed in a temporary combined build.
 
 - [x] Verify that Go to Definition and Find References work for package enum values in `verible-verilog-ls`.
 
