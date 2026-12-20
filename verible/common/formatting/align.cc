@@ -931,6 +931,35 @@ static bool PaddedRowsFitUnderColumnLimit(
   return true;
 }
 
+// Recognize an already-aligned group when an optional schema changes the
+// columns used by the legacy inference heuristics. Ignore indentation, but
+// require the preceding spaces of every other token to match the new layout.
+static bool AlignedRowsMatchOriginalSpacing(
+    const std::vector<TokenPartitionIterator> &rows,
+    const std::vector<std::vector<DeferredTokenAlignment>> &actions) {
+  if (actions.empty()) return false;
+  auto row = rows.begin();
+  for (const auto &row_actions : actions) {
+    const auto tokens = (*row)->Value().TokensRange();
+    auto action = row_actions.begin();
+    for (auto token = tokens.begin(); token != tokens.end(); ++token) {
+      size_t spaces = token->LeadingSpacesLength();
+      if (action != row_actions.end() && action->ftoken == token) {
+        spaces = action->new_before_spacing;
+        ++action;
+      }
+      if (token == tokens.begin()) continue;
+      const auto original = token->OriginalLeadingSpaces();
+      if (original.size() != spaces ||
+          original.find_first_not_of(' ') != std::string_view::npos) {
+        return false;
+      }
+    }
+    ++row;
+  }
+  return true;
+}
+
 // Holds alignment calculations for an alignable group of token partitions.
 struct AlignablePartitionGroup::GroupAlignmentData {
   // Contains alignment calculations.
@@ -1379,9 +1408,20 @@ void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
   if (policy == AlignmentPolicy::kInferUserIntent) {
     policy = align_data.InferUserIntendedAlignmentPolicy(partition_range);
     VLOG(2) << "AlignmentPolicy (automatic): " << policy;
-    if (policy == AlignmentPolicy::kAlign &&
-        (tab_stop_width > 1 || align_data.has_minimum_left_border ||
-         inference_cell_scanner_)) {
+    if (inference_cell_scanner_) {
+      auto optional_alignment = CalculateAlignmentSpacings(
+          column_limit, tab_stop_width, round_subcolumns, true);
+      // The legacy schema can infer flush-left from the new, more compact
+      // aligned layout. Recognize that exact layout to make formatting
+      // idempotent, while retaining the legacy inference for other inputs.
+      if (policy == AlignmentPolicy::kAlign ||
+          AlignedRowsMatchOriginalSpacing(
+              alignable_rows_, optional_alignment.align_actions_2D)) {
+        policy = AlignmentPolicy::kAlign;
+        align_data = std::move(optional_alignment);
+      }
+    } else if (policy == AlignmentPolicy::kAlign &&
+               (tab_stop_width > 1 || align_data.has_minimum_left_border)) {
       align_data = CalculateAlignmentSpacings(column_limit, tab_stop_width,
                                               round_subcolumns, true);
     }
