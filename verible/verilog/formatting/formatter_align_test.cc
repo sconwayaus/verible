@@ -146,6 +146,38 @@ endmodule
   RunFormatterTestCases(style, flush_left);
 }
 
+TEST(FormatterEndToEndTest, AssignKeywordSingleSpaceInferredMixedGroups) {
+  constexpr FormatterTestCase exact[] = {{R"(module m;
+    assign #5      a          = y;
+    assign {a,b}     = y;
+endmodule
+)",
+                                          R"(module m;
+    assign #5 a   = y;
+    assign {a, b} = y;
+endmodule
+)"}};
+  constexpr FormatterTestCase tab_stop[] = {{R"(module m;
+    assign  {a,b}  = y;
+    assign     {a,b}       = y;
+    assign #5      name = y;
+endmodule
+)",
+                                             R"(module m;
+    assign {a, b}   = y;
+    assign {a, b}   = y;
+    assign #5 name  = y;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.assign_keyword_single_space = true;
+  style.assignment_statement_alignment = AlignmentPolicy::kInferUserIntent;
+  RunFormatterTestCases(style, exact);
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab_stop);
+}
+
 TEST(FormatterEndToEndTest, AssignKeywordSingleSpaceDisabledAndProcedural) {
   constexpr FormatterTestCase cases[] = {{R"(module m;
 assign a=b;
