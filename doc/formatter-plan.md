@@ -97,6 +97,77 @@ The column-placement mode applies to all other alignable groups as well.
 Their existing per-context policies and the new declaration field controls
 determine which columns align.
 
+Changing `--alignment_column_mode` affects the following contexts whenever
+their columns are aligned.
+
+* Module port declarations and named port and parameter connections.
+* Formal parameter lists and body-level parameter/localparam declarations.
+* Net and variable declarations, struct and union members, and class members.
+* Continuous, blocking and nonblocking assignments.
+* Enum assignments, case items and constraint distribution items.
+* Modport signal lists when modport expansion and identifier alignment are enabled.
+
+For named port connections, the default minimum gap also depends on the
+column mode. The following outputs were verified with four-space indentation
+and `--named_port_alignment=align`.
+
+```systemverilog
+        // tab-stop
+        .clk        (clk),
+        .reset_n    (reset_n)
+
+        // exact-column
+        .clk    (clk),
+        .reset_n(reset_n)
+```
+
+### Single space after continuous assignment keywords
+
+With four-space indentation, tab-stop mode places the left-hand side of a
+grouped continuous assignment at offset 12 from the start of the line.
+The six-character `assign` keyword starts at offset 4, so normal one-space
+separation would place the identifier at offset 11. Rounding to the next
+tab stop produces two spaces after `assign`, as shown in the current output.
+
+```systemverilog
+    assign  imem.req_ready  = !probe_reset && (!fetching || imem.rsp_valid) && (fast_fetch || cycle[1:0] != 2'b10);
+    assign  imem.rsp_valid  = fetching && fetch_delay == 0;
+    assign  imem.rsp_error  = fetch_addr >= 32'd64;
+    assign  imem.rsp_data   = instructions[fetch_addr[5:2]];
+```
+
+The locally built formatter reproduces this output with
+`--assignment_statement_alignment=align --alignment_column_mode=tab-stop`.
+Selecting `exact-column` removes the extra space and changes column placement
+throughout the formatter. Selecting `--assignment_statement_alignment=flush-left`
+removes assignment operator alignment throughout continuous, blocking and
+nonblocking assignment groups.
+
+The implemented opt-in `--assign_keyword_single_space=true` option defaults to
+`false`. For simple continuous assignments, use normal single-space
+separation between `assign` and the left-hand side while continuing to align
+the `=` column according to the selected column mode and assignment alignment
+policy. The desired tab-stop output uses a single space before each identifier
+and keeps the assignment operators at offset 28 in this example.
+
+```systemverilog
+    assign imem.req_ready   = !probe_reset && (!fetching || imem.rsp_valid) && (fast_fetch || cycle[1:0] != 2'b10);
+    assign imem.rsp_valid   = fetching && fetch_delay == 0;
+    assign imem.rsp_error   = fetch_addr >= 32'd64;
+    assign imem.rsp_data    = instructions[fetch_addr[5:2]];
+```
+
+Implemented on `format_tab_stops` at `9d9bbc8c` and `5b00602c` in
+`AssignmentColumnSchemaScanner` in Verilog `align.cc`. Plain assignments and
+assignments with drive strengths or delays use normal spacing before their
+left-hand sides and share the aligned `=` column. The option respects explicit
+preservation, disabled formatting ranges and the existing alignment decision
+made by `infer`, recognizing the already-aligned new layout on a second pass.
+Tests cover drive strengths, delays, comments, escaped identifiers,
+concatenations, mixed groups, both column modes, column-limit fallback and
+unrelated alignment contexts. All 25 requested Bazel test targets and all 26
+valid corpus files passed default and enabled-option verification.
+
 ### Review the fixtures before using exact comparisons
 
 Comparing raw lexer token kinds and spellings, excluding whitespace tokens,
@@ -145,6 +216,26 @@ Test generate and constraint conditions as well as procedural code.
 Add negative tests for calls, casts, event controls, comments, escaped
 identifiers and macro invocations. Check `while`, `wait`, `casex` and
 `casez` scope explicitly before extending beyond the examples.
+
+### Space before module and interface instance port lists
+
+The existing `--space_before_instance_paren=false` setting removes the space
+between a module or interface instance name and its opening parenthesis,
+including empty port lists. The locally built formatter produced the
+following instance formatting with the flag set to `false` and automatic
+instance separation disabled in both legacy and new instance layout modes.
+
+```systemverilog
+    rv32i_imem_interface imem();
+    rv32i_dmem_interface dmem();
+```
+
+The flag is implemented on `format_paren_spacing` and defaults to `true`.
+Select `false` in the preferred formatter profile. Use
+`format_paren_spacing` for any regression coverage of empty interface port
+lists. The existing setting also covers explicit port connections and
+instance arrays. The `space_before_declaration_paren` flag separately
+controls module and interface definition headers.
 
 ## Instantiation layout
 
@@ -335,6 +426,52 @@ keep comments with their associated declarations.
 Test 04, 05, 09–12, 15, 18 and 22, including comments and preprocessing
 directives at boundaries.
 
+### Adjacent compact instances
+
+`--blank_line_between_instances=true` currently inserts a blank line between
+adjacent module or interface instances, including empty port lists that fit
+on a single line. The locally built formatter reproduced this behavior with
+both instance layout modes.
+
+```systemverilog
+    rv32i_imem_interface imem ();
+
+    rv32i_dmem_interface dmem ();
+```
+
+Setting `--blank_line_between_instances=false` suppresses all automatic
+instance separation. Existing blank lines are preserved in either mode.
+
+The implemented `--blank_line_between_compact_instances=false` option defaults
+to `true` for compatibility. When `blank_line_between_instances` is enabled,
+setting the new flag to `false` suppresses automatic blank lines between
+two adjacent instance declarations that each occupy a single formatted
+line. A boundary involving a multiline instance still receives a blank
+line. For example, with the compact-instance exception and
+`--space_before_instance_paren=false`, the desired output is
+
+```systemverilog
+    rv32i_imem_interface imem();
+    rv32i_dmem_interface dmem();
+
+    rv32i_core core(
+            .clk    (clk),
+            .reset  (reset));
+```
+
+Determine compactness from the formatted layout, including empty port
+lists, wildcard-only lists, parameterized instances and other single-line
+module or interface instances. Preserve existing blank lines and the
+existing rules for comments, attributes, preprocessor boundaries and
+disabled formatting.
+
+Implemented on `format_section_spacing` at `caab786b`. Section boundaries
+are collected after the final wrapping decisions in `formatter.cc`. Tests cover
+all four compact/multiline boundary combinations, both option values, existing
+blank lines, comment and directive boundaries, column limits and idempotence.
+All 25 requested Bazel test targets and all 26 valid corpus files passed default
+and enabled-option verification.
+
 ## Other accepted formatting rules
 
 | Feature | Proposed behavior |
@@ -358,12 +495,12 @@ without the fork's corpus. Each row is a proposed review unit for an agreed feat
 
 | Branch | Base | Work and exit test |
 | --- | --- | --- |
-| `format_paren_spacing` | `master` | Implement all five context switches in `token-annotator.cc`. Verify both modes in `token-annotator_test.cc` and end-to-end tests. |
-| `format_tab_stops` | `master` | Add optional column rounding for all alignable contexts in common formatting and named-list gap handling in Verilog `align.cc`. Test singletons, unequal names, exact stops, limits and unchanged legacy groups. |
+| `format_paren_spacing` | `master` | Implement all five context switches in `token-annotator.cc`. Verify both modes in `token-annotator_test.cc` and end-to-end tests. The existing [instance parenthesis spacing option](#space-before-module-and-interface-instance-port-lists) covers empty interface port lists. |
+| `format_tab_stops` | `master` | Add optional column rounding for all alignable contexts in common formatting and named-list gap handling in Verilog `align.cc`. Test singletons, unequal names, exact stops, limits and unchanged legacy groups. Extend this branch with the opt-in [single-space continuous assignment keyword option](#single-space-after-continuous-assignment-keywords). |
 | `format_instance_layout` | `format_tab_stops` | Reshape parameter lists, gate instances and port lists in `tree-unwrapper.cc`. Combine both features for example 12 and the longer ROM example in [TODO](../TODO.md). Test unparameterized and single-port instances, indentation, and all eight break combinations in `formatter_module_test.cc`. Extend this branch with the opt-in [compact wildcard-only port list](#compact-wildcard-only-port-lists) option. |
 | `format_declaration_columns` | `format_tab_stops` | Add independent direction, type, packed dimension, identifier and assignment alignment controls without padding dimension contents. Test inherited names and group boundaries in `formatter_align_test.cc`. |
 | `format_modport_lists` | `format_declaration_columns` | Expand and align modport rows while preserving tokens. Test grouped and repeated directions as separate inputs. |
-| `format_section_spacing` | `master` | Add the seven independently selectable blank-line boundaries. Test existing blank lines, documentation comments and directives. |
+| `format_section_spacing` | `master` | Add the seven independently selectable blank-line boundaries. Test existing blank lines, documentation comments and directives. Extend with the opt-in [compact-instance spacing exception](#adjacent-compact-instances). |
 | `format_named_block_spacing` | `master` | Add optional label colon spacing in named blocks and test generate and procedural block labels. |
 | `format_case_item_spacing` | `master` | Add case-item body spacing control and test interaction with case alignment. |
 | `format_block_comments` | `master` | Investigate safe uniform reindentation and verification for 14 before changing comment text. |
