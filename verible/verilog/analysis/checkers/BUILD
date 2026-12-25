@@ -59,6 +59,7 @@ cc_library(
         ":module-begin-block-rule",
         ":module-filename-rule",
         ":module-instantiation-rules",
+        ":no-empty-parameter-list-rule",
         ":no-tabs-rule",
         ":no-trailing-spaces-rule",
         ":numeric-format-string-style-rule",
@@ -119,6 +120,45 @@ cc_test(
         "//verible/common/analysis:syntax-tree-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
         "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "no-empty-parameter-list-rule",
+    srcs = ["no-empty-parameter-list-rule.cc"],
+    hdrs = ["no-empty-parameter-list-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:syntax-tree-lint-rule",
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:config-utils",
+        "//verible/common/text:symbol",
+        "//verible/common/text:syntax-tree-context",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-utils",
+        "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:module",
+        "//verible/verilog/CST:type",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "no-empty-parameter-list-rule_test",
+    srcs = ["no-empty-parameter-list-rule_test.cc"],
+    deps = [
+        ":no-empty-parameter-list-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

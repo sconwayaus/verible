@@ -105,6 +105,7 @@ _linter_test_configs = [
     ("module-parameter", "instance_parameters", True),
     ("module-port", "instance_ports", True),
     ("module-port", "instance-ports-module-body", True),  # uses parse directive
+    ("no-empty-parameter-list", "no_empty_parameter_list", False),
     ("signal-name-style", "signal_name_style", False),
     ("struct-union-name-style", "struct_name_style", True),
     ("struct-union-name-style", "union_name_style", True),
