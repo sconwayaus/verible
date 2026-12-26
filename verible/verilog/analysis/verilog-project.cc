@@ -16,6 +16,7 @@
 
 #ifdef __linux__
 #include <sys/stat.h>
+#include <time.h>
 #endif
 
 #include <cctype>
@@ -56,8 +57,18 @@ VerilogSourceFile::VerilogSourceFile(std::string_view referenced_path,
 std::optional<VerilogSourceFile::DiskMetadata>
 VerilogSourceFile::ReadDiskMetadata(std::string_view path) {
 #ifdef __linux__
+  // Linux can assign the same ctime to consecutive writes in one coarse
+  // clock tick. A same-sized rewrite that restores mtime would then leave a
+  // stale snapshot. Only cache metadata from an already completed tick.
+  struct timespec now{};
+  if (clock_gettime(CLOCK_REALTIME_COARSE, &now) != 0) return std::nullopt;
   struct stat info{};
   if (stat(std::string(path).c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+    if (info.st_ctim.tv_sec > now.tv_sec ||
+        (info.st_ctim.tv_sec == now.tv_sec &&
+         info.st_ctim.tv_nsec >= now.tv_nsec)) {
+      return std::nullopt;
+    }
     return DiskMetadata{info.st_dev,          info.st_ino,
                         info.st_size,         info.st_mtim.tv_sec,
                         info.st_mtim.tv_nsec, info.st_ctim.tv_sec,
