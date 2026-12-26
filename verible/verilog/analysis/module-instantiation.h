@@ -15,14 +15,43 @@
 #ifndef VERIBLE_VERILOG_ANALYSIS_MODULE_INSTANTIATION_H_
 #define VERIBLE_VERILOG_ANALYSIS_MODULE_INSTANTIATION_H_
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "verible/common/strings/line-column-map.h"
+#include "verible/verilog/analysis/symbol-table.h"
 
 namespace verilog {
-class SymbolTable;
+
+// Views and symbol identities borrow the resolved table and its sources.
+// A null result means the signature or connections are ambiguous.
+struct ModulePort {
+  const SymbolTableNode *formal;
+  std::string_view name;  // Header identifier, including for non-ANSI ports.
+};
+
+std::optional<std::vector<ModulePort>> ResolveModulePorts(
+    const SymbolTableNode &module);
+
+enum class ConnectionKind { kNamed, kPositional, kShorthand, kWildcard };
+
+struct PortConnection {
+  const SymbolTableNode *module;
+  const SymbolTableNode *formal;
+  ConnectionKind kind;
+  // Label, positional argument or .* in the caller.
+  std::string_view span;
+  // Explicit expressions bind through the caller's ordinary references.
+  std::string_view expression;
+  // For .* this is null for an unmatched port. Keep those ports so callers
+  // can detect new implicit connections after a rename.
+  const SymbolTableNode *implicit_actual;
+};
+
+std::optional<std::vector<PortConnection>> ResolvePortConnections(
+    const SymbolTableNode &instance);
 
 struct ModuleInstantiationOptions {
   bool omitted_input = true;
