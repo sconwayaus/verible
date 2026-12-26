@@ -1,44 +1,22 @@
 # Project tasks
 
-- [ ] Offer safe SystemVerilog rename refactors for ports, nets and variables in the language server.
+- [ ] Implement [SystemVerilog rename refactoring](doc/refactoring-guide.md) in the language server. Follow the guide’s branch dependencies and verification steps.
 
-  Extend the existing `textDocument/prepareRename` and `textDocument/rename` handlers for user-supplied names. Offer concrete naming suggestions through `textDocument/codeAction` using the same edit planner. Keep changes reviewable in the editor. A single-file lint autofix cannot update all callers.
-
-  **Existing support and project boundary**
-
-  - `SymbolTableHandler::FindRenameLocationsAndCreateEdits` already collects resolved references and groups edits by URI. Its two-file test covers `vara.var1` in a caller. Start with characterization tests for explicit declarations and port labels. Fill gaps in the existing symbol table before considering a separate index.
-  - Reuse `lsp_project_tracking`, `lsp_project_snapshot` and `lsp_background_analysis` for file-list reconciliation, unsaved buffers and revision checks. Scope project renames to the configured `verible.filelist`, resolved includes and open buffers. Explain in the LS README that unlisted closed consumers, other build configurations and external constraints cannot be checked.
-  - Use one feature branch per stage. Register each in `update_origin.sh` and `merge.sh` when created, after its dependencies. Test each branch and the integrated `my_master`.
-
-  **1. Local rename and shared planning**
-
-  - [ ] Base `lsp_local_rename` on `lsp_background_analysis`. Share target eligibility between prepare, rename and suggestions. Resolve the cursor by source position to a declaration in one current snapshot. Classify by declaration syntax because `kDataNetVariableInstance` also covers instances. Preserve existing rename support for other symbol kinds.
-  - [ ] Start with explicitly declared procedural variables in supported blocks, functions, tasks and loops. Allow standalone use when the declaration and all uses are provably local. Test shadowing, sibling scopes, reads, writes, initializers and comma-separated declarations. Check named blocks for hierarchical access. Route module nets and variables through project checks even when all visible uses are in one file.
-  - [ ] Validate the replacement as one permitted identifier. Reject keywords, collisions and capture in either direction, including an existing reference that would start resolving to the renamed declaration. Use resolved identity throughout. Deduplicate identical edits by URI and full range, reject conflicting overlaps and return one ordered `WorkspaceEdit`. Report unsafe renames with a reason and suppress unsafe suggestions.
-  - [ ] Recheck the revision before returning edits. Recompute after a change between prepare and rename. The current protocol model only carries `changes`. Add versioned `documentChanges` for supporting clients before offering delayed multi-file actions, or recompute edits when invoked. Test stale open buffers and changed disk files.
-
-  **2. Module signals and ports across files**
-
-  - [ ] Base `lsp_project_rename` on `lsp_local_rename` and merge `lsp_instantiation_diagnostics` for its shared ancestry with `check-instantiations`. Extract reusable binding information from `analysis/module-instantiation.cc` and the symbol table. Record the resolved module, formal port, actual signal or expression, connection syntax and editable source spans. Make lookup independent of whether diagnostics are enabled.
-  - [ ] Require a configured project for public ports and potentially externally referenced signals. Include hierarchical references, all resolved callers and linked non-ANSI header/body declarations. Start with ANSI ports and simple non-ANSI declarations. Decline ambiguous aliases, missing relevant files, unresolved potential callers, macro-generated names and uncertain conditional bindings. Never return just the resolvable subset.
-  - [ ] Test both directions of each connection below, starting from declarations and unambiguous uses. For a shared shorthand token, require selection at a distinct declaration or use until the editor can disambiguate.
-
-    | Original connection | Child port `data` → `data_i` | Parent net `data` → `payload` |
-    | --- | --- | --- |
-    | `.data(data)` | `.data_i(data)` | `.data(payload)` |
-    | `.data` | `.data_i(data)` | `.data(payload)` |
-    | `.data()` | `.data_i()` | unchanged |
-    | positional `(data)` | unchanged | `(payload)` |
-    | `.*` matching `data` | `.data_i(data), .*` | `.data(payload), .*` |
-
-  - [ ] Initially block affected wildcards. Enable explicit expansion only after checking old and new implicit matches, including accidental connections to previously unmatched ports. Preserve unrelated connections and comments. Test pass-through ports where one declaration serves as a formal and an actual.
-  - [ ] Apply returned edits in memory to a child, two callers and an unrelated same-named port. Include an unsaved caller and a closed caller. Reparse and resolve, compare bindings and connectivity, assert exact edits and check that no new diagnostics appear. Cover failure cases with zero partial edits.
-
-  **3. Suggested names**
-
-  - [ ] Base `lsp_rename_suggestions` on `lsp_project_rename` with `port_name_style_rule` as an additional dependency. Follow the `lsp_qualify_package_references` example in `verible-lsp-adapter.cc` for `refactor.rewrite` and action filtering. Offer an action such as “Rename DataIn to data_in in 3 files” only for a verified candidate.
-  - [ ] Agree on supported conversions before implementation. A first option is camel case to snake case for `signal-name-style`. For `port-name-style`, preserve known polarity and direction conventions. Validate against the active rules and respect waivers for diagnostic suggestions. A regex can validate a name but cannot uniquely choose a suffix or infer polarity. Leave ambiguous choices to interactive rename.
-  - [ ] Cover suggestion titles, custom rules, disabled rules, collisions, stale actions and parity with manual rename in LS tests. Verify the renamed source no longer triggers the original suggestion. Run `bazel test //verible/verilog/analysis/... //verible/verilog/tools/ls/... //verible/common/lsp/...` and the repository JSON comparison checker for affected C++ files.
+  - [ ] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
+  - [ ] [Stage 2](doc/refactoring-guide.md#stage-2-module-signals-and-ports) — Module signals and ports (`lsp_project_rename`)
+  - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
+  - [ ] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)
+  - [ ] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
+  - [ ] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
+  - [ ] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)
+  - [ ] [Stage 8](doc/refactoring-guide.md#stage-8-package-names) — Package names (`lsp_package_rename`)
+  - [ ] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
+  - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
+  - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
+  - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
+  - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+  - [ ] [Stage 14](doc/refactoring-guide.md#stage-14-optional-file-moves) — Optional file moves (`lsp_rename_files`)
+  - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
 
 - [ ] Investigate Windows GitHub Actions compiler and linker warnings observed in the 18 December 2026 [CI run](https://github.com/sconwayaus/verible/actions/runs/50231530441).
 
