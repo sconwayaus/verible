@@ -24,11 +24,14 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "nlohmann/json.hpp"
+#include "verible/common/strings/line-column-map.h"
 #include "verible/common/util/init-command-line.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/status-macros.h"
 #include "verible/common/util/subcommand.h"
 #include "verible/verilog/analysis/dependencies.h"
+#include "verible/verilog/analysis/module-instantiation.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-filelist.h"
 #include "verible/verilog/analysis/verilog-project.h"
@@ -56,12 +59,20 @@ if "A.sv" exists in both "directory1" and "directory2" the one in "directory1" i
 )");
 
 ABSL_FLAG(std::string, output_format, "human",
-          R"(Output format for file-deps.
+          R"(Output format for file-deps or check-instantiations.
 Available options:
 'human' - human readable format
 'tsort' - tsort consumable two-column list
-'dot' - graphviz format
+'dot' - graphviz format for file-deps
+'json' - JSON diagnostics for check-instantiations
 )");
+
+ABSL_FLAG(bool, instantiation_omitted_input, true,
+          "Report omitted input and interface ports in check-instantiations.");
+ABSL_FLAG(bool, instantiation_omitted_output, false,
+          "Report omitted output ports in check-instantiations.");
+ABSL_FLAG(bool, instantiation_omitted_inout, false,
+          "Report omitted inout ports in check-instantiations.");
 
 using verible::SubcommandArgsRange;
 using verible::SubcommandEntry;
@@ -267,7 +278,69 @@ static absl::Status ShowFileDependencies(const SubcommandArgsRange &args,
   return absl::OkStatus();
 }
 
+static absl::Status CheckInstantiations(const SubcommandArgsRange &args,
+                                        std::istream &, std::ostream &outs,
+                                        std::ostream &errs) {
+  VerilogProjectConfig config;
+  RETURN_IF_ERROR(config.LoadFromCommandline(args));
+  const bool json_output = config.output_format == "json";
+  if (!json_output && config.output_format != "human") {
+    return absl::InvalidArgumentError("Unknown output format given: " +
+                                      config.output_format);
+  }
+
+  ProjectSymbols symbols(config);
+  RETURN_IF_ERROR(symbols.Load());
+  std::vector<absl::Status> build_statuses;
+  symbols.Build(&build_statuses);
+
+  // The comparison produces its own argument diagnostics. Resolution failures
+  // for unrelated references or unavailable modules are outside this command.
+  std::vector<absl::Status> resolve_statuses;
+  symbols.Resolve(&resolve_statuses);
+  const auto findings = verilog::CheckModuleInstantiations(
+      *symbols.symbol_table,
+      {.omitted_input = absl::GetFlag(FLAGS_instantiation_omitted_input),
+       .omitted_output = absl::GetFlag(FLAGS_instantiation_omitted_output),
+       .omitted_inout = absl::GetFlag(FLAGS_instantiation_omitted_inout)});
+  if (json_output) {
+    nlohmann::json diagnostics = nlohmann::json::array();
+    const auto position = [](const verible::LineColumn &pos) {
+      return nlohmann::json{{"line", pos.line}, {"column", pos.column}};
+    };
+    for (const auto &finding : findings) {
+      diagnostics.push_back({{"path", finding.path},
+                             {"code", std::string(finding.code)},
+                             {"message", finding.message},
+                             {"range",
+                              {{"start", position(finding.range.start)},
+                               {"end", position(finding.range.end)}}}});
+    }
+    outs << diagnostics.dump(2) << '\n';
+  } else {
+    for (const auto &finding : findings) {
+      errs << finding.path << ':' << finding.range << " " << finding.message
+           << " [" << finding.code << "]\n";
+    }
+  }
+  if (!build_statuses.empty()) {
+    return absl::InvalidArgumentError(JoinStatusMessages(build_statuses));
+  }
+  if (!findings.empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat(findings.size(), " module instantiation finding(s)."));
+  }
+  return absl::OkStatus();
+}
+
 static const std::pair<std::string_view, SubcommandEntry> kCommands[] = {
+    {"check-instantiations",
+     {&CheckInstantiations,
+      R"(check-instantiations [project args]
+
+Compare module instances with their resolved declarations.
+Use --output_format=json to write structured diagnostics to stdout.
+)"}},
     {"symbol-table-defs",        //
      {&BuildAndShowSymbolTable,  //
       R"(symbol-table-defs [project args]

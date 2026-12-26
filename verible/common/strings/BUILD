@@ -289,6 +289,7 @@ cc_library(
         "//verible/verilog/analysis:__pkg__",
         "//verible/verilog/formatting:__pkg__",
         "//verible/verilog/tools/ls:__pkg__",
+        "//verible/verilog/tools/project:__pkg__",
     ],
     deps = [":utf8"],
 )

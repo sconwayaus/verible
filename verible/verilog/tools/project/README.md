@@ -15,6 +15,7 @@ sources.
 verible-verilog-project COMMAND [options...]
 
 available commands:
+  check-instantiations
   file-deps
   help
   symbol-table-defs
@@ -60,3 +61,63 @@ Example output:
 "foo.sv" depends on "bar.sv" for symbols { bar baz }
 "bar.sv" depends on "baz.sv" for symbols { quux }
 ```
+
+### `check-instantiations`
+
+Compares module instantiations with the declarations resolved by the project
+symbol table. Use the same file-list, source-file and include-directory options
+as the other project commands.
+
+```bash
+verible-verilog-project check-instantiations --file_list_path=verible.filelist
+verible-verilog-project check-instantiations --file_list_path=verible.filelist --output_format=json
+```
+
+An omitted port is absent from the instance's connection list. The omission
+settings also apply to ports with declared defaults.
+
+| Flag | Default | Reports |
+| --- | --- | --- |
+| `--instantiation_omitted_input` | `true` | Omitted input and interface ports |
+| `--instantiation_omitted_output` | `false` | Omitted output ports |
+| `--instantiation_omitted_inout` | `false` | Omitted inout ports |
+
+Use `--noinstantiation_omitted_input` to suppress input and interface omissions.
+Explicitly empty input and interface connections are reported independently of
+these settings.
+
+| Diagnostic code | Meaning |
+| --- | --- |
+| `instantiation-missing-parameter` | A value or type parameter has no default and no override. An empty named override requests the default. |
+| `instantiation-omitted-port` | The instance omits a port for which omission reporting is enabled. |
+| `instantiation-unconnected-input` | The instance specifies an input using `.port()` or an empty positional slot. |
+| `instantiation-unconnected-interface` | The instance specifies an interface port using `.port()` or an empty positional slot. |
+| `instantiation-extra-port` | An unknown port name or extra positional port argument. |
+| `instantiation-extra-parameter` | An unknown parameter name or extra positional parameter argument. |
+| `instantiation-localparam-override` | A named override targets a local parameter. |
+| `instantiation-unresolved-shorthand` | A shorthand `.port` connection has no matching visible signal. |
+
+Diagnostics use the instance name for omissions and the argument name or
+expression for explicit connections and overrides. A separator marks an empty
+positional port slot. Human output goes to stderr and uses one-based locations.
+JSON output goes to stdout as an array of objects with `path`, `code`,
+`message` and `range` fields. Each range has `start` and `end` positions
+containing zero-based `line` and `column` fields. The end is exclusive. Exit
+status is 0 for a clean check and 1 for findings or project setup/build errors.
+Project errors are printed to stderr.
+
+Named and positional arguments are matched against the source declaration.
+Explicit named connections take precedence over `.*`. Wildcard matching uses
+visible signals in the caller's lexical scopes. Connection types, widths and
+signal drivers are outside the analysis.
+
+The checker skips unresolved or ambiguous module targets and files with parse
+errors. External libraries need a source declaration in the project. Simple
+non-ANSI declarations with bare names in the header and direction declarations
+in the body are supported. Legacy port aliases, concatenations, and selections
+in the header are skipped. The checker can inspect instances in indexed
+generate scopes. It does not elaborate the generate conditions or loops.
+Preprocessor branches and macro-generated interface fragments are outside its
+scope. A parameter or port comparison is skipped when its list contains
+unsupported directives. The parser does not accept empty positional parameter
+override slots.
