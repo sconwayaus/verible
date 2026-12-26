@@ -719,6 +719,176 @@ TEST_F(RenameTest, PassThroughAcrossUnsavedAndClosedCallers) {
   EXPECT_EQ(reverse.at(closed_uri).size(), 1);
 }
 
+TEST_F(RenameTest, NamedArgumentAcrossProject) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\np.sv\nb.sv\n",
+                            "verible.filelist");
+  const std::string declaration =
+      "package p; function automatic int f(int count, int step = count); "
+      "return count + step; endfunction : f endpackage\n";
+  const std::string caller =
+      "module m; import p::f; int count = f(.count(f(.count(1)))); endmodule\n";
+  const std::string closed =
+      "module b; int count = p::f(.count(2)) + p::f(3); endmodule\n";
+  const ScopedTestFile p(sources_dir, declaration, "p.sv");
+  const ScopedTestFile b(sources_dir, closed, "b.sv");
+  const auto package_uri = verible::lsp::PathToLSPUri(p.filename());
+  const auto closed_uri = verible::lsp::PathToLSPUri(b.filename());
+  Open(caller);
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  const int label = caller.find(".count") + 1;
+  const auto changes = Rename(0, label, "size").changes;
+  ASSERT_EQ(changes.size(), 3) << reason;
+  const auto apply = [&](const std::string &path, std::string source) {
+    const auto edits =
+        changes.at(path).get<std::vector<verible::lsp::TextEdit>>();
+    int limit = source.size();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      const auto &range = it->range;
+      EXPECT_EQ(range.start.line, 0);
+      EXPECT_EQ(range.end.line, 0);
+      EXPECT_LE(range.end.character, limit);
+      limit = range.start.character;
+      EXPECT_EQ(range.end.character, limit + 5);
+      EXPECT_EQ(source.substr(limit, 5), "count");
+      source.replace(limit, 5, it->newText);
+    }
+    return source;
+  };
+  const auto updated = apply(package_uri, declaration);
+  const auto unsaved = apply(uri, caller);
+  const auto disk = apply(closed_uri, closed);
+  EXPECT_EQ(updated,
+            "package p; function automatic int f(int size, int step = size); "
+            "return size + step; endfunction : f endpackage\n");
+  EXPECT_EQ(
+      unsaved,
+      "module m; import p::f; int count = f(.size(f(.size(1)))); endmodule\n");
+  EXPECT_EQ(disk,
+            "module b; int count = p::f(.size(2)) + p::f(3); endmodule\n");
+  EXPECT_TRUE(Rename(0, label, "step").changes.empty());
+  Open(unsaved);
+  ASSERT_TRUE(verible::file::SetContents(p.filename(), updated).ok());
+  ASSERT_TRUE(verible::file::SetContents(b.filename(), disk).ok());
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  EXPECT_EQ(Rename(0, label, "count").changes.size(), 3) << reason;
+  const auto calls = Rename(0, caller.find("::f") + 2).changes;
+  ASSERT_EQ(calls.size(), 3) << reason;
+  EXPECT_EQ(calls.at(package_uri).size(), 2);
+  EXPECT_EQ(calls.at(uri).size(), 3);
+  EXPECT_EQ(calls.at(closed_uri).size(), 2);
+}
+
+TEST_F(RenameTest, RecursiveResultAndTask) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "module m;\n"
+      "function automatic int f(input int n);\n"
+      "f = n ? f(n-1) : 0; endfunction : f\n"
+      "task t; input int count; output int result;\n"
+      "result = f(count); endtask : t\n"
+      "int count, y; initial t(.count(count), .result(y)); endmodule\n");
+  for (int col : {0, 8, 34}) {
+    EXPECT_EQ(Rename(2, col).changes[uri].size(), 5) << reason;
+  }
+  EXPECT_EQ(Rename(1, 23).changes[uri].size(), 5) << reason;
+  EXPECT_EQ(Rename(3, 5).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(5, 22).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(3, 18).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(4, 0).changes[uri].size(), 3) << reason;
+  EXPECT_TRUE(Rename(2, 0, "n").changes.empty());
+  EXPECT_TRUE(Rename(1, 35, "f").changes.empty());
+}
+
+TEST_F(RenameTest, ModportPrototype) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "interface i;\n"
+      "task t(ref int x); x++; endtask : t\n"
+      "modport mp(import task t(ref int x));\n"
+      "endinterface\n");
+  EXPECT_EQ(Rename(1, 5).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(2, 23).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(1, 15).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(2, 33).changes[uri].size(), 3) << reason;
+}
+
+TEST_F(RenameTest, ImportedAndReexportedFunction) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "package p; function int f(); return 1; endfunction : f endpackage\n"
+      "package q; import p::f; export p::f; endpackage\n"
+      "module m; import q::*; int x = f() + q::f(); endmodule\n"
+      "module other; function int f(); return 0; endfunction : f endmodule\n");
+  const auto changes = Rename(0, 24).changes;
+  ASSERT_EQ(changes.size(), 1) << reason;
+  EXPECT_EQ(changes.at(uri).size(), 6);
+  EXPECT_EQ(Rename(2, 31).changes, changes) << reason;
+}
+
+TEST_F(RenameTest, AmbiguousWildcardAndMismatchedPrototype) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "package p; function int f(); return 1; endfunction endpackage\n"
+      "package a; int fresh; endpackage\n"
+      "package b; int fresh; endpackage\n"
+      "module m; import p::*, a::*, b::*; int y = f(); endmodule\n");
+  EXPECT_TRUE(Rename(0, 24).changes.empty());
+  EXPECT_EQ(Rename(0, 24, "compute").changes[uri].size(), 2) << reason;
+  Open(
+      "interface i;\n"
+      "task t(ref int x, ref int y); x++; endtask : t\n"
+      "modport mp(import task t(ref int y, ref int x));\n"
+      "endinterface\n");
+  EXPECT_TRUE(Rename(1, 15).changes.empty());
+  EXPECT_TRUE(Rename(1, 5).changes.empty());
+}
+
+TEST_F(RenameTest, RefusesUnsafeSubroutines) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *source :
+       {"class c;\nfunction int f(int x); return x; endfunction endclass\n",
+        "module m; export \"DPI-C\" function f;\nfunction int f(int x); return "
+        "x; endfunction endmodule\n",
+        "module m;\nfunction int f(int x); return x; endfunction : g "
+        "endmodule\n",
+        "module m;\nfunction int f(int x); return x; endfunction\n"
+        "int y = missing.f(.x(1)); endmodule\n",
+        "module m;\nfunction int f(int x); return x; endfunction\n"
+        "int y = `CALL(f, x); endmodule\n"}) {
+    SCOPED_TRACE(source);
+    Open(source);
+    EXPECT_TRUE(Rename(1, 13).changes.empty());
+    EXPECT_TRUE(Rename(1, 19).changes.empty());
+  }
+  Open("module m; import \"DPI-C\"\nfunction int f(int x); endmodule\n");
+  EXPECT_TRUE(Rename(1, 13).changes.empty());
+  EXPECT_TRUE(Rename(1, 19).changes.empty());
+  Open(
+      "package p;\nfunction int f(int x); return x; endfunction endpackage\n"
+      "module m; import p::*; int fresh; int y = f(2); endmodule\n");
+  EXPECT_TRUE(Rename(1, 13).changes.empty());
+  EXPECT_EQ(Rename(1, 13, "compute").changes[uri].size(), 2) << reason;
+}
+
+TEST_F(RenameTest, SharedCallMustHaveOneBinding) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "int y = f(.x(1));\n", "call.svh");
+  Open(
+      "module a;\nfunction int f(int x); return x; endfunction\n"
+      "`include \"call.svh\"\nendmodule\n"
+      "module b; function int f(int x); return x; endfunction\n"
+      "`include \"call.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(1, 13).changes.empty());
+  EXPECT_TRUE(Rename(1, 19).changes.empty());
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"

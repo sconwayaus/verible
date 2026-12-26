@@ -3126,6 +3126,11 @@ static bool DeclaredBeforeUse(const SymbolTableNode &declaration,
          name.data() < use.data();
 }
 
+absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
+    const SymbolTableNode &scope, std::string_view name) {
+  return PackageLookup(name).FindImportedName(scope);
+}
+
 // Search up-scope, stopping at the first visible declaration.
 static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
     const SymbolTableNode &context, std::string_view symbol,

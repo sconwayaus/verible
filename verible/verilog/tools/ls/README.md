@@ -68,8 +68,8 @@ them, particularly for implicit port connections.
 
 Choose a different ordinary identifier. Keywords, conflicting declarations,
 changes that would hide or capture a reference, and incomplete local bindings
-can cause the server to refuse the rename. Formal arguments, escaped names
-and locals whose scope contains macro calls or conditional compilation are
+can cause the server to refuse the rename. Escaped names and
+locals whose scope contains macro calls or conditional compilation are
 unsupported. Comments, strings and paths stay unchanged. If a file changes
 while the server prepares edits, retry the command on the current buffer.
 
@@ -94,6 +94,29 @@ port being renamed, or a new signal name that would connect another port.
 Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
+
+### Renaming a function, task or formal argument
+
+Select the declaration or a resolved use. Renaming a function or task updates
+calls, including recursive, qualified and imported calls, explicit imports
+and exports, linked modport prototypes and matching end labels. Assignments
+to a function's implicit result follow the function name.
+
+Configure [`verible.filelist`](#configuring-the-language-server-for-a-project)
+with all callers before renaming a formal argument. Without a file list,
+function and task names can still be renamed within the open sources and
+resolved includes. Closed callers outside that scope will keep the old name.
+
+For example, select the label after the dot in `f(.count(count))` and rename
+it to `size`. The call becomes `f(.size(count))`. The declaration, body,
+default expressions and other named calls follow the formal. The caller's
+variable, positional arguments and omitted defaults stay unchanged.
+Both header and non-ANSI argument declarations are supported.
+
+The server declines class methods, DPI imports and exports, incompatible
+prototypes and renames that could change which declaration a name refers to.
+Missing files, unresolved occurrences, conflicting bindings in shared headers,
+macros and conditional compilation can also prevent a complete rename.
 
 ## Background project analysis
 

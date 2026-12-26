@@ -68,6 +68,7 @@ class ProjectSnapshot {
   const uint64_t revision_;
   const std::unique_ptr<VerilogProject> project_;
   bool complete_filelist_ = false;
+  bool missing_files_ = false;
   SymbolTable table_;
 };
 
