@@ -16,7 +16,6 @@
 #define VERIBLE_VERILOG_ANALYSIS_CHECKERS_NUMERIC_FORMAT_STRING_STYLE_RULE_H
 
 #include <cstddef>
-#include <initializer_list>
 #include <set>
 
 #include "verible/common/analysis/lint-rule-status.h"
@@ -44,7 +43,7 @@ class NumericFormatStringStyleRule : public verible::TokenStreamLintRule {
  private:
   void CheckAndReportViolation(const verible::TokenInfo &token, size_t position,
                                size_t length,
-                               std::initializer_list<unsigned char> prefixes);
+                               char radix);
 
   std::set<verible::LintViolation> violations_;
 };
