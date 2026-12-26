@@ -6,7 +6,10 @@
 
     Implemented on `lsp_local_rename` at `e1eea889` and integrated into `my_master` at `4fc0fc10`. All 85 feature and 95 integrated test targets passed, along with the JSON comparison check. The handler tests passed ten repeated runs after fixing same-tick disk change detection on Linux. Standalone rename requires provably local bindings. Hierarchically visible variables require a file list. Macro-dependent locals and escaped identifiers remain unsupported. See the [language server README](verible/verilog/tools/ls/README.md#renaming-a-variable).
 
-  - [ ] [Stage 2](doc/refactoring-guide.md#stage-2-module-signals-and-ports) — Module signals and ports (`lsp_project_rename`)
+  - [x] [Stage 2](doc/refactoring-guide.md#stage-2-module-signals-and-ports) — Module signals and ports (`lsp_project_rename`)
+
+    Implemented on `lsp_project_rename` at `92ea2d99` and integrated into `my_master` at `4b3cb0bf`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module-signal-or-port) handles ANSI and simple non-ANSI ports, hierarchical references and implicit connections with diagnostics enabled or disabled. Select a distinct declaration or use for shorthand. Unresolved callers, conflicting shared bindings, macro calls and conditional compilation can prevent project rename.
+
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
   - [ ] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)
   - [ ] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
