@@ -15,6 +15,7 @@
 #include "verible/verilog/analysis/checkers/numeric-format-string-style-rule.h"
 
 #include <initializer_list>
+#include <memory>
 
 #include "gtest/gtest.h"
 #include "verible/common/analysis/linter-test-utils.h"
@@ -29,7 +30,7 @@ namespace {
 using verible::LintTestCase;
 using verible::RunLintTestCases;
 
-// Tests that the numeric formatting string is style-compilant
+// Tests that the numeric formatting string is style-compliant
 TEST(NumericFormatStringStyleRuleTest, BasicTests) {
   constexpr int kToken = TK_StringLiteral;
   const std::initializer_list<LintTestCase> kTestCases = {
@@ -295,6 +296,38 @@ TEST(NumericFormatStringStyleRuleTest, BasicTests) {
       {"`define dump(value) `dbg(\"Hex: ", {kToken, "0X%h"}, "\", value)"},
   };
   RunLintTestCases<VerilogAnalyzer, NumericFormatStringStyleRule>(kTestCases);
+}
+
+TEST(NumericFormatStringStyleRuleTest, Autofix) {
+  verible::RunApplyFixCases<VerilogAnalyzer, NumericFormatStringStyleRule>({
+      {R"(`define FMT "%h")", R"(`define FMT "'h%h")"},
+      {R"(`define FMT "%h")", R"(`define FMT "0x%h")", 1},
+      {R"(`define FMT "%08X")", R"(`define FMT "'h%08X")"},
+      {R"(`define FMT "%08X")", R"(`define FMT "0x%08X")", 1},
+      {R"(`define FMT "%0B")", R"(`define FMT "'b%0B")"},
+      {R"(`define FMT "%0B")", R"(`define FMT "0b%0B")", 1},
+      {R"(`define FMT "0X%H")", R"(`define FMT "'h%H")"},
+      {R"(`define FMT "'B%0x")", R"(`define FMT "0x%0x")", 1},
+      {R"(`define FMT "0x%4b")", R"(`define FMT "'b%4b")"},
+      {R"(`define FMT "'h%b")", R"(`define FMT "0b%b")", 1},
+      {R"(`define FMT "0d%0d")", R"(`define FMT "%0d")"},
+      {R"(`define FMT "'H%12D")", R"(`define FMT "%12D")"},
+      {R"(`define FMT "0b%d")", R"(`define FMT "%d")"},
+      {R"(`define dump(v) `dbg("Value: %0x", v))",
+       R"(`define dump(v) `dbg("Value: 'h%0x", v))"},
+  });
+}
+
+TEST(NumericFormatStringStyleRuleTest, AmbiguousPrefixesHaveNoFix) {
+  VerilogAnalyzer analyzer(R"(`define FMT "port0:%d 0 %h 'q%b")", "");
+  ASSERT_TRUE(analyzer.Analyze().ok());
+  verible::LintRunner<verible::TokenStreamLintRule> runner(
+      std::make_unique<NumericFormatStringStyleRule>());
+  const auto status = runner.Run(analyzer.Data(), "");
+  ASSERT_EQ(status.violations.size(), 3);
+  for (const auto &violation : status.violations) {
+    EXPECT_TRUE(violation.autofixes.empty()) << violation.token.text();
+  }
 }
 
 }  // namespace
