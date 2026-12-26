@@ -2,7 +2,10 @@
 
 - [ ] Implement [SystemVerilog rename refactoring](doc/refactoring-guide.md) in the language server. Follow the guide’s branch dependencies and verification steps.
 
-  - [ ] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
+  - [x] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
+
+    Implemented on `lsp_local_rename` at `e1eea889` and integrated into `my_master` at `4fc0fc10`. All 85 feature and 95 integrated test targets passed, along with the JSON comparison check. The handler tests passed ten repeated runs after fixing same-tick disk change detection on Linux. Standalone rename requires provably local bindings. Hierarchically visible variables require a file list. Macro-dependent locals and escaped identifiers remain unsupported. See the [language server README](verible/verilog/tools/ls/README.md#renaming-a-variable).
+
   - [ ] [Stage 2](doc/refactoring-guide.md#stage-2-module-signals-and-ports) — Module signals and ports (`lsp_project_rename`)
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
   - [ ] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)

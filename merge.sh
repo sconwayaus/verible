@@ -64,6 +64,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_project_tracking"
     "origin/lsp_project_snapshot"
     "origin/lsp_background_analysis"
+    "origin/lsp_local_rename"
     "origin/check-instantiations"
     "origin/lsp_instantiation_diagnostics"
     "origin/fix_windows_parser_error_recovery"
