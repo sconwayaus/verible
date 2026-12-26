@@ -119,8 +119,9 @@ verible::lsp::InitializeResult VerilogLanguageServer::GetCapabilities() {
       {"referencesProvider", true},  // Provide going to references
       // Hover available, but not yet offered to client until tested.
       {"hoverProvider", enable_hover},  // Hover info over cursor
-      {"renameProvider", true},         // Provide symbol renaming
-      {"diagnosticProvider",            // Pull model of diagnostics.
+      {"renameProvider",
+       {{"prepareProvider", true}}},  // Provide symbol renaming
+      {"diagnosticProvider",          // Pull model of diagnostics.
        {
            {"interFileDependencies", false},
            {"workspaceDiagnostics", false},
@@ -248,8 +249,12 @@ void VerilogLanguageServer::SetRequestHandlers() {
       });
   dispatcher_.AddRequestHandler(
       "textDocument/rename", [this](const verible::lsp::RenameParams &p) {
-        return symbol_table_handler_.FindRenameLocationsAndCreateEdits(
-            p, parsed_buffers_);
+        std::string reason;
+        auto edit = symbol_table_handler_.FindRenameLocationsAndCreateEdits(
+            p, parsed_buffers_, &reason);
+        if (!reason.empty())
+          throw verible::lsp::JsonRpcDispatcher::RequestFailed{reason};
+        return edit;
       });
   dispatcher_.AddRequestHandler(
       "textDocument/hover", [this](const verible::lsp::HoverParams &p) {

@@ -191,6 +191,7 @@ cc_library(
         "//verible/common/util:iterator-adaptors",
         "//verible/common/util:logging",
         "//verible/common/util:range",
+        "//verible/common/util:tree-operations",
         "//verible/verilog/CST:functions",
         "//verible/verilog/CST:port",
         "//verible/verilog/CST:tasks",

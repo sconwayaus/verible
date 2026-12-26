@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "verible/common/lsp/lsp-protocol.h"
 #include "verible/common/strings/line-column-map.h"
 #include "verible/common/text/symbol.h"
@@ -66,6 +67,7 @@ class ProjectSnapshot {
   friend class SymbolTableHandler;
   const uint64_t revision_;
   const std::unique_ptr<VerilogProject> project_;
+  bool complete_filelist_ = false;
   SymbolTable table_;
 };
 
@@ -149,7 +151,8 @@ class SymbolTableHandler {
 
   verible::lsp::WorkspaceEdit FindRenameLocationsAndCreateEdits(
       const verible::lsp::RenameParams &params,
-      const verilog::BufferTrackerContainer &parsed_buffers);
+      const verilog::BufferTrackerContainer &parsed_buffers,
+      std::string *reason = nullptr);
 
   // Returns TokenInfo for token pointed by the LSP request based on
   // TextDocumentPositionParams. If text is not found, nullopt is returned.
@@ -183,19 +186,15 @@ class SymbolTableHandler {
 
   std::vector<absl::Status> RebuildSymbolTable();
 
-  // Returns a range in which a token exists in the file by the LSP request
-  // based on TextDocumentPositionParams. If text is not found,
-  // empty-initialized LineColumnRange is returned.
-  verible::LineColumnRange GetTokenRangeAtTextDocumentPosition(
-      const verible::lsp::TextDocumentPositionParams &document_cursor,
-      const verilog::BufferTrackerContainer &parsed_buffers);
-
-  // Returns a TokenInfo of a token pointed at by the cursor in the file by the
-  // LSP request based on TextDocumentPositionParams. If text is not found,
-  // nullptr is returned.
-  std::optional<verible::TokenInfo> GetTokenInfoAtTextDocumentPosition(
+  struct RenamePlan {
+    verible::lsp::Range range;
+    verible::lsp::WorkspaceEdit edit;
+  };
+  // Preparation and execution independently validate the current selection.
+  absl::StatusOr<RenamePlan> PlanRename(
       const verible::lsp::TextDocumentPositionParams &params,
-      const verilog::BufferTrackerContainer &parsed_buffers);
+      const BufferTrackerContainer &buffers,
+      std::optional<std::string_view> replacement);
 
   // Returns the Location of the symbol name in source file
   // pointed by the file_origin.
