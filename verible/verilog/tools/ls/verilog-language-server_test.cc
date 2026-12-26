@@ -2672,6 +2672,92 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameRechecksEditedBuffer) {
   EXPECT_EQ(json::parse(GetResponse())["result"]["changes"][uri].size(), 3);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string source =
+      "module child(input data);\n"
+      "wire x = data; endmodule\n"
+      "module parent; logic data;\n"
+      "child a(.data(data));\n"
+      "child b(.data);\n"
+      "child c(.data());\n"
+      "child d(data);\n"
+      "child e(/*keep*/ .*);\n"
+      "endmodule\n";
+  const verible::file::testing::ScopedTestFile file(root_dir, source, "m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  for (bool enabled : {false, true}) {
+    const json config = {
+        {"jsonrpc", "2.0"},
+        {"method", "workspace/didChangeConfiguration"},
+        {"params",
+         {{"settings",
+           {{"verible", {{"instantiationChecks", {{"enabled", enabled}}}}}}}}}};
+    ASSERT_OK(SendRequest(config.dump()));
+    GetResponse();
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {4, 9};
+    ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+    EXPECT_TRUE(json::parse(GetResponse())["result"].is_null());
+    verible::lsp::RenameParams params;
+    params.textDocument.uri = uri;
+    params.newName = "payload";
+    params.position = prepare.position;
+    ASSERT_OK(SendRequest(RenameRequest(params)));
+    EXPECT_TRUE(json::parse(GetResponse()).contains("error"));
+
+    for (bool formal : {false, true}) {
+      params.newName = formal ? "data_i" : "payload";
+      const std::vector<verible::lsp::Position> positions =
+          formal
+              ? std::vector<verible::lsp::Position>{{0, 19},
+                                                    {1, 9},
+                                                    {3, 9},
+                                                    {5, 9}}
+              : std::vector<verible::lsp::Position>{{2, 21}, {3, 14}, {6, 8}};
+      for (const auto &position : positions) {
+        params.position = position;
+        ASSERT_OK(SendRequest(RenameRequest(params)));
+        const auto response = json::parse(GetResponse());
+        ASSERT_TRUE(response.contains("result")) << response;
+        const auto changes = response["result"]["changes"];
+        ASSERT_EQ(changes.size(), 1);
+        const auto edits =
+            changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+        std::string result = source;
+        size_t limit = source.size();
+        for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+          const auto &range = it->range;
+          ASSERT_EQ(range.start.line, range.end.line);
+          size_t offset = 0;
+          for (int line = 0; line < range.start.line; ++line)
+            offset = source.find('\n', offset) + 1;
+          ASSERT_LE(offset + range.end.character, limit);
+          limit = offset + range.start.character;
+          result.replace(limit, range.end.character - range.start.character,
+                         it->newText);
+        }
+        EXPECT_EQ(
+            result,
+            formal ? "module child(input data_i);\nwire x = data_i; endmodule\n"
+                     "module parent; logic data;\nchild a(.data_i(data));\n"
+                     "child b(.data_i(data));\nchild c(.data_i());\nchild "
+                     "d(data);\n"
+                     "child e(/*keep*/ .data_i(data), .*);\nendmodule\n"
+                   : "module child(input data);\nwire x = data; endmodule\n"
+                     "module parent; logic payload;\nchild a(.data(payload));\n"
+                     "child b(.data(payload));\nchild c(.data());\nchild "
+                     "d(payload);\n"
+                     "child e(/*keep*/ .data(payload), .*);\nendmodule\n");
+      }
+    }
+  }
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
   // Create sample file and make sure diagnostics do not have errors
   std::string file_uri =

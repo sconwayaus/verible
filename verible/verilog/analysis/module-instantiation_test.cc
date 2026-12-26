@@ -56,6 +56,35 @@ class InstantiationTest : public testing::Test {
   }
 };
 
+TEST_F(InstantiationTest, PortBindingsPreserveSourceAndUnmatchedWildcards) {
+  ScopedTestFile file(
+      testing::TempDir(),
+      "module child(input a,b,c,d,e); endmodule\n"
+      "module parent; wire a,b,c; child u(.a(a|b), .b, .d(), .*); endmodule\n");
+  AddFile(file);
+  ASSERT_TRUE(build_statuses_.empty());
+  Resolve();
+  const auto &parent = symbols_.Root().Find("parent")->second;
+  const auto &child = symbols_.Root().Find("child")->second;
+  const auto connections = ResolvePortConnections(parent.Find("u")->second);
+  ASSERT_TRUE(connections);
+  ASSERT_EQ(connections->size(), 5);
+  const auto &ports = *connections;
+  EXPECT_EQ(ports[0].module, &child);
+  EXPECT_EQ(ports[0].formal, &child.Find("a")->second);
+  EXPECT_EQ(ports[0].span, "a");
+  EXPECT_EQ(ports[0].expression, "a|b");
+  EXPECT_EQ(ports[1].kind, ConnectionKind::kShorthand);
+  EXPECT_EQ(ports[1].implicit_actual, &parent.Find("b")->second);
+  EXPECT_EQ(ports[2].kind, ConnectionKind::kNamed);
+  EXPECT_TRUE(ports[2].expression.empty());
+  EXPECT_EQ(ports[3].kind, ConnectionKind::kWildcard);
+  EXPECT_EQ(ports[3].span, ".*");
+  EXPECT_EQ(ports[3].implicit_actual, &parent.Find("c")->second);
+  EXPECT_EQ(ports[4].formal, &child.Find("e")->second);
+  EXPECT_EQ(ports[4].implicit_actual, nullptr);
+}
+
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
   ScopedTestFile caller(
       testing::TempDir(),

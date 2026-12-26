@@ -364,6 +364,11 @@ class VerilogProject {
   void InvalidateDiskFile(std::string_view path);
   void BeginIncludeScan();
   void FinishIncludeScan();
+
+  bool HasUnresolvedIncludes() const {
+    return std::any_of(include_resolutions_.begin(), include_resolutions_.end(),
+                       [](const auto &entry) { return entry.second.empty(); });
+  }
   bool IsIncludeOnly(std::string_view key) const {
     return include_only_files_.count(key) != 0;
   }

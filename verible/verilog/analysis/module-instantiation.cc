@@ -253,6 +253,7 @@ struct Argument {
   std::string_view span;
   bool empty = false;
   bool implicit = false;
+  std::string_view expression = {};
 };
 
 using Arguments = std::vector<Argument>;
@@ -282,7 +283,7 @@ std::optional<Arguments> ReadPortArguments(const SyntaxTreeNode &group) {
       const auto span = StringSpanOfSymbol(*child);
       if (span.starts_with('`')) return std::nullopt;
       positional = true;
-      arguments.push_back({{}, span});
+      arguments.push_back({{}, span, false, false, span});
     } else if (AsNode(child.get(), NodeEnum::kActualNamedPort)) {
       named = true;
       const auto *name = GetActualNamedPortName(*child);
@@ -290,8 +291,11 @@ std::optional<Arguments> ReadPortArguments(const SyntaxTreeNode &group) {
         arguments.push_back({".*", StringSpanOfSymbol(*child)});
       } else {
         const auto *paren = GetActualNamedPortParenGroup(*child);
+        const auto *expression = GroupContents(paren);
         arguments.push_back({name->get().text(), name->get().text(),
-                             paren && !GroupContents(paren), !paren});
+                             paren && !expression, !paren,
+                             expression ? StringSpanOfSymbol(*expression)
+                                        : std::string_view{}});
       }
     } else {
       return std::nullopt;  // Conditional connection list.
@@ -352,19 +356,19 @@ size_t FindFormal(const std::vector<Entry> &formals, std::string_view name,
          formals.begin();
 }
 
-bool HasImplicitConnection(const SymbolTableNode &instance,
-                           std::string_view name) {
+const SymbolTableNode *ImplicitSignal(const SymbolTableNode &instance,
+                                      std::string_view name) {
   const auto *signal =
       LookupVisibleSymbol(*instance.Parent(), name, *instance.Key());
   if (!signal || !IsUsable(signal->Value()) ||
       signal->Value().metatype != SymbolMetaType::kDataNetVariableInstance) {
-    return false;
+    return nullptr;
   }
   // An interface instance can connect to an interface port. A module instance
   // with the same name is a hierarchical scope rather than a signal.
   if (!AsNode(signal->Value().syntax_origin, NodeEnum::kGateInstance))
-    return true;
-  return ResolvedInterface(signal->Value().declared_type) != nullptr;
+    return signal;
+  return ResolvedInterface(signal->Value().declared_type) ? signal : nullptr;
 }
 
 bool CheckOmission(std::string_view direction,
@@ -443,7 +447,7 @@ class InstanceCheck {
                absl::StrCat("Input port '", port.name,
                             "' is explicitly unconnected"));
       }
-      if (arg.implicit && !HasImplicitConnection(instance_, arg.name)) {
+      if (arg.implicit && !ImplicitSignal(instance_, arg.name)) {
         Report(arg.span, "instantiation-unresolved-shorthand",
                absl::StrCat("No visible signal for implicit port connection '",
                             arg.name, "'"));
@@ -457,7 +461,7 @@ class InstanceCheck {
                                       ? options.omitted_input
                                       : CheckOmission(port.direction, options);
       if (present[i] || !check_omission ||
-          (wildcard && HasImplicitConnection(instance_, port.name))) {
+          (wildcard && ImplicitSignal(instance_, port.name))) {
         continue;
       }
       Report(*instance_.Key(), "instantiation-omitted-port",
@@ -493,6 +497,77 @@ class InstanceCheck {
   std::vector<ModuleInstantiationDiagnostic> &findings_;
 };
 }  // namespace
+
+std::optional<std::vector<ModulePort>> ResolveModulePorts(
+    const SymbolTableNode &module) {
+  if (module.Value().metatype != SymbolMetaType::kModule ||
+      !IsUsable(module.Value()))
+    return std::nullopt;
+  const auto ports = ReadPorts(module);
+  if (!ports) return std::nullopt;
+  std::vector<ModulePort> result;
+  absl::flat_hash_set<std::string_view> seen;
+  for (const auto &port : *ports) {
+    const auto member = module.Find(port.name);
+    if (member == module.end() || !seen.insert(port.name).second ||
+        !IsUsable(member->second.Value()) ||
+        (!member->second.Value().is_ansi_port &&
+         !member->second.Value().is_port_identifier))
+      return std::nullopt;
+    result.push_back({&member->second, port.name});
+  }
+  return result;
+}
+
+std::optional<std::vector<PortConnection>> ResolvePortConnections(
+    const SymbolTableNode &instance) {
+  const auto &info = instance.Value();
+  const auto *type = info.declared_type.user_defined_type;
+  if (!IsUsable(info) || !AsNode(info.syntax_origin, NodeEnum::kGateInstance) ||
+      !type || !type->Value().resolved_symbol)
+    return std::nullopt;
+  const auto *module = type->Value().resolved_symbol;
+  const auto ports = ResolveModulePorts(*module);
+  const auto *group = GetParenGroupFromModuleInstantiation(*info.syntax_origin);
+  if (!ports || !group) return std::nullopt;
+  const auto args = ReadPortArguments(*group);
+  if (!args) return std::nullopt;
+  std::vector<PortConnection> result;
+  std::vector<bool> present(ports->size());
+  std::string_view wildcard;
+  for (size_t i = 0; i < args->size(); ++i) {
+    const auto &arg = (*args)[i];
+    if (arg.name == ".*") {
+      if (!wildcard.empty()) return std::nullopt;
+      wildcard = arg.span;
+      continue;
+    }
+    const auto index = FindFormal(*ports, arg.name, i);
+    if (index >= ports->size() || present[index]) return std::nullopt;
+    present[index] = true;
+    const auto kind = arg.implicit       ? ConnectionKind::kShorthand
+                      : arg.name.empty() ? ConnectionKind::kPositional
+                                         : ConnectionKind::kNamed;
+    const auto *actual =
+        arg.implicit ? ImplicitSignal(instance, arg.name) : nullptr;
+    if (arg.implicit && !actual) return std::nullopt;
+    result.push_back({module, (*ports)[index].formal, kind, arg.span,
+                      arg.expression, actual});
+  }
+  if (!wildcard.empty()) {
+    for (size_t i = 0; i < ports->size(); ++i) {
+      if (present[i]) continue;
+      const auto &port = (*ports)[i];
+      result.push_back({module,
+                        port.formal,
+                        ConnectionKind::kWildcard,
+                        wildcard,
+                        {},
+                        ImplicitSignal(instance, port.name)});
+    }
+  }
+  return result;
+}
 
 std::vector<ModuleInstantiationDiagnostic> CheckModuleInstantiations(
     const SymbolTable &table, const ModuleInstantiationOptions &options) {

@@ -73,6 +73,28 @@ and locals whose scope contains macro calls or conditional compilation are
 unsupported. Comments, strings and paths stay unchanged. If a file changes
 while the server prepares edits, retry the command on the current buffer.
 
+### Renaming a module signal or port
+
+Select a declaration, a resolved use such as `u.data`, or one side of an
+explicit connection such as `.data(data)`. The label names the child port.
+The expression refers to the caller's signal. Simple non-ANSI ports update
+both the header and the body. Positional connections keep their order.
+
+For `.data`, select a separate declaration or use to choose which side to
+rename. Renaming the port to `data_i` produces `.data_i(data)`. Renaming the
+signal to `payload` produces `.data(payload)`. For a matching `.*`, the
+server adds the explicit connection before the wildcard and leaves the
+other connections implicit. These checks run even with instantiation
+diagnostics disabled.
+
+The server declines the whole rename if it cannot verify the connections.
+Examples include missing or unparseable sources, unresolved instances,
+aliased ports, conflicting uses of a shared header, an unmatched wildcard
+port being renamed, or a new signal name that would connect another port.
+Macro calls and conditional compilation anywhere in the project can also
+prevent verification. Check external top-level selections, constraint paths
+and UVM factory strings separately.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document
