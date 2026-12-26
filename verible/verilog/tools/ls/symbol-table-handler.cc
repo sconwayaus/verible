@@ -60,6 +60,7 @@
 #include "verible/common/util/iterator-adaptors.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/range.h"
+#include "verible/common/util/tree-operations.h"
 #include "verible/verilog/CST/functions.h"
 #include "verible/verilog/CST/macro.h"
 #include "verible/verilog/CST/port.h"
@@ -191,6 +192,8 @@ std::vector<absl::Status> SymbolTableHandler::BuildProjectSymbolTable() {
 std::vector<absl::Status> SymbolTableHandler::RebuildSymbolTable() {
   auto next =
       std::make_shared<ProjectSnapshot>(*curr_project_, project_revision_);
+  next->complete_filelist_ =
+      filelist_content_.has_value() && !filelist_has_missing_entries_;
   next->project_->BeginIncludeScan();
   ParseProjectFiles(next->project_.get());
 
@@ -1903,29 +1906,6 @@ void SymbolTableHandler::ReconcileProject() {
 }
 
 std::optional<verible::TokenInfo>
-SymbolTableHandler::GetTokenInfoAtTextDocumentPosition(
-    const verible::lsp::TextDocumentPositionParams &params,
-    const verilog::BufferTrackerContainer &parsed_buffers) {
-  const verilog::BufferTracker *tracker =
-      parsed_buffers.FindBufferTrackerOrNull(params.textDocument.uri);
-  if (!tracker) {
-    VLOG(1) << "Could not find buffer with URI " << params.textDocument.uri;
-    return {};
-  }
-  std::shared_ptr<const ParsedBuffer> parsedbuffer = tracker->current();
-  if (!parsedbuffer) {
-    VLOG(1) << "Buffer not found among opened buffers:  "
-            << params.textDocument.uri;
-    return {};
-  }
-  const verible::LineColumn cursor{params.position.line,
-                                   params.position.character};
-  const verible::TextStructureView &text = parsedbuffer->parser().Data();
-  const verible::TokenInfo cursor_token = text.FindTokenAt(cursor);
-  return cursor_token;
-}
-
-std::optional<verible::TokenInfo>
 SymbolTableHandler::GetTokenAtTextDocumentPosition(
     const verible::lsp::TextDocumentPositionParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) const {
@@ -1947,30 +1927,6 @@ SymbolTableHandler::GetTokenAtTextDocumentPosition(
   return text.FindTokenAt(*cursor);
 }
 
-verible::LineColumnRange
-SymbolTableHandler::GetTokenRangeAtTextDocumentPosition(
-    const verible::lsp::TextDocumentPositionParams &document_cursor,
-    const verilog::BufferTrackerContainer &parsed_buffers) {
-  const verilog::BufferTracker *tracker =
-      parsed_buffers.FindBufferTrackerOrNull(document_cursor.textDocument.uri);
-  if (!tracker) {
-    VLOG(1) << "Could not find buffer with URI "
-            << document_cursor.textDocument.uri;
-    return {};
-  }
-  std::shared_ptr<const ParsedBuffer> parsedbuffer = tracker->current();
-  if (!parsedbuffer) {
-    VLOG(1) << "Buffer not found among opened buffers:  "
-            << document_cursor.textDocument.uri;
-    return {};
-  }
-  const verible::LineColumn cursor{document_cursor.position.line,
-                                   document_cursor.position.character};
-  const verible::TextStructureView &text = parsedbuffer->parser().Data();
-
-  const verible::TokenInfo cursor_token = text.FindTokenAt(cursor);
-  return text.GetRangeForToken(cursor_token);
-}
 std::optional<verible::lsp::Location>
 SymbolTableHandler::GetLocationFromSymbolName(
     std::string_view symbol_name, const VerilogSourceFile *file_origin) {
@@ -2118,76 +2074,277 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
   return locations;
 }
 
+namespace {
+
+bool SimpleIdentifier(std::string_view name) {
+  if (name.empty()) return false;
+  VerilogLexer lexer(name);
+  const auto &token = lexer.DoNextToken();
+  return token.token_enum() == SymbolIdentifier && token.text() == name;
+}
+
+// Only a declaration introduces a local. Instances and formal arguments can
+// have the same metatype as variables.
+bool ProceduralVariable(const SymbolTableNode &target) {
+  const auto &info = target.Value();
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  if (info.metatype != SymbolMetaType::kDataNetVariableInstance || !syntax ||
+      !syntax->MatchesTagAnyOf({NodeEnum::kRegisterVariable,
+                                NodeEnum::kVariableDeclarationAssignment,
+                                NodeEnum::kForInitialization})) {
+    return false;
+  }
+  switch (target.Parent()->Value().metatype) {
+    case SymbolMetaType::kProceduralBlock:
+    case SymbolMetaType::kLoopScope:
+    case SymbolMetaType::kFunction:
+    case SymbolMetaType::kTask:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Would unqualified lookup reach owner before finding a nearer declaration?
+bool ReachesScope(const SymbolTableNode &scope, const SymbolTableNode &owner,
+                  std::string_view name) {
+  for (auto *current = &scope; current; current = current->Parent()) {
+    if (current == &owner) return true;
+    if (current->Find(name) != current->end()) return false;
+  }
+  return false;
+}
+
+struct RenameFile {
+  const VerilogSourceFile *source = nullptr;
+  std::vector<verible::lsp::TextEdit> changes;
+};
+
+// A published background snapshot can outlive the contents of a closed
+// caller. Check the actual bytes before handing out unversioned ranges.
+bool StillCurrent(const VerilogSourceFile &source,
+                  const BufferTracker *tracker) {
+  if (tracker) {
+    const auto current = tracker->current();
+    return current && current->parsed_successfully() &&
+           &current->parser().Data() == source.GetTextStructure();
+  }
+  const auto disk = verible::file::GetContentAsString(source.ResolvedPath());
+  return disk.ok() && *disk == source.GetContent();
+}
+
+absl::Status OrderEdits(std::vector<verible::lsp::TextEdit> *changes) {
+  std::sort(changes->begin(), changes->end(), [](const auto &a, const auto &b) {
+    return a.range.start < b.range.start;
+  });
+  const auto end = std::unique(
+      changes->begin(), changes->end(), [](const auto &a, const auto &b) {
+        return a.range.start == b.range.start && a.range.end == b.range.end &&
+               a.newText == b.newText;
+      });
+  changes->erase(end, changes->end());
+  if (std::adjacent_find(changes->begin(), changes->end(),
+                         [](const auto &a, const auto &b) {
+                           return verible::lsp::rangeOverlap(a.range, b.range);
+                         }) != changes->end()) {
+    return absl::FailedPreconditionError("Overlapping rename edits");
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
+    const verible::lsp::TextDocumentPositionParams &params,
+    const BufferTrackerContainer &buffers,
+    std::optional<std::string_view> replacement) {
+  const auto snapshot = GetSnapshot();
+  const auto revision = project_revision_;
+  const auto token = GetTokenAtTextDocumentPosition(params, buffers);
+  if (!snapshot || !token || token->token_enum() != SymbolIdentifier) {
+    return absl::InvalidArgumentError("Select an ordinary identifier");
+  }
+  const auto *target =
+      CanonicalReferenceTarget(snapshot->FindDefinitionNode(token->text()));
+  if (!target || !target->Parent() || !target->Key() ||
+      *target->Key() != token->text() ||
+      target->Value().has_conflicting_declaration) {
+    return absl::InvalidArgumentError("No unique declaration at this position");
+  }
+  const auto &info = target->Value();
+  const auto &owner = *target->Parent();
+  const auto old = *target->Key();
+  const auto name = replacement.value_or(old);
+  if (replacement && (!SimpleIdentifier(name) || name == old)) {
+    return absl::InvalidArgumentError(
+        "Choose a different non-keyword identifier");
+  }
+  if (replacement && owner.Find(name) != owner.end()) {
+    return absl::InvalidArgumentError("Name already declared in this scope");
+  }
+
+  const bool local = ProceduralVariable(*target);
+  const bool hierarchical =
+      local && owner.Value().metatype != SymbolMetaType::kLoopScope &&
+      !owner.Key()->starts_with("%") && IsHierarchicallyVisible(owner, *target);
+  const auto *syntax = verible::MaybeNode(info.syntax_origin);
+  const bool instance =
+      syntax && syntax->MatchesTagAnyOf({NodeEnum::kGateInstance,
+                                         NodeEnum::kPrimitiveGateInstance});
+  if (info.metatype == SymbolMetaType::kDataNetVariableInstance && !instance) {
+    if (!local && (owner.Value().metatype == SymbolMetaType::kTask ||
+                   owner.Value().metatype == SymbolMetaType::kFunction)) {
+      return absl::InvalidArgumentError(
+          "Formal argument rename is unsupported");
+    }
+    if ((hierarchical || owner.Value().metatype == SymbolMetaType::kModule ||
+         owner.Value().metatype == SymbolMetaType::kInterface) &&
+        !snapshot->complete_filelist_) {
+      return absl::FailedPreconditionError(
+          "Hierarchical references require a complete project file list");
+    }
+  }
+
+  RenamePlan plan;
+  std::map<std::string, RenameFile> edits;
+  std::set<const char *> bound, other;
+  absl::Status status;
+  const auto add = [&](std::string_view id, const VerilogSourceFile *file) {
+    if (!status.ok()) return;
+    if (id != old || !file || !file->Status().ok() ||
+        !file->GetTextStructure()) {
+      status = absl::FailedPreconditionError("Cannot edit every occurrence");
+      return;
+    }
+    const auto location = GetLocationFromSymbolName(id, file);
+    if (!location) {
+      status = absl::FailedPreconditionError(
+          "Occurrence has no editable source range");
+      return;
+    }
+    if (id.data() == token->text().data()) plan.range = location->range;
+    bound.insert(id.data());
+    auto &entry = edits[location->uri];
+    if (entry.source && entry.source != file) {
+      status = absl::FailedPreconditionError("Conflicting source versions");
+      return;
+    }
+    entry.source = file;
+    entry.changes.push_back(
+        {.range = location->range, .newText = std::string(name)});
+  };
+  add(old, info.file_origin);
+  for (auto id : info.supplement_definitions) add(id, info.file_origin);
+
+  snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
+    if (!status.ok()) return;
+    if (&scope != target && scope.Key() && *scope.Key() == old &&
+        CanonicalReferenceTarget(&scope) != target)
+      other.insert(scope.Key()->data());
+    for (const auto &ref : scope.Value().local_references_to_bind) {
+      if (ref.Empty()) continue;
+      verible::ApplyPreOrder(
+          *ref.components, [&](const ReferenceComponentNode &node) {
+            const auto &component = node.Value();
+            const auto id = component.identifier;
+            const auto *resolved =
+                CanonicalReferenceTarget(component.resolved_symbol);
+            const bool lexical =
+                component.ref_type == ReferenceType::kUnqualified;
+            if (resolved == target) {
+              if (replacement && lexical && !ReachesScope(scope, owner, name) &&
+                  ReachesScope(scope, owner, old)) {
+                status = absl::InvalidArgumentError(
+                    "A nested declaration would hide the new name");
+                return;
+              }
+              add(id, scope.Value().file_origin
+                          ? scope.Value().file_origin
+                          : snapshot->project().LookupFileOrigin(id));
+            } else if (id == old) {
+              if (resolved) other.insert(id.data());
+              if (!resolved && (hierarchical ||
+                                (lexical && ReachesScope(scope, owner, old)))) {
+                status = absl::FailedPreconditionError(
+                    "An occurrence cannot be resolved");
+              }
+            } else if (replacement && id == name && lexical &&
+                       ReachesScope(scope, owner, name)) {
+              status = absl::InvalidArgumentError(
+                  "The new name would capture an existing reference");
+            }
+          });
+    }
+  });
+  if (!status.ok()) return status;
+  if (!bound.count(token->text().data())) {
+    return absl::FailedPreconditionError("Selection is no longer current");
+  }
+  for (const auto *id : bound) {
+    if (other.count(id))
+      return absl::FailedPreconditionError("Source has conflicting bindings");
+  }
+
+  // The resolver can omit tokens, e.g. inside macro arguments. A standalone
+  // rename must account for every occurrence within its lexical scope.
+  if (local) {
+    if (!owner.Value().syntax_origin)
+      return absl::FailedPreconditionError("Unknown local scope");
+    const auto span = verible::StringSpanOfSymbol(*owner.Value().syntax_origin);
+    const auto &text = *info.file_origin->GetTextStructure();
+    if (!text.ContainsText(span))
+      return absl::FailedPreconditionError("Scope crosses source files");
+    for (const auto &item : text.TokenStream()) {
+      if (!verible::IsSubRange(item.text(), span)) continue;
+      if (IsPreprocessorControlFlow(
+              static_cast<verilog_tokentype>(item.token_enum())) ||
+          item.token_enum() == MacroCallId ||
+          item.token_enum() == MacroIdentifier ||
+          item.token_enum() == MacroArg || item.token_enum() == PP_include ||
+          (item.text() == old && !bound.count(item.text().data()) &&
+           !other.count(item.text().data()))) {
+        return absl::FailedPreconditionError(
+            "Cannot prove all local uses are editable");
+      }
+    }
+  }
+
+  for (auto &[uri, entry] : edits) {
+    if (!StillCurrent(*entry.source, buffers.FindBufferTrackerOrNull(uri))) {
+      return absl::AbortedError("Source changed during rename");
+    }
+    if (!replacement) continue;
+    const auto ordered = OrderEdits(&entry.changes);
+    if (!ordered.ok()) return ordered;
+    plan.edit.changes[uri] = entry.changes;
+  }
+  ReconcileProject();
+  if (revision != project_revision_ || files_dirty_ || snapshot_ != snapshot ||
+      (cancel_ && cancel_()))
+    return absl::AbortedError("Project changed during rename");
+  return plan;
+}
+
 std::optional<verible::lsp::Range>
 SymbolTableHandler::FindRenameableRangeAtCursor(
     const verible::lsp::PrepareRenameParams &params,
-    const verilog::BufferTrackerContainer &parsed_buffers) {
-  const auto snapshot = GetSnapshot();
-  if (!snapshot) return {};
-
-  std::optional<verible::TokenInfo> symbol =
-      GetTokenInfoAtTextDocumentPosition(params, parsed_buffers);
-  if (symbol) {
-    verible::TokenInfo token = symbol.value();
-    const SymbolTableNode &root = snapshot->table().Root();
-    const SymbolTableNode *node =
-        ScanSymbolTreeForDefinition(&root, token.text());
-    if (!node) return {};
-    return RangeFromLineColumn(
-        GetTokenRangeAtTextDocumentPosition(params, parsed_buffers));
-  }
-  return {};
+    const BufferTrackerContainer &buffers) {
+  const auto plan = PlanRename(params, buffers, std::nullopt);
+  if (!plan.ok()) return std::nullopt;
+  return plan->range;
 }
 
 verible::lsp::WorkspaceEdit
 SymbolTableHandler::FindRenameLocationsAndCreateEdits(
     const verible::lsp::RenameParams &params,
-    const verilog::BufferTrackerContainer &parsed_buffers) {
-  const auto snapshot = GetSnapshot();
-  if (!snapshot) return {};
-  std::optional<verible::TokenInfo> token =
-      GetTokenAtTextDocumentPosition(params, parsed_buffers);
-  if (!token) return {};
-  std::string_view symbol = token->text();
-  const SymbolTableNode &root = snapshot->table().Root();
-  const SymbolTableNode *node = ScanSymbolTreeForDefinition(&root, symbol);
-  if (!node) return {};
-  std::optional<verible::lsp::Location> location =
-      GetLocationFromSymbolName(*node->Key(), node->Value().file_origin);
-  if (!location) return {};
-  std::vector<verible::lsp::Location> locations;
-  locations.push_back(location.value());
-  std::vector<verible::lsp::TextEdit> textedits;
-  CollectReferences(&root, CanonicalReferenceTarget(node), &locations);
-  if (locations.empty()) return {};
-  std::map<std::string_view, std::vector<verible::lsp::TextEdit>>
-      file_edit_pairs;
-  for (const auto &loc : locations) {
-    file_edit_pairs[loc.uri].reserve(locations.size());
+    const BufferTrackerContainer &buffers, std::string *reason) {
+  auto plan = PlanRename(params, buffers, params.newName);
+  if (!plan.ok()) {
+    if (reason) *reason = std::string(plan.status().message());
+    return {};
   }
-  for (const auto &loc : locations) {
-    // TODO(jbylicki): Remove this band-aid fix once #1678 is merged - it should
-    // fix
-    //  duplicate definition/references appending in modules and remove the need
-    //  for adding the definition location above.
-    if (std::none_of(
-            file_edit_pairs[loc.uri].begin(), file_edit_pairs[loc.uri].end(),
-            [&loc](const verible::lsp::TextEdit &it) {
-              return loc.range.start.character == it.range.start.character &&
-                     loc.range.start.line == it.range.end.line;
-            })) {
-      file_edit_pairs[loc.uri].push_back(verible::lsp::TextEdit({
-          .range = loc.range,
-          .newText = params.newName,
-      }));
-    }
-  }
-  files_dirty_ = true;
-  verible::lsp::WorkspaceEdit edit = verible::lsp::WorkspaceEdit{
-      .changes = {},
-  };
-  edit.changes = file_edit_pairs;
-  return edit;
+  if (reason) reason->clear();
+  return std::move(plan->edit);
 }
 
 void SymbolTableHandler::CollectReferencesReferenceComponents(

@@ -36,7 +36,42 @@ progress
         ([#1189](https://github.com/chipsalliance/verible/issues/1189))
   - [x] Open literal include filenames with Go to Definition or document links.
         ([#1190](https://github.com/chipsalliance/verible/issues/1190))
-  - [ ] Rename refactor a symbol
+  - [x] Rename explicitly declared procedural variables.
+
+## Renaming a variable
+
+Invoke your editor's Rename command on the declaration or a use. For example,
+renaming the outer `count` below changes its declaration and
+the final assignment. The inner variable keeps its name.
+
+```systemverilog
+initial begin
+  int count = 0;
+  begin
+    int count = 2;
+    count++;
+  end
+  count = count + 1;
+end
+```
+
+Standalone rename supports local variables in procedural blocks, functions,
+tasks and typed `for` initializers when their uses are confined to local
+scopes. Static variables accessible through named blocks or subroutines,
+module signals and ports require a configured
+[project file list](#configuring-the-language-server-for-a-project).
+Include all callers in `verible.filelist`. The server sees listed files,
+resolved includes and open buffers, including unsaved edits. It cannot check
+unlisted closed consumers, other build configurations, external constraints,
+DPI linkage or names embedded in strings. Review project edits before applying
+them, particularly for implicit port connections.
+
+Choose a different ordinary identifier. Keywords, conflicting declarations,
+changes that would hide or capture a reference, and incomplete local bindings
+can cause the server to refuse the rename. Formal arguments, escaped names
+and locals whose scope contains macro calls or conditional compilation are
+unsupported. Comments, strings and paths stay unchanged. If a file changes
+while the server prepares edits, retry the command on the current buffer.
 
 ## Background project analysis
 

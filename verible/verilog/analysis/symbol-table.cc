@@ -3579,8 +3579,8 @@ static bool HasAutomaticLifetime(const SymbolTableNode &variable) {
   return false;
 }
 
-static bool IsHierarchicallyVisible(const SymbolTableNode &scope,
-                                    const SymbolTableNode &member) {
+bool IsHierarchicallyVisible(const SymbolTableNode &scope,
+                             const SymbolTableNode &member) {
   return !IsProceduralScope(scope.Value().metatype) ||
          member.Value().metatype != SymbolMetaType::kDataNetVariableInstance ||
          !HasAutomaticLifetime(member);
