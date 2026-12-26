@@ -6047,6 +6047,26 @@ TEST_F(BuildSymbolTableTest, FunctionCallResolvedNamedParameters) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, AmbiguousImportIsDistinctFromMissingName) {
+  TestVerilogSourceFile src("imports.sv",
+                           "package a; int x; endpackage\n"
+                           "package b; int x; endpackage\n"
+                           "module m; import a::*, b::*; endmodule\n");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  const auto build_diagnostics = BuildSymbolTable(src, &table);
+  EXPECT_EMPTY_STATUSES(build_diagnostics);
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  MUST_ASSIGN_LOOKUP_SYMBOL(module_m, table.Root(), "m");
+  EXPECT_EQ(module_m_info.package_imports.size(), 2);
+  EXPECT_FALSE(LookupImportedSymbol(module_m, "x").ok());
+  const auto missing = LookupImportedSymbol(module_m, "y");
+  ASSERT_TRUE(missing.ok());
+  EXPECT_EQ(*missing, nullptr);
+}
+
 TEST_F(BuildSymbolTableTest, CallNonFunction) {
   TestVerilogSourceFile src("call_me.sv",
                             "module tt();\n"
