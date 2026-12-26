@@ -43,10 +43,11 @@ const LintRuleDescriptor &NoEmptyParameterListRule::GetDescriptor() {
   static const LintRuleDescriptor descriptor{
       .name = "no-empty-parameter-list",
       .topic = "module-instantiation",
-      .desc = "Checks for empty parameter lists such as `#()` in module and "
-              "interface headers and instantiations. Lists containing only "
-              "comments or whitespace are empty. The autofix removes the "
-              "list and preserves comments.",
+      .desc =
+          "Checks for empty parameter lists such as `#()` in module and "
+          "interface headers and instantiations. Lists containing only "
+          "comments or whitespace are empty. The autofix removes the "
+          "list and preserves comments.",
       .param = {
           {"instantiations", "true",
            "Check module and interface instantiations."},
@@ -56,7 +57,8 @@ const LintRuleDescriptor &NoEmptyParameterListRule::GetDescriptor() {
   return descriptor;
 }
 
-absl::Status NoEmptyParameterListRule::Configure(std::string_view configuration) {
+absl::Status NoEmptyParameterListRule::Configure(
+    std::string_view configuration) {
   using verible::config::SetBool;
   return verible::ParseNameValues(
       configuration, {{"instantiations", SetBool(&instantiations_)},
@@ -71,9 +73,9 @@ namespace {
 const verible::SyntaxTreeNode *InstanceParameters(
     const verible::SyntaxTreeNode &node) {
   const bool is_bind = node.MatchesTag(NodeEnum::kBindTargetInstance);
-  const auto *instances =
-      is_bind ? verible::GetSubtreeAsNode(node, NodeEnum::kBindTargetInstance, 1)
-              : GetInstanceListFromDataDeclaration(node);
+  const auto *instances = is_bind ? verible::GetSubtreeAsNode(
+                                        node, NodeEnum::kBindTargetInstance, 1)
+                                  : GetInstanceListFromDataDeclaration(node);
   if (!instances) return nullptr;
   const auto &children = instances->children();
   if (!std::any_of(children.begin(), children.end(), [](const auto &child) {
@@ -95,8 +97,8 @@ verible::AutoFix RemoveList(std::string_view declaration, std::string_view list,
   // parentheses inside comments cannot be mistaken for delimiters.
   if (list.find('/') != std::string_view::npos) {
     return verible::AutoFix(kDescription, {{list.substr(0, 1), ""},
-                                          {opening, ""},
-                                          {list.substr(list.size() - 1), ""}});
+                                           {opening, ""},
+                                           {list.substr(list.size() - 1), ""}});
   }
 
   const auto offset = list.data() - declaration.data();
@@ -106,8 +108,8 @@ verible::AutoFix RemoveList(std::string_view declaration, std::string_view list,
   // An escaped identifier needs a whitespace terminator even before a
   // semicolon or a port list.
   const bool punctuation = after == ';' || after == '(';
-  const bool escaped = declaration.substr(0, offset).find('\\') !=
-                       std::string_view::npos;
+  const bool escaped =
+      declaration.substr(0, offset).find('\\') != std::string_view::npos;
   if (offset > 0 && before == ' ' &&
       (after == ' ' || (punctuation && !escaped))) {
     list = declaration.substr(offset - 1, list.size() + 1);
@@ -132,8 +134,8 @@ void NoEmptyParameterListRule::HandleSymbol(
              node->MatchesTag(NodeEnum::kInterfaceDeclaration)) {
     parameters = GetParamDeclarationListFromInterfaceDeclaration(symbol);
   } else if (instantiations_ &&
-             node->MatchesTagAnyOf({NodeEnum::kDataDeclaration,
-                                    NodeEnum::kBindTargetInstance})) {
+             node->MatchesTagAnyOf(
+                 {NodeEnum::kDataDeclaration, NodeEnum::kBindTargetInstance})) {
     parameters = InstanceParameters(*node);
   }
   if (!parameters || parameters->size() != 2) return;
@@ -153,10 +155,11 @@ void NoEmptyParameterListRule::HandleSymbol(
 
   const auto list = verible::StringSpanOfSymbol(*parameters);
   const auto *header = GetModuleHeader(symbol);
-  const auto declaration = verible::StringSpanOfSymbol(header ? *header : symbol);
+  const auto declaration =
+      verible::StringSpanOfSymbol(header ? *header : symbol);
   violations_.insert(verible::LintViolation(
-      verible::TokenInfo('#', list), "Remove the empty parameter list",
-      context, {RemoveList(declaration, list, opening->get().text())}));
+      verible::TokenInfo('#', list), "Remove the empty parameter list", context,
+      {RemoveList(declaration, list, opening->get().text())}));
 }
 
 verible::LintRuleStatus NoEmptyParameterListRule::Report() const {

@@ -35,7 +35,9 @@ TEST(NoEmptyParameterListRuleTest, EmptyLists) {
       {"module top; if (1) child ", {'#', "#()"}, " array[2](); endmodule"},
       {"bind top child ", {'#', "#()"}, " inst();"},
       {"module top ", {'#', "#( /* defaults */ )"}, "; endmodule"},
-      {"interface bus; child ", {'#', "#(// defaults\n)"}, " inst(); endinterface"},
+      {"interface bus; child ",
+       {'#', "#(// defaults\n)"},
+       " inst(); endinterface"},
   });
 }
 
