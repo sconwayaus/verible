@@ -3574,6 +3574,47 @@ TEST_F(VerilogLanguageServerSymbolTableTest, PrepareRenameReturnsNull) {
   EXPECT_EQ(response["result"], nullptr) << "Invalid result for id:  ";
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameRechecksEditedBuffer) {
+  const auto init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["renameProvider"]["prepareProvider"],
+            true);
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(
+      uri, "module m; initial begin\nint x; x++; end endmodule\n")));
+  CheckNoSyntaxErrors(GetResponse());
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 4};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["end"]["character"], 5);
+
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges", json::array({{{"text",
+                                          "module m; initial begin\nint x, y; "
+                                          "y = x + x; end endmodule\n"}}})}}},
+  };
+  ASSERT_OK(SendRequest(change.dump()));
+  CheckNoSyntaxErrors(GetResponse());
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  for (const auto *name : {"y", "module"}) {
+    rename.newName = name;
+    ASSERT_OK(SendRequest(RenameRequest(rename)));
+    const auto error = json::parse(GetResponse());
+    EXPECT_FALSE(error.contains("result"));
+    EXPECT_EQ(error["error"]["code"], -32803);
+    EXPECT_FALSE(error["error"]["message"].get<std::string>().empty());
+  }
+  rename.newName = "counter";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  EXPECT_EQ(json::parse(GetResponse())["result"]["changes"][uri].size(), 3);
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
   // Create sample file and make sure diagnostics do not have errors
   std::string file_uri =

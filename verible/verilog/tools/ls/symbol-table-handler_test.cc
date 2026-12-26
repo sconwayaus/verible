@@ -531,6 +531,180 @@ TEST_F(SymbolTableHandlerTest,
       1);
 }
 
+class RenameTest : public SymbolTableHandlerTest {
+ protected:
+  void Open(std::string_view source) {
+    if (uri.empty()) {
+      uri = verible::lsp::PathToLSPUri(sources_dir + "/m.sv");
+      handler.SetProject(std::make_shared<VerilogProject>(
+          sources_dir, std::vector<std::string>(), ""));
+      buffers.AddChangeListener(handler.CreateBufferTrackerListener());
+    }
+    auto buffer = verible::lsp::EditTextBuffer(source);
+    buffer.set_last_global_version(++version);
+    buffers.GetSubscriptionCallback()(uri, &buffer);
+  }
+
+  int version = 0;
+  verible::lsp::WorkspaceEdit Rename(int line, int column,
+                                     std::string_view name = "fresh") {
+    verible::lsp::RenameParams params;
+    params.textDocument.uri = uri;
+    params.position = {line, column};
+    params.newName = name;
+    return handler.FindRenameLocationsAndCreateEdits(params, buffers);
+  }
+
+  std::string uri;
+  SymbolTableHandler handler;
+  BufferTrackerContainer buffers;
+};
+
+TEST_F(RenameTest, ExplicitDeclarationAndPortLabel) {
+  const verible::file::testing::ScopedTestFile list(
+      sources_dir, "m.sv\ncaller.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile file(
+      sources_dir, "module m; endmodule", "m.sv");
+  const verible::file::testing::ScopedTestFile caller(
+      sources_dir,
+      "module caller; logic data;\nm inst(.data(data)); endmodule\n",
+      "caller.sv");
+  Open("module m(input logic data);\nlogic x; assign x = data; endmodule\n");
+  const auto other = verible::lsp::PathToLSPUri(caller.filename());
+  for (int line : {0, 1}) {
+    auto edit = Rename(line, 21);
+    ASSERT_EQ(edit.changes.size(), 2);
+    ASSERT_EQ(edit.changes[uri].size(), 2);
+    ASSERT_EQ(edit.changes[other].size(), 1);
+    const auto label =
+        edit.changes[other].front().get<verible::lsp::TextEdit>();
+    EXPECT_EQ(label.range.start.line, 1);
+    EXPECT_EQ(label.range.start.character, 8);
+    EXPECT_EQ(label.range.end.character, 12);
+    EXPECT_EQ(label.newText, "fresh");
+  }
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 21};
+  ASSERT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  ASSERT_TRUE(verible::file::SetContents(
+                  caller.filename(),
+                  "module caller; logic data;\nm inst(.data(data));\nm "
+                  "inst2(.data(data)); endmodule\n")
+                  .ok());
+  auto updated = Rename(0, 21);
+  ASSERT_EQ(updated.changes[other].size(), 2);
+  EXPECT_EQ(updated.changes[other][1]["range"]["start"]["line"], 2);
+  // No watcher notification reached the dispatcher since publication.
+  handler.DeferAnalysis(true);
+  ASSERT_TRUE(verible::file::SetContents(caller.filename(),
+                                         "module caller; endmodule\n")
+                  .ok());
+  EXPECT_TRUE(Rename(0, 21).changes.empty());
+}
+
+TEST_F(RenameTest, StandaloneShadowing) {
+  std::string source(
+      "module m; initial begin\n"
+      "int x = 1, y = x;\n"
+      "begin int x; x = y; end\n"
+      "begin int x; x++; end\n"
+      "x = x + y; // x\n"
+      "$display(\"x\", x); end endmodule\n");
+  Open(source);
+  for (int column : {4, 15}) {
+    auto edit = Rename(1, column);
+    ASSERT_EQ(edit.changes.size(), 1);
+    ASSERT_EQ(edit.changes[uri].size(), 5);
+  }
+  EXPECT_EQ(Rename(2, 13).changes[uri].size(), 2);
+  const auto edits =
+      Rename(4, 0).changes[uri].get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 5);
+  for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+    const auto &range = it->range;
+    EXPECT_EQ(range.start.line, range.end.line);
+    EXPECT_EQ(range.end.character, range.start.character + 1);
+    size_t start = 0;
+    for (int i = 0; i < range.start.line; ++i)
+      start = source.find('\n', start) + 1;
+    source.replace(start + range.start.character, 1, it->newText);
+  }
+  EXPECT_EQ(source,
+            "module m; initial begin\n"
+            "int fresh = 1, y = fresh;\n"
+            "begin int x; x = y; end\n"
+            "begin int x; x++; end\n"
+            "fresh = fresh + y; // x\n"
+            "$display(\"x\", fresh); end endmodule\n");
+  Open(source);
+  ASSERT_TRUE(
+      buffers.FindBufferTrackerOrNull(uri)->current()->parsed_successfully());
+  EXPECT_EQ(Rename(4, 0, "x").changes[uri].size(), 5);
+  EXPECT_EQ(Rename(2, 13).changes[uri].size(), 2);
+}
+
+TEST_F(RenameTest, RejectsInvalidNamesAndCaptureInBothDirections) {
+  Open(
+      "module m; int outer; initial begin\n"
+      "int x, y; y = outer;\n"
+      "begin int inner; inner = x; end\n"
+      "end endmodule\n");
+  for (const auto *name : {"module", "x", "y", "outer", "inner", "a.b", "x ",
+                           "x y", "", "1abc", "\\foo ", "$display"}) {
+    EXPECT_TRUE(Rename(1, 4, name).changes.empty()) << name;
+  }
+  EXPECT_EQ(Rename(1, 4, "new_x").changes[uri].size(), 2);
+}
+
+TEST_F(RenameTest, FunctionsTasksAndLoops) {
+  Open(
+      "module m;\n"
+      "function automatic int f(input int arg);\n"
+      "int x = arg; return x; endfunction : f\n"
+      "task automatic t;\n"
+      "int x; x = 0;\n"
+      "for (int i = 0; i < 3; i++) x += i;\n"
+      "endtask : t\nendmodule\n");
+  EXPECT_EQ(Rename(2, 4).changes[uri].size(), 2);
+  EXPECT_EQ(Rename(2, 20).changes[uri].size(), 2);
+  EXPECT_EQ(Rename(4, 7).changes[uri].size(), 3);
+  EXPECT_EQ(Rename(5, 9).changes[uri].size(), 4);
+  EXPECT_EQ(Rename(5, 16).changes[uri].size(), 4);
+  EXPECT_TRUE(Rename(2, 8).changes.empty());
+}
+
+TEST_F(RenameTest, AutomaticVariableInNamedBlockIsLocal) {
+  Open(
+      "module m; initial begin : blk\n"
+      "automatic int x; x = 0; end : blk endmodule\n");
+  EXPECT_EQ(Rename(1, 14).changes[uri].size(), 2);
+}
+
+TEST_F(RenameTest, RequiresProjectForHierarchicalAccess) {
+  Open(
+      "module m;\nlogic x; wire w;\ninitial begin : blk\n"
+      "int y; y = x; end : blk\ninitial blk.y = 1; endmodule\n");
+  EXPECT_TRUE(Rename(1, 6).changes.empty());
+  EXPECT_TRUE(Rename(1, 14).changes.empty());
+  EXPECT_TRUE(Rename(3, 4).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  EXPECT_EQ(Rename(1, 6).changes[uri].size(), 2);
+  EXPECT_EQ(Rename(3, 4).changes[uri].size(), 3);
+  EXPECT_EQ(Rename(4, 12).changes[uri].size(), 3);
+}
+
+TEST_F(RenameTest, RejectsUneditableUseAndObsoleteSnapshot) {
+  Open("module m; initial begin\nint x; x = `VALUE(x); end endmodule\n");
+  EXPECT_TRUE(Rename(1, 4).changes.empty());
+  Open("module m; initial begin\nint x; x++; end endmodule\n");
+  ASSERT_NE(handler.GetSnapshot(), nullptr);
+  handler.DeferAnalysis(true);
+  handler.Invalidate();
+  EXPECT_TRUE(Rename(1, 4).changes.empty());
+}
+
 TEST_F(SymbolTableHandlerTest, UpdateWithUnparseableEditorContentRegression) {
   std::string_view filelist_content;
   const verible::file::testing::ScopedTestFile filelist(

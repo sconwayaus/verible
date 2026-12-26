@@ -57,6 +57,11 @@ class JsonRpcDispatcher {
   static constexpr int kParseError = -32700;
   static constexpr int kMethodNotFound = -32601;
   static constexpr int kInternalError = -32603;
+  // Expected application failures carry a user-facing explanation.
+  struct RequestFailed {
+    std::string message;
+  };
+  static constexpr int kRequestFailed = -32803;
   static constexpr int kRequestCancelled = -32800;
   static constexpr int kContentModified = -32801;
 

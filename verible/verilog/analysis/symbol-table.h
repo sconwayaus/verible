@@ -561,6 +561,10 @@ std::string_view GetPackageQualifier(const ReferenceComponent &reference,
 // Return the declaration behind a scope-visible enum constant alias.
 const SymbolTableNode *GetEnumConstantDeclaration(const SymbolTableNode &alias);
 
+// Automatic procedural variables cannot be selected through a hierarchy.
+bool IsHierarchicallyVisible(const SymbolTableNode &scope,
+                             const SymbolTableNode &member);
+
 const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for

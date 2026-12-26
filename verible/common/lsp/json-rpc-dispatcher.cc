@@ -109,6 +109,9 @@ bool JsonRpcDispatcher::CallRequestHandler(const nlohmann::json &req,
     const auto result = fun_to_call(ExtractParams(req));
     if (!reply_if_obsolete()) SendReply(MakeResponse(req, result));
     return true;
+  } catch (const RequestFailed &failure) {
+    SendReply(CreateError(req, kRequestFailed, failure.message));
+    return true;
   } catch (const std::exception &e) {
     ++exception_count_;
     ++statistic_counters_[method + " : " + e.what()];
