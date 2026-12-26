@@ -27,6 +27,7 @@ BRANCHES_TO_UPDATE=(
     "unpacked_arrays_rule"
     "instance_name_differs_from_type"
     "no_empty_parameter_list"
+    "numeric_format_string_autofix"
     "one_variable_per_declaration"
     "enum_name_declaration_style"
     "default_nettype"
