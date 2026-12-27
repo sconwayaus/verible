@@ -805,12 +805,63 @@ TEST_F(RenameTest, AmbiguousInstanceCanUsePortAsImplicitActual) {
   }
 }
 
+TEST_F(RenameTest, PortRenamePreservesIncompleteWiring) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string child =
+      "module m(input data, clk); wire x = data; endmodule\n";
+  for (const auto *caller :
+       {"m u();", "m u(.clk(w));", "m u(.typo(data));", "m u(.*);",
+        "m u(1, 2, 3);"}) {
+    SCOPED_TRACE(caller);
+    Open(child + "module top; " + caller + " endmodule\n");
+    const auto changes = Rename(0, 15).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    EXPECT_EQ(changes.at(uri).size(), 2);
+  }
+  for (const auto *caller :
+       {"m u(.data());", "m u(.data(unknown));", "m u(.data(clk));",
+        "m u(.bad(1), .data(unknown));", "m u(.clk, .data(1));",
+        "m u(.clk(1), .clk(0), .data(1));", "m u(.data);"}) {
+    SCOPED_TRACE(caller);
+    Open(child + "module top; " + caller + " endmodule\n");
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {0, 15};
+    EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+    const auto changes = Rename(0, 15).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 3);
+    EXPECT_EQ(edits.back().range.start.line, 1);
+    EXPECT_EQ(edits.back().range.start.character,
+              12 + std::string_view(caller).find("data"));
+    const bool shorthand = std::string_view(caller) == "m u(.data);";
+    EXPECT_EQ(edits.back().newText, shorthand ? "fresh(data)" : "fresh");
+  }
+  Open(child + "module top; m u(.data(1), .data(0)); endmodule\n");
+  const auto repeated = Rename(0, 15).changes;
+  ASSERT_EQ(repeated.size(), 1) << reason;
+  const auto edits =
+      repeated.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 4);
+  EXPECT_EQ(edits[2].range.start.character, 17);
+  EXPECT_EQ(edits[3].range.start.character, 27);
+  EXPECT_EQ(edits[2].newText, "fresh");
+  EXPECT_EQ(edits[3].newText, "fresh");
+  Open(child + "module top; wire fresh; m u(.*); endmodule\n");
+  EXPECT_TRUE(Rename(0, 15).changes.empty());
+  Open(child + "module top; m u(.fresh(1), .data(1)); endmodule\n");
+  EXPECT_TRUE(Rename(0, 15).changes.empty());
+}
+
 TEST_F(RenameTest, RefusesIncompleteOrAmbiguousConnections) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
   for (const auto *caller :
-       {"missing u(.*);", "m u(.data);", "m u(.data(), .data());", "m u(.*);",
-        "m u(.data(`VALUE));", "`ifdef TEST\nm u(.data());\n`endif\n",
+       {"missing u(.*);", "m u(.data(`VALUE));",
+        "`ifdef TEST\nm u(.data());\n`endif\n",
         "`include \"missing.svh\"\n"}) {
     SCOPED_TRACE(caller);
     Open(std::string("module m(input data); endmodule\nmodule top;\n") +
