@@ -32,6 +32,7 @@ struct ModulePort {
   std::string_view name;  // Header identifier, including for non-ANSI ports.
 };
 
+// Modules and interfaces share the same port list and connection syntax.
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
     const SymbolTableNode &module);
 

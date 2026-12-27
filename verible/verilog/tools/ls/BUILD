@@ -196,6 +196,7 @@ cc_library(
         "//verible/verilog/CST:functions",
         "//verible/verilog/CST:port",
         "//verible/verilog/CST:tasks",
+        "//verible/verilog/CST:type",
         "//verible/verilog/CST:verilog-nonterminals",
         "//verible/verilog/analysis:module-instantiation",
         "//verible/verilog/analysis:symbol-table",

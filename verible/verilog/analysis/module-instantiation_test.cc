@@ -85,6 +85,39 @@ TEST_F(InstantiationTest, PortBindingsPreserveSourceAndUnmatchedWildcards) {
   EXPECT_EQ(ports[4].implicit_actual, nullptr);
 }
 
+TEST_F(InstantiationTest, InterfaceAndNonAnsiViewConnections) {
+  ScopedTestFile file(testing::TempDir(), R"(interface link(input logic clk);
+  modport sink(input clk);
+endinterface
+module consumer(bus);
+  link.sink bus;
+endmodule
+module top;
+  logic clk;
+  link bus(.*);
+  consumer inst(.bus);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_TRUE(build_statuses_.empty());
+  Resolve();
+  const auto &root = symbols_.Root();
+  const auto &top = root.Find("top")->second;
+  const auto &bus = top.Find("bus")->second;
+  const auto clock = ResolvePortConnections(bus);
+  ASSERT_TRUE(clock);
+  ASSERT_EQ(clock->size(), 1u);
+  EXPECT_EQ(clock->front().formal,
+            &root.Find("link")->second.Find("clk")->second);
+  EXPECT_EQ(clock->front().implicit_actual, &top.Find("clk")->second);
+  const auto view = ResolvePortConnections(top.Find("inst")->second);
+  ASSERT_TRUE(view);
+  ASSERT_EQ(view->size(), 1u);
+  EXPECT_EQ(view->front().formal,
+            &root.Find("consumer")->second.Find("bus")->second);
+  EXPECT_EQ(view->front().implicit_actual, &bus);
+}
+
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
   ScopedTestFile caller(
       testing::TempDir(),

@@ -95,6 +95,27 @@ Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
 
+### Renaming interfaces, modports and clocking blocks
+
+Configure a complete [project file list](#adding-veriblefilelist-for-project-wide-symbol-discovery).
+Each name in `bus_if.master bus` is a separate target. Select `bus_if` to
+rename the interface, `master` to rename the view, or `bus` to rename the
+port. The server follows resolved instances, parameterized types, typed
+ports and virtual interface declarations. It updates matching closing labels,
+clocking references, and modport imports and exports.
+
+A forwarded member such as `input data` shares the signal's name. In
+`.valid(data)` and `sampled = data`, the explicit names `valid` and
+`sampled` have their own uses. Renaming `data` updates the expressions and
+forwarded uses while preserving those aliases. For shorthand and wildcard
+connections, select a separate declaration or use. The server can expand
+the connection to keep the original formal and actual linked.
+
+The server declines ambiguous or unresolved bindings, including virtual
+dispatch it cannot resolve, hidden members, conflicting shared headers,
+mismatched closing labels and changes that would alter implicit connections.
+Review external constraints and consumers outside the project separately.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

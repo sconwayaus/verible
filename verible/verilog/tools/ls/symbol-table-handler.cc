@@ -65,6 +65,7 @@
 #include "verible/verilog/CST/functions.h"
 #include "verible/verilog/CST/port.h"
 #include "verible/verilog/CST/tasks.h"
+#include "verible/verilog/CST/type.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
 #include "verible/verilog/analysis/module-instantiation.h"
 #include "verible/verilog/analysis/symbol-table.h"
@@ -2025,6 +2026,32 @@ bool ReachesScope(const SymbolTableNode &scope, const SymbolTableNode &owner,
   return false;
 }
 
+bool HasInterfaceSyntax(const SymbolInfo &info) {
+  const auto *type = verible::MaybeNode(info.declared_type.syntax_origin);
+  if (type && type->MatchesTag(NodeEnum::kDataType))
+    type = verible::MaybeNode(GetBaseTypeFromDataType(*type));
+  if (!type) return false;
+  if (type->MatchesTag(NodeEnum::kInterfaceType)) return true;
+  // The parser also uses this node for some scope-qualified types.
+  return type->MatchesTag(NodeEnum::kInterfacePortHeader) &&
+         (type->size() == 1 || (*type)[1]->Tag() == verible::LeafTag('.'));
+}
+
+// A typed port or virtual handle can be declared outside the interface.
+bool IsInterfaceRename(const SymbolTableNode &target) {
+  for (const auto *scope = &target; scope; scope = scope->Parent()) {
+    const auto kind = scope->Value().metatype;
+    if (kind == SymbolMetaType::kInterface ||
+        kind == SymbolMetaType::kClocking || kind == SymbolMetaType::kModport)
+      return true;
+  }
+  const auto *type = LookupDeclaredType(target);
+  if (type && (type->Value().metatype == SymbolMetaType::kInterface ||
+               type->Value().metatype == SymbolMetaType::kModport))
+    return true;
+  return HasInterfaceSyntax(target.Value());
+}
+
 // A shorthand label has two identities. Plan its replacement once, before
 // collecting ordinary references (which only see the formal).
 struct ConnectionEdit {
@@ -2038,16 +2065,22 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     std::string_view selected, std::string_view name) {
   const auto &owner = *target.Parent();
   const auto old = *target.Key();
-  const auto ports = ResolveModulePorts(owner);
-  if (!ports || target.Value().is_conditionally_compiled)
+  if (target.Value().is_conditionally_compiled)
     return absl::FailedPreconditionError(
         "Ambiguous module or port declaration");
 
   std::vector<ConnectionEdit> edits;
-  for (const auto &port : *ports) {
-    if (port.formal == &target && port.name.data() != old.data())
-      edits.push_back(
-          {port.name, owner.Value().file_origin, std::string(name)});
+  if (owner.Value().metatype == SymbolMetaType::kModule ||
+      owner.Value().metatype == SymbolMetaType::kInterface) {
+    const auto ports = ResolveModulePorts(owner);
+    if (!ports)
+      return absl::FailedPreconditionError(
+          "Ambiguous module or port declaration");
+    for (const auto &port : *ports) {
+      if (port.formal == &target && port.name.data() != old.data())
+        edits.push_back(
+            {port.name, owner.Value().file_origin, std::string(name)});
+    }
   }
 
   // An included instance may have different implicit actuals in each
@@ -2176,7 +2209,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   // Non-ANSI header names are neither references nor body declarations.
   if (!target) {
     snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
-      if (scope.Value().metatype != SymbolMetaType::kModule) return;
+      if (scope.Value().metatype != SymbolMetaType::kModule &&
+          scope.Value().metatype != SymbolMetaType::kInterface)
+        return;
       const auto ports = ResolveModulePorts(scope);
       if (!ports) return;
       for (const auto &port : *ports) {
@@ -2223,9 +2258,38 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
+  const bool interface_edit = IsInterfaceRename(*target);
+  if (interface_edit) {
+    if (!snapshot->complete_filelist_)
+      return absl::FailedPreconditionError(
+          "Interface rename requires a complete project file list");
+    for (const auto *scope = &owner; scope; scope = scope->Parent()) {
+      if (scope->Value().has_conflicting_declaration)
+        return absl::FailedPreconditionError("Ambiguous enclosing scope");
+    }
+    const auto *type = LookupDeclaredType(*target);
+    if (HasInterfaceSyntax(info) &&
+        (!type || type->Value().has_conflicting_declaration ||
+         (type->Value().metatype != SymbolMetaType::kInterface &&
+          type->Value().metatype != SymbolMetaType::kModport)))
+      return absl::FailedPreconditionError(
+          "Unresolved or ambiguous interface type");
+    if (type && type->Parent() &&
+        type->Parent()->Value().has_conflicting_declaration)
+      return absl::FailedPreconditionError("Ambiguous interface declaration");
+    if (replacement && owner.Value().forwarded_members.count(name))
+      return absl::InvalidArgumentError(
+          "Name conflicts with a forwarded member");
+  }
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool interface_connection =
+      interface_edit &&
+      info.metatype == SymbolMetaType::kDataNetVariableInstance &&
+      owner.Value().metatype != SymbolMetaType::kModport &&
+      owner.Value().metatype != SymbolMetaType::kClocking;
+  const bool project_edit = module_signal || interface_edit;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2256,7 +2320,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         {.range = location->range, .newText = std::string(text)});
   };
   std::set<const char *> special;
-  if (module_signal) {
+  if (module_signal || interface_connection) {
     const auto connections =
         PlanConnections(*snapshot, *target, token->text(), name);
     if (!connections.ok()) return connections.status();
@@ -2268,27 +2332,47 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const auto add = [&](std::string_view id, const VerilogSourceFile *file) {
     if (!special.count(id.data())) record(id, file, name);
   };
+  const auto audit = [&](std::string_view id) {
+    return id == old || (interface_edit && id == name);
+  };
   add(old, info.file_origin);
   for (auto id : info.supplement_definitions) add(id, info.file_origin);
 
   snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     if (!status.ok()) return;
-    if (&scope != target && scope.Key() && *scope.Key() == old &&
+    if (&scope != target && scope.Key() && audit(*scope.Key()) &&
         CanonicalReferenceTarget(&scope) != target)
       other.insert(scope.Key()->data());
-    if (module_signal && &scope != &owner &&
-        scope.Value().metatype == SymbolMetaType::kModule) {
+    if (project_edit && &scope != &owner &&
+        (scope.Value().metatype == SymbolMetaType::kModule ||
+         scope.Value().metatype == SymbolMetaType::kInterface)) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
-          if (port.name == old) other.insert(port.name.data());
+          if (audit(port.name)) other.insert(port.name.data());
       }
     }
-    if (module_signal && &scope != target) {
+    if (project_edit && &scope != target) {
       for (auto id : scope.Value().supplement_definitions)
-        if (id == old) other.insert(id.data());
+        if (audit(id)) other.insert(id.data());
+    }
+    if (interface_edit) {
+      const auto &members = scope.Value().forwarded_members;
+      const auto forwarded = members.find(old);
+      if (forwarded != members.end() &&
+          forwarded->second->resolved_symbol == target &&
+          ((info.metatype == SymbolMetaType::kDataNetVariableInstance &&
+            scope.Find(old) != scope.end()) ||
+           (replacement &&
+            (scope.Find(name) != scope.end() || members.count(name))))) {
+        status = absl::InvalidArgumentError(
+            "Name conflicts in a modport or clocking block");
+        return;
+      }
     }
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
+      bool uses_interface = false;
+      bool incomplete = false;
       verible::ApplyPreOrder(
           *ref.components, [&](const ReferenceComponentNode &node) {
             const auto &component = node.Value();
@@ -2297,32 +2381,63 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 CanonicalReferenceTarget(component.resolved_symbol);
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
+            if (info.metatype == SymbolMetaType::kInterface &&
+                component.is_instantiation_type && id == old &&
+                resolved != target) {
+              status = absl::FailedPreconditionError(
+                  "Ambiguous interface instance type");
+              return;
+            }
+            incomplete |=
+                !resolved || resolved->Value().has_conflicting_declaration;
+            if (interface_edit && resolved &&
+                (info.metatype == SymbolMetaType::kInterface ||
+                 info.metatype == SymbolMetaType::kModport)) {
+              const auto *type = LookupDeclaredType(*resolved);
+              uses_interface |=
+                  type == target ||
+                  (type && type->Value().metatype == SymbolMetaType::kModport &&
+                   type->Parent() == target);
+            }
             if (resolved == target) {
+              uses_interface |= interface_edit;
+              if (interface_edit && replacement && lexical &&
+                  LookupVisibleSymbol(scope, name, id)) {
+                status = absl::InvalidArgumentError(
+                    "Name would hide an interface reference");
+                return;
+              }
               if (replacement && lexical && !ReachesScope(scope, owner, name) &&
                   ReachesScope(scope, owner, old)) {
                 status = absl::InvalidArgumentError(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id, module_signal || !scope.Value().file_origin
+              add(id, project_edit || !scope.Value().file_origin
                           ? snapshot->project().LookupFileOrigin(id)
                           : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (hierarchical || (module_signal && !lexical) ||
+              if (!resolved && (interface_edit || hierarchical ||
+                                (module_signal && !lexical) ||
                                 (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||
-                        (module_signal && !resolved && !lexical))) {
+                        (project_edit && !resolved && !lexical))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
+            } else if (interface_edit && id == name && resolved) {
+              other.insert(id.data());
             }
           });
+      if (uses_interface && incomplete)
+        status =
+            absl::FailedPreconditionError("Incomplete interface reference");
     }
   });
   if (!status.ok()) return status;
@@ -2358,12 +2473,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
     for (const auto &[path, file] : snapshot->project()) {
+      if (!file->Status().ok() || !file->GetTextStructure())
+        return absl::FailedPreconditionError("Incomplete project source");
       for (const auto &item : file->GetTextStructure()->TokenStream()) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
         if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
@@ -2371,7 +2488,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             kind == MacroIdItem ||
             (kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
-            (kind == SymbolIdentifier && item.text() == old &&
+            (kind == SymbolIdentifier && audit(item.text()) &&
              !bound.count(item.text().data()) &&
              !other.count(item.text().data()))) {
           return absl::FailedPreconditionError(
