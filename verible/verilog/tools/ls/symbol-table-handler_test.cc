@@ -653,8 +653,9 @@ TEST_F(RenameTest, NestedFileListUsesProjectRootAsFallback) {
         dir, "+incdir+./src\n./m.sv\n./caller.sv\n", "verible.filelist");
     const verible::file::testing::ScopedTestFile header(
         headers, "`define VALUE 1\n", "defs.svh");
-    Open("module m; logic data; assign data = 1; endmodule\n"
-         "`include \"defs.svh\"\n");
+    Open(
+        "module m; logic data; assign data = 1; endmodule\n"
+        "`include \"defs.svh\"\n");
     EXPECT_TRUE(Rename(0, 17).changes.empty());
     const verible::file::testing::ScopedTestFile caller(
         sources_dir, "module top; m u(); wire x = u.data; endmodule\n",
@@ -688,23 +689,23 @@ TEST_F(RenameTest, GuardedMacroDefinitionsAndUnrelatedAssignment) {
                               "`include \"macros.svh\"\n"
                               "module caller; int b;\n`SET\nendmodule\n",
                               "caller.sv");
-  Open("`include \"macros.svh\"\n"
-       "module m; logic data; assign data = 1; endmodule\n");
+  Open(
+      "`include \"macros.svh\"\n"
+      "module m; logic data; assign data = 1; endmodule\n");
   verible::lsp::PrepareRenameParams prepare;
   prepare.textDocument.uri = uri;
   prepare.position = {1, 16};
   EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
   EXPECT_EQ(Rename(1, 16).changes[uri].size(), 2) << reason;
   EXPECT_TRUE(Rename(1, 16, "b").changes.empty());
-  for (const auto *definition : {"`define SET data = 1;\n",
-                                 "`define SET u.data = 1;\n",
-                                 "`define SET u(.*);\n",
-                                 "`define SET `OTHER\n",
-                                 "`define SET b = 1;\n`define SET data = 1;\n",
-                                 "`ifndef GUARD\n`define GUARD\n"
-                                 "`define SET b = 1;\nlogic data;\n`endif\n",
-                                 "`ifndef GUARD\n`define GUARD\n"
-                                 "`define SET b = 1;\n`else\n`endif\n"}) {
+  for (const auto *definition :
+       {"`define SET data = 1;\n", "`define SET u.data = 1;\n",
+        "`define SET u(.*);\n", "`define SET `OTHER\n",
+        "`define SET b = 1;\n`define SET data = 1;\n",
+        "`ifndef GUARD\n`define GUARD\n"
+        "`define SET b = 1;\nlogic data;\n`endif\n",
+        "`ifndef GUARD\n`define GUARD\n"
+        "`define SET b = 1;\n`else\n`endif\n"}) {
     SCOPED_TRACE(definition);
     ASSERT_TRUE(verible::file::SetContents(header.filename(), definition).ok());
     EXPECT_TRUE(Rename(1, 16).changes.empty());
