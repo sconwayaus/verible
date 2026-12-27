@@ -676,17 +676,17 @@ TEST_F(RenameTest, InternalSignalOnlyRequiresRelevantConnections) {
                              "missing u(.x);", "missing u(data);"}) {
     SCOPED_TRACE(caller);
     Open(std::string("module m; logic data;\n") + caller + "\nendmodule\n");
-    EXPECT_EQ(Rename(0, 17).changes[uri].size(),
-              std::string_view(caller).find("data") == std::string_view::npos
-                  ? 1
-                  : 2) << reason;
+    EXPECT_EQ(
+        Rename(0, 17).changes[uri].size(),
+        std::string_view(caller).find("data") == std::string_view::npos ? 1 : 2)
+        << reason;
   }
   Open("module m; logic data; endmodule\nmodule m; endmodule\n");
   EXPECT_TRUE(Rename(0, 17).changes.empty());
   EXPECT_NE(reason.find("Conflicting declarations of m"), std::string::npos)
       << reason;
-  for (const auto *caller : {"missing u(.*);", "missing u(.data);",
-                             "missing u(.fresh);"}) {
+  for (const auto *caller :
+       {"missing u(.*);", "missing u(.data);", "missing u(.fresh);"}) {
     SCOPED_TRACE(caller);
     Open(std::string("module m; logic data;\n") + caller + "\nendmodule\n");
     EXPECT_TRUE(Rename(0, 17).changes.empty());
@@ -696,8 +696,9 @@ TEST_F(RenameTest, InternalSignalOnlyRequiresRelevantConnections) {
 TEST_F(RenameTest, UnrelatedPositionalInstanceDoesNotBlockPort) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
-  Open("module m(input clk); missing u(clk); endmodule\n"
-       "module top; m child(.clk()); endmodule\n");
+  Open(
+      "module m(input clk); missing u(clk); endmodule\n"
+      "module top; m child(.clk()); endmodule\n");
   EXPECT_EQ(Rename(0, 16).changes[uri].size(), 3) << reason;
 }
 

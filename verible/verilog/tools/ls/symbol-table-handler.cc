@@ -2251,8 +2251,8 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
       connections.emplace();
     }
     if (!connections) {
-      status = absl::FailedPreconditionError(absl::StrCat(
-          "Unresolved or ambiguous instance: ", *instance.Key()));
+      status = absl::FailedPreconditionError(
+          absl::StrCat("Unresolved or ambiguous instance: ", *instance.Key()));
       return;
     }
     std::string expansion;
@@ -2619,7 +2619,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   // Also account for a proposed hierarchy or package name in syntax the
   // resolver skips, such as an instance injected by bind into the target scope.
   const auto audit = [&](std::string_view id) {
-    return id == old || ((hierarchy || package || interface_edit) && id == name);
+    return id == old ||
+           ((hierarchy || package || interface_edit) && id == name);
   };
   add(old, info.file_origin);
   if (const auto label = EndLabel(*target); !label.empty())
