@@ -105,9 +105,14 @@ other connections implicit. These checks run even with instantiation
 diagnostics disabled.
 
 The server declines the whole rename if it cannot verify the connections.
-Examples include missing or unparseable sources, unresolved instances,
+Examples include missing or unparseable sources, ambiguous callers,
 aliased ports, conflicting uses of a shared header, an unmatched wildcard
 port being renamed, or a new signal name that would connect another port.
+For an internal signal, an unresolved instance only blocks connection planning
+if a wildcard or shorthand could bind the old or new name. Explicit expressions
+still require resolved references. Port renames can also proceed past unrelated
+positional instances. Include only one definition of each module
+in the project, including testbenches.
 Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
@@ -278,7 +283,10 @@ Otherwise, it can be easily created using such tools as `find`, e.g.:
 find . -name "*.sv" -o -name "*.svh" -o -name "*.v" | sort > verible.filelist
 ```
 
-The paths in the `verible.filelist` can be either relative to the location of the file or absolute.
+Source paths can be absolute or relative to the file list. If a relative
+entry is missing there, the server also checks the project root. For example,
+`./sim/test.sv` in `.vscode/verible.filelist` resolves to `sim/test.sv` in the
+workspace when `.vscode/sim/test.sv` is absent.
 It is possible to change the default name of the filelist with the `--file_list_path <new-file-name>` flag.
 
 Use `+incdir+path` in the file list or on the command line to configure
