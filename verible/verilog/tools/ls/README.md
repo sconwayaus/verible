@@ -135,6 +135,21 @@ macro calls or conditional compilation can also prevent verification.
 Use explicit port expressions when a shorthand port shares the old or new
 name. Review external overrides supplied by build scripts separately.
 
+### Renaming a module
+
+List the module and its callers in `verible.filelist`. Select the declaration,
+its matching `endmodule : name` label, an instantiation type, or a resolved
+`bind` target or bound type. For example, renaming `fifo` to `fifo_core`
+changes `fifo #(.N(2)) a(), b();` to `fifo_core #(.N(2)) a(), b();`.
+The instance names and parameter overrides stay the same.
+
+The server declines the entire rename for duplicate or nested module
+declarations, mismatched labels, conflicting include contexts, incomplete
+sources, unresolved `bind` references, or library and configuration declarations.
+Macros and conditional compilation can also prevent verification.
+Review filenames, build settings that select a top module, external
+constraints and unlisted consumers separately. Rename leaves those unchanged.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

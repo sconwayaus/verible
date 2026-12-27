@@ -65,6 +65,7 @@
 #include "verible/verilog/CST/declaration.h"
 #include "verible/verilog/CST/functions.h"
 #include "verible/verilog/CST/macro.h"
+#include "verible/verilog/CST/module.h"
 #include "verible/verilog/CST/port.h"
 #include "verible/verilog/CST/tasks.h"
 #include "verible/verilog/CST/type.h"
@@ -2265,8 +2266,12 @@ std::vector<std::string_view> FormalNames(const SymbolTableNode &routine) {
 }
 
 std::string_view EndLabel(const SymbolTableNode &node) {
-  if (!IsSubroutine(node)) return {};
   const auto *decl = verible::MaybeNode(node.Value().syntax_origin);
+  if (decl && decl->MatchesTag(NodeEnum::kModuleDeclaration)) {
+    const auto *label = GetModuleEndLabel(*decl);
+    return label ? label->get().text() : std::string_view{};
+  }
+  if (!IsSubroutine(node)) return {};
   if (!decl ||
       !decl->MatchesTagAnyOf(
           {NodeEnum::kFunctionDeclaration, NodeEnum::kTaskDeclaration}) ||
@@ -2404,10 +2409,19 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
+  const bool module = info.metatype == SymbolMetaType::kModule && syntax &&
+                      syntax->MatchesTag(NodeEnum::kModuleDeclaration);
+  if (module &&
+      (!snapshot->complete_filelist_ || &owner != &snapshot->table().Root())) {
+    return absl::FailedPreconditionError(
+        "Module rename requires a top-level declaration and a complete project "
+        "file list");
+  }
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
-  const bool project_edit = module_signal || subroutine_edit || parameter;
+  const bool project_edit =
+      module || module_signal || subroutine_edit || parameter;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2517,6 +2531,16 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                   "Invalid or ambiguous parameter override");
               return;
             }
+            // A lexical lookup can find a local value where the syntax
+            // requires a design unit. Do not silently skip that caller.
+            if (module && ((component.is_bind_reference && !resolved) ||
+                           (id == old && resolved != target &&
+                            (component.is_instantiation_type ||
+                             component.is_bind_reference)))) {
+              status = absl::FailedPreconditionError(
+                  "Cannot verify a module instance or bind directive");
+              return;
+            }
             if (resolved == target) {
               if (replacement && lexical &&
                   ((!ReachesScope(scope, owner, name) &&
@@ -2535,8 +2559,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (subroutine_edit || parameter || hierarchical ||
-                                (module_signal && !lexical) ||
+              if (!resolved && (module || subroutine_edit || parameter ||
+                                hierarchical || (module_signal && !lexical) ||
                                 (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
@@ -2611,6 +2635,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         if (parameter && kind == TK_defparam)
           return absl::FailedPreconditionError(
               "Cannot verify defparam paths during parameter rename");
+        if (module && (kind == TK_config || kind == TK_library))
+          return absl::FailedPreconditionError(
+              "Cannot verify library or configuration bindings");
         if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
             kind == MacroIdentifier || kind == MacroArg ||
             kind == MacroIdItem ||

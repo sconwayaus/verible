@@ -1032,6 +1032,121 @@ TEST_F(RenameTest, UnsafeParameterOverrides) {
   }
 }
 
+TEST_F(RenameTest, ModuleTypesAndLabelsAcrossProject) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\na.sv\nb.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile a(sources_dir, "module a; endmodule\n", "a.sv");
+  const std::string closed = "module b; fifo u_fifo(); endmodule // fifo\n";
+  const ScopedTestFile b(sources_dir, closed, "b.sv");
+  const std::string child =
+      "module fifo #(parameter N=1); endmodule : fifo\n"
+      "module unrelated; string fifo = \"fifo\"; endmodule\n";
+  const std::string caller = "module a; fifo #(.N(2)) x(), y(); endmodule\n";
+  Open(child);
+  const auto open_uri = verible::lsp::PathToLSPUri(a.filename());
+  const auto closed_uri = verible::lsp::PathToLSPUri(b.filename());
+  const auto update = [&](const std::string &source) {
+    auto buffer = verible::lsp::EditTextBuffer(source);
+    buffer.set_last_global_version(++version);
+    buffers.GetSubscriptionCallback()(open_uri, &buffer);
+  };
+  update(caller);
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  const auto changes = Rename(0, 7).changes;
+  ASSERT_EQ(changes.size(), 3) << reason;
+  EXPECT_EQ(Rename(0, 42).changes, changes);
+  const auto apply = [&](const std::string &path, std::string source,
+                         size_t count) {
+    const auto edits =
+        changes.at(path).get<std::vector<verible::lsp::TextEdit>>();
+    EXPECT_EQ(edits.size(), count);
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      const auto &range = it->range;
+      EXPECT_EQ(range.start.line, 0);
+      EXPECT_EQ(range.end.line, 0);
+      EXPECT_EQ(range.end.character, range.start.character + 4);
+      EXPECT_EQ(source.substr(range.start.character, 4), "fifo");
+      source.replace(range.start.character, 4, it->newText);
+    }
+    return source;
+  };
+  const auto updated = apply(uri, child, 2);
+  const auto unsaved = apply(open_uri, caller, 1);
+  const auto disk = apply(closed_uri, closed, 1);
+  EXPECT_EQ(updated,
+            "module fresh #(parameter N=1); endmodule : fresh\n"
+            "module unrelated; string fifo = \"fifo\"; endmodule\n");
+  EXPECT_EQ(unsaved, "module a; fresh #(.N(2)) x(), y(); endmodule\n");
+  EXPECT_EQ(disk, "module b; fresh u_fifo(); endmodule // fifo\n");
+  Open(updated);
+  update(unsaved);
+  ASSERT_TRUE(verible::file::SetContents(b.filename(), disk).ok());
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  ASSERT_TRUE(handler.GetSnapshot());
+  EXPECT_TRUE(
+      CheckModuleInstantiations(handler.GetSnapshot()->table()).empty());
+  const auto reverse = Rename(0, 7, "fifo").changes;
+  ASSERT_EQ(reverse.size(), 3) << reason;
+  EXPECT_EQ(reverse.at(uri).size(), 2);
+  EXPECT_EQ(reverse.at(open_uri).size(), 1);
+  EXPECT_EQ(reverse.at(closed_uri).size(), 1);
+}
+
+TEST_F(RenameTest, ModuleBindTargetsAndTypes) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "module fifo #(parameter N=1); endmodule\n"
+      "module monitor; endmodule module host; endmodule\n"
+      "bind fifo monitor probe();\n"
+      "bind host fifo #(.N(2)) u_fifo();\n");
+  const auto changes = Rename(0, 7).changes;
+  ASSERT_EQ(changes.at(uri).size(), 3) << reason;
+  EXPECT_EQ(Rename(2, 5).changes, changes);
+  EXPECT_EQ(Rename(3, 10).changes, changes);
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  EXPECT_EQ(changes.at(uri)[1]["range"]["start"]["character"], 5);
+  EXPECT_EQ(changes.at(uri)[2]["range"]["start"]["character"], 10);
+}
+
+TEST_F(RenameTest, ModuleTypeInSharedHeader) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "bind fifo probe u();\n",
+                              "caller.svh");
+  Open(
+      "module fifo; endmodule module probe; endmodule\n"
+      "module a;\n`include \"caller.svh\"\nendmodule\n"
+      "module b;\n`include \"caller.svh\"\nendmodule\n");
+  const auto changes = Rename(0, 7).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
+            1);
+  Open(
+      "module fifo; endmodule module probe; endmodule\n"
+      "module a;\n`include \"caller.svh\"\nendmodule\n"
+      "module b; wire fifo;\n`include \"caller.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(0, 7).changes.empty());
+}
+
+TEST_F(RenameTest, RejectsUnsafeModuleRename) {
+  Open("module fifo; endmodule\n");
+  EXPECT_TRUE(Rename(0, 7).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *suffix :
+       {" : wrong", " module fifo; endmodule", " module fresh; endmodule",
+        " module top; wire fresh; fifo u(); endmodule",
+        " config cfg; design work.fifo; endconfig", " library lib rtl/*.v;",
+        " module top; wire fifo; fifo u(); endmodule",
+        " bind fifo missing probe();", " bind missing fifo inst();",
+        " module top; `TYPE u(); endmodule"}) {
+    Open(std::string("module fifo; endmodule") + suffix + "\n");
+    EXPECT_TRUE(Rename(0, 7).changes.empty()) << suffix;
+  }
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"

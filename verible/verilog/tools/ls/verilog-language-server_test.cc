@@ -3705,6 +3705,45 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameParameterOverride) {
   EXPECT_TRUE(json::parse(GetResponse())["result"].is_null());
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameModuleFromInstanceType) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(root_dir, "m.sv\nchild.sv\n", "verible.filelist");
+  const ScopedTestFile child(root_dir, "module fifo; endmodule : fifo\n",
+                             "child.sv");
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const std::string source = "module top; fifo a(), b(); endmodule\n";
+  const ScopedTestFile file(root_dir, source, "m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 13};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const auto range = json::parse(GetResponse())["result"];
+  EXPECT_EQ(range["start"]["character"], 12);
+  EXPECT_EQ(range["end"]["character"], 16);
+
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  rename.newName = "queue_unit";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto changes = json::parse(GetResponse())["result"]["changes"];
+  ASSERT_EQ(changes.size(), 2);
+  ASSERT_EQ(changes.at(uri).size(), 1);
+  EXPECT_EQ(changes.at(uri)[0]["range"], range);
+  EXPECT_EQ(changes.at(uri)[0]["newText"], "queue_unit");
+  EXPECT_EQ(changes.at(PathToLSPUri(child.filename())).size(), 2);
+
+  // A second declaration appeared after prepare. No partial edits are safe.
+  ASSERT_OK(verible::file::SetContents(
+      child.filename(), "module fifo; endmodule\nmodule fifo; endmodule\n"));
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto response = json::parse(GetResponse());
+  EXPECT_FALSE(response.contains("result"));
+  EXPECT_TRUE(response.contains("error"));
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
