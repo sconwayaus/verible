@@ -6049,9 +6049,9 @@ TEST_F(BuildSymbolTableTest, FunctionCallResolvedNamedParameters) {
 
 TEST_F(BuildSymbolTableTest, AmbiguousImportIsDistinctFromMissingName) {
   TestVerilogSourceFile src("imports.sv",
-                           "package a; int x; endpackage\n"
-                           "package b; int x; endpackage\n"
-                           "module m; import a::*, b::*; endmodule\n");
+                            "package a; int x; endpackage\n"
+                            "package b; int x; endpackage\n"
+                            "module m; import a::*, b::*; endmodule\n");
   ASSERT_TRUE(src.Parse().ok());
   SymbolTable table(nullptr);
   const auto build_diagnostics = BuildSymbolTable(src, &table);
