@@ -3849,6 +3849,39 @@ endinterface : bus_if
   EXPECT_FALSE(result.contains("result"));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameWithUnrelatedInstance) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\ncore.sv\n",
+                                                    "verible.filelist");
+  const verible::file::testing::ScopedTestFile core(
+      root_dir, "module core; missing u(.*); endmodule\n", "core.sv");
+  const std::string source =
+      "module test;\nlogic core_halted;\nassign core_halted = 1;\nendmodule\n";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {2, 8};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  EXPECT_FALSE(json::parse(GetResponse())["result"].is_null());
+
+  verible::lsp::RenameParams params;
+  params.textDocument.uri = uri;
+  params.newName = "stopped";
+  params.position = prepare.position;
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const auto &changes = response["result"]["changes"];
+  ASSERT_EQ(changes.size(), 1);
+  ASSERT_TRUE(changes.contains(uri));
+  const auto &edits = changes[uri];
+  ASSERT_EQ(edits.size(), 2);
+  EXPECT_EQ(edits[0]["range"]["start"]["line"], 1);
+  EXPECT_EQ(edits[1]["range"]["start"]["line"], 2);
+  for (const auto &edit : edits) EXPECT_EQ(edit["newText"], "stopped");
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
