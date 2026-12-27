@@ -113,9 +113,12 @@ rename. The server checks whether a shorthand or wildcard could use the
 selected signal under its old or new name in the caller's scope. Explicit
 expressions still require resolved references. Include only one definition
 of each module in the project, including testbenches.
-Macro calls and conditional compilation anywhere in the project can also
-prevent verification. Check external top-level selections, constraint paths
-and UVM factory strings separately.
+An include guard around macro definitions alone allows module signal and
+port renames. A standalone macro item such as `` `SET `` is also supported if
+its sole definition expands to a plain decimal assignment such as `b = 1;`
+and the assigned identifier differs from both names. Other macro calls and
+conditional compilation can prevent verification. Check external top-level
+selections, constraint paths and UVM factory strings separately.
 
 ### Renaming a function, task or formal argument
 
@@ -302,7 +305,7 @@ includes, and the file list for external changes before project symbol analysis.
 Closing a document restores its disk contents if it is listed in the project.
 An unlisted document is removed from project-wide analysis on close unless it
 is referenced by an include. Relative `+incdir+` entries also fall back to the
-file list's directory.
+file list's directory and then the workspace root for nested file lists.
 
 ### Project Root
 The Language Server looks for the `verible.filelist` file in the project root.
