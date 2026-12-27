@@ -63,6 +63,7 @@
 #include "verible/common/util/tree-operations.h"
 #include "verible/verilog/CST/declaration.h"
 #include "verible/verilog/CST/functions.h"
+#include "verible/verilog/CST/module.h"
 #include "verible/verilog/CST/port.h"
 #include "verible/verilog/CST/tasks.h"
 #include "verible/verilog/CST/verilog-nonterminals.h"
@@ -2122,6 +2123,13 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
   return edits;
 }
 
+std::string_view ModuleEndLabel(const SymbolTableNode &scope) {
+  const auto *decl = verible::MaybeNode(scope.Value().syntax_origin);
+  if (!decl || !decl->MatchesTag(NodeEnum::kModuleDeclaration)) return {};
+  const auto *label = GetModuleEndLabel(*decl);
+  return label ? label->get().text() : std::string_view{};
+}
+
 struct RenameFile {
   const VerilogSourceFile *source = nullptr;
   std::vector<verible::lsp::TextEdit> changes;
@@ -2173,10 +2181,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   }
   const auto *target =
       CanonicalReferenceTarget(snapshot->FindDefinitionNode(token->text()));
-  // Non-ANSI header names are neither references nor body declarations.
+  // Closing labels and non-ANSI header names are absent from reference lookup.
   if (!target) {
     snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
       if (scope.Value().metatype != SymbolMetaType::kModule) return;
+      if (ModuleEndLabel(scope).data() == token->text().data()) {
+        target = &scope;
+        return;
+      }
       const auto ports = ResolveModulePorts(scope);
       if (!ports) return;
       for (const auto &port : *ports) {
@@ -2223,9 +2235,18 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
+  const bool module = info.metatype == SymbolMetaType::kModule && syntax &&
+                      syntax->MatchesTag(NodeEnum::kModuleDeclaration);
+  if (module &&
+      (!snapshot->complete_filelist_ || &owner != &snapshot->table().Root())) {
+    return absl::FailedPreconditionError(
+        "Module rename requires a top-level declaration and a complete project "
+        "file list");
+  }
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool project_edit = module_signal || module;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2269,6 +2290,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     if (!special.count(id.data())) record(id, file, name);
   };
   add(old, info.file_origin);
+  if (const auto label = ModuleEndLabel(*target); !label.empty())
+    add(label, info.file_origin);
   for (auto id : info.supplement_definitions) add(id, info.file_origin);
 
   snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
@@ -2276,14 +2299,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     if (&scope != target && scope.Key() && *scope.Key() == old &&
         CanonicalReferenceTarget(&scope) != target)
       other.insert(scope.Key()->data());
-    if (module_signal && &scope != &owner &&
+    if (project_edit && &scope != &owner &&
         scope.Value().metatype == SymbolMetaType::kModule) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
           if (port.name == old) other.insert(port.name.data());
       }
     }
-    if (module_signal && &scope != target) {
+    if (project_edit && &scope != target) {
       for (auto id : scope.Value().supplement_definitions)
         if (id == old) other.insert(id.data());
     }
@@ -2297,6 +2320,16 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 CanonicalReferenceTarget(component.resolved_symbol);
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
+            // A lexical lookup can find a local value where the syntax
+            // requires a design unit. Do not silently skip that caller.
+            if (module && ((component.is_bind_reference && !resolved) ||
+                           (id == old && resolved != target &&
+                            (component.is_instantiation_type ||
+                             component.is_bind_reference)))) {
+              status = absl::FailedPreconditionError(
+                  "Cannot verify a module instance or bind directive");
+              return;
+            }
             if (resolved == target) {
               if (replacement && lexical && !ReachesScope(scope, owner, name) &&
                   ReachesScope(scope, owner, old)) {
@@ -2304,15 +2337,16 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id, module_signal || !scope.Value().file_origin
+              add(id, project_edit || !scope.Value().file_origin
                           ? snapshot->project().LookupFileOrigin(id)
                           : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (hierarchical || (module_signal && !lexical) ||
-                                (lexical && ReachesScope(scope, owner, old)))) {
+              if (!resolved &&
+                  (module || hierarchical || (module_signal && !lexical) ||
+                   (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               }
@@ -2358,14 +2392,19 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
     for (const auto &[path, file] : snapshot->project()) {
+      if (!file->Status().ok() || !file->GetTextStructure())
+        return absl::FailedPreconditionError("Incomplete project source");
       for (const auto &item : file->GetTextStructure()->TokenStream()) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
+        if (module && (kind == TK_config || kind == TK_library))
+          return absl::FailedPreconditionError(
+              "Cannot verify library or configuration bindings");
         if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
             kind == MacroIdentifier || kind == MacroArg ||
             kind == MacroIdItem ||
@@ -2375,7 +2414,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
              !bound.count(item.text().data()) &&
              !other.count(item.text().data()))) {
           return absl::FailedPreconditionError(
-              "Cannot prove all project connections are editable");
+              "Cannot prove all project occurrences are editable");
         }
       }
     }

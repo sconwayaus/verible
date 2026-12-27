@@ -466,9 +466,13 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kLPValue:
         HandlePossibleImplicitDeclaration(node);
         break;
-      case NodeEnum::kBindDirective:
-        // TODO(#1241) Not handled right now.
-        // TODO(#1255) Not handled right now.
+      case NodeEnum::kBindTargetInstance:
+        // The directive's target and optional paths are ordinary references.
+        // Only visit the bound type here. The injected instance and its
+        // connections belong to the target scope.
+        if (const auto *type = verible::MaybeNode(node.front().get())) {
+          DescendDataType(*type);
+        }
         break;
       case NodeEnum::kSeqBlock:
       case NodeEnum::kParBlock:
@@ -1113,6 +1117,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
             {NodeEnum::kUnqualifiedId, NodeEnum::kMethodCallExtension}),
         .is_type_reference = is_type,
         .is_instantiation_type = is_type && IsInstantiationType(),
+        .is_bind_reference = Context().IsInside(NodeEnum::kBindDirective),
         .is_named_port = Context().DirectParentIs(NodeEnum::kActualNamedPort),
         .is_named_parameter = Context().DirectParentsAre(
             {NodeEnum::kParamByName, NodeEnum::kActualParameterByNameList}),

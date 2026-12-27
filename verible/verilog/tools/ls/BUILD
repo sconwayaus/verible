@@ -194,6 +194,7 @@ cc_library(
         "//verible/common/util:tree-operations",
         "//verible/verilog/CST:declaration",
         "//verible/verilog/CST:functions",
+        "//verible/verilog/CST:module",
         "//verible/verilog/CST:port",
         "//verible/verilog/CST:tasks",
         "//verible/verilog/CST:verilog-nonterminals",

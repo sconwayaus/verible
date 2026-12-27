@@ -172,6 +172,9 @@ struct ReferenceComponent {
   bool is_type_reference = false;
   bool is_instantiation_type = false;
 
+  // A bind target, target path or bound type (including its parameters).
+  bool is_bind_reference = false;
+
   // Names introduced by a dot in a named association list.
   bool is_named_port = false;
   bool is_named_parameter = false;

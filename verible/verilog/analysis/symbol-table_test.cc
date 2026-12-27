@@ -1201,6 +1201,28 @@ TEST_F(BuildSymbolTableTest, ModuleDeclarationNestedDuplicate) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, BindTargetAndBoundType) {
+  TestVerilogSourceFile src("bind.sv",
+                            "module dut; endmodule\n"
+                            "module probe #(parameter N=1); endmodule\n"
+                            "bind dut probe #(.N(2)) injected();\n");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  const auto diagnostics = BuildSymbolTable(src, &table);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  std::vector<absl::Status> errors;
+  table.Resolve(&errors);
+  EXPECT_EMPTY_STATUSES(errors);
+  const auto &root = table.Root();
+  const auto refs = root.Value().LocalReferencesMapViewForTesting();
+  for (const auto *name : {"dut", "probe"}) {
+    MUST_ASSIGN_LOOKUP_SYMBOL(module, root, name);
+    ASSIGN_MUST_FIND_EXACTLY_ONE_REF(ref, refs, name);
+    EXPECT_EQ(ref->components->Value().resolved_symbol, &module);
+  }
+  EXPECT_EQ(root.Find("injected"), root.end());
+}
+
 TEST_F(BuildSymbolTableTest, ModuleInstance) {
   // The following code variants should yield the same symbol table results:
   static constexpr std::string_view source_variants[] = {
