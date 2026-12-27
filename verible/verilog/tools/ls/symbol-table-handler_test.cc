@@ -797,6 +797,191 @@ TEST_F(RenameTest, AutomaticVariableInNamedBlockIsLocal) {
   EXPECT_EQ(Rename(1, 14).changes[uri].size(), 2);
 }
 
+TEST_F(RenameTest, IndexedHierarchyAcrossFiles) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
+                            "verible.filelist");
+  const std::string source =
+      "module fifo; logic data; endmodule\n"
+      "module bank;\n"
+      "for (genvar i=0; i<3; i++) begin : lanes\n"
+      "fifo u_fifo[1:0]();\n"
+      "wire x = i;\n"
+      "end : lanes\n"
+      "endmodule\n"
+      "module tb; bank top(); wire y = top.lanes[2].u_fifo[1].data; endmodule\n"
+      "module unrelated; if (1) begin : lanes fifo u_fifo(); end : lanes "
+      "endmodule\n";
+  const std::string caller =
+      "module observer; wire z = tb.top.lanes[1].u_fifo[0].data; endmodule\n";
+  const ScopedTestFile closed(sources_dir, caller, "caller.sv");
+  const auto disk = verible::lsp::PathToLSPUri(closed.filename());
+  for (const auto &[name, count] : std::vector<std::pair<std::string, int>>{
+           {"top", 2}, {"lanes", 3}, {"u_fifo", 2}, {"data", 2}, {"i", 4}}) {
+    SCOPED_TRACE(name);
+    Open(source);
+    ASSERT_TRUE(verible::file::SetContents(closed.filename(), caller).ok());
+    ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+    const auto line = name == "i" ? 4 : 7;
+    const auto start = source.find(name == "i" ? "wire x" : "module tb");
+    const int col =
+        source.find(name == "i" ? "i;" : name, source.find("=", start)) - start;
+    // Keep columns stable when checking every edited site in reverse.
+    const std::string replacement(name.size(), 'r');
+    const auto changes = Rename(line, col, replacement).changes;
+    ASSERT_EQ(changes.size(), name == "i" ? 1u : 2u) << reason;
+    const auto apply = [&](const std::string &path, std::string text,
+                           int expected) {
+      const auto edits =
+          changes.at(path).get<std::vector<verible::lsp::TextEdit>>();
+      EXPECT_EQ(edits.size(), expected);
+      size_t limit = text.size();
+      for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+        const auto &range = it->range;
+        size_t offset = 0;
+        for (int n = 0; n < range.start.line; ++n)
+          offset = text.find('\n', offset) + 1;
+        offset += range.start.character;
+        EXPECT_EQ(range.start.line, range.end.line);
+        EXPECT_EQ(range.end.character - range.start.character, name.size());
+        EXPECT_LE(offset + name.size(), limit);
+        EXPECT_EQ(text.substr(offset, name.size()), name);
+        EXPECT_EQ(it->newText, replacement);
+        limit = offset;
+        text.replace(offset, name.size(), it->newText);
+      }
+      return text;
+    };
+    const auto updated = apply(uri, source, count);
+    EXPECT_EQ(updated.substr(updated.find("module unrelated")),
+              source.substr(source.find("module unrelated")));
+    if (name != "i") {
+      ASSERT_TRUE(
+          verible::file::SetContents(closed.filename(), apply(disk, caller, 1))
+              .ok());
+    }
+    Open(updated);
+    ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+    for (const auto &edit :
+         changes.at(uri).get<std::vector<verible::lsp::TextEdit>>()) {
+      const auto pos = edit.range.start;
+      const auto reverse = Rename(pos.line, pos.character, name).changes;
+      ASSERT_EQ(reverse.size(), changes.size()) << reason;
+      EXPECT_EQ(reverse.at(uri).size(), count);
+    }
+  }
+}
+
+TEST_F(RenameTest, HierarchyBindTargets) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "module fifo; endmodule module monitor; endmodule\n"
+      "module top; fifo dut[1:0](); endmodule\n"
+      "bind top.dut[0] monitor a();\n"
+      "bind fifo : top.dut[1] monitor b();\n"
+      "bind top monitor injected();\n");
+  EXPECT_TRUE(Rename(1, 17, "injected").changes.empty());
+  for (auto [line, col] :
+       std::vector<std::pair<int, int>>{{1, 17}, {2, 9}, {3, 16}})
+    EXPECT_EQ(Rename(line, col).changes[uri].size(), 3) << reason;
+}
+
+TEST_F(RenameTest, HierarchyLabelsAndDisable) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "module m;\n"
+      "initial begin : work\n"
+      "fork : jobs\n"
+      "disable jobs;\n"
+      "join : jobs\n"
+      "end : work\n"
+      "initial disable work;\n"
+      "endmodule\n");
+  for (auto [line, col] : std::vector<std::pair<int, int>>{
+           {1, 16}, {2, 7}, {3, 8}, {4, 7}, {5, 6}, {6, 16}})
+    EXPECT_EQ(Rename(line, col).changes[uri].size(), 3) << reason;
+}
+
+TEST_F(RenameTest, HierarchyInterfaceAndGenvar) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "interface bus; logic req; endinterface\n"
+      "module m; genvar j; bus link();\n"
+      "for(j=0;j<2;j++) begin : row\n"
+      "wire x = link.req; end : row\n"
+      "endmodule\n");
+  for (int col : {4, 8, 12})
+    EXPECT_EQ(Rename(2, col).changes[uri].size(), 4) << reason;
+  EXPECT_EQ(Rename(1, 17).changes[uri].size(), 4) << reason;
+  EXPECT_EQ(Rename(1, 24).changes[uri].size(), 2) << reason;
+  EXPECT_EQ(Rename(3, 9).changes[uri].size(), 2) << reason;
+  EXPECT_TRUE(Rename(1, 24, "j").changes.empty());
+  EXPECT_TRUE(Rename(1, 17, "link").changes.empty());
+}
+
+TEST_F(RenameTest, ConditionalGenerateScopeAndCapture) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "module m; wire taken;\n"
+      "if (1) begin : lane wire x; end : lane\n"
+      "wire y = lane.x; // lane.x\n"
+      "initial begin : other int nested; disable other; end : other\n"
+      "endmodule\n");
+  for (auto [line, col] :
+       std::vector<std::pair<int, int>>{{1, 15}, {1, 34}, {2, 9}}) {
+    EXPECT_EQ(Rename(line, col).changes[uri].size(), 3) << reason;
+    EXPECT_TRUE(Rename(line, col, "taken").changes.empty());
+  }
+  EXPECT_TRUE(Rename(3, 16, "nested").changes.empty());
+  EXPECT_TRUE(Rename(3, 16, "lane").changes.empty());
+}
+
+TEST_F(RenameTest, HierarchySharedHeaderAndImplicitConnections) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "wire x = dut.data;\n", "use.svh");
+  const std::string source =
+      "module child; logic data; endmodule\n"
+      "module a; child dut();\n`include \"use.svh\"\nendmodule\n";
+  Open(source + "module b; child dut();\n`include \"use.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(1, 16).changes.empty());
+  Open(source);
+  const auto changes = Rename(1, 16).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
+            1);
+  Open(
+      "interface bus; endinterface module sink(bus link); endmodule\n"
+      "module m; bus link(); sink s(.link); endmodule\n");
+  EXPECT_TRUE(Rename(1, 14).changes.empty());
+  Open(
+      "interface bus; endinterface module sink(bus link); endmodule\n"
+      "module m; bus link(); sink s(.*); endmodule\n");
+  EXPECT_TRUE(Rename(1, 14).changes.empty());
+  Open("module m; unknown dut(); endmodule\n");
+  EXPECT_TRUE(Rename(0, 18).changes.empty());
+}
+
+TEST_F(RenameTest, HierarchyRefusesPartialPaths) {
+  const std::string decl = "module child; endmodule module m; child dut();\n";
+  Open(decl + "endmodule\n");
+  EXPECT_TRUE(Rename(0, 40).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const std::string path : {"unknown.dut", "dut.missing", "genblk1.dut"}) {
+    Open(decl + "wire y = " + path + "; endmodule\n");
+    EXPECT_TRUE(Rename(0, 40).changes.empty()) << path;
+  }
+  Open(decl + "wire y = dut; endmodule\n");
+  EXPECT_TRUE(Rename(0, 40, "y").changes.empty());
+  Open("module m; initial begin : work end : wrong endmodule\n");
+  EXPECT_TRUE(Rename(0, 26).changes.empty());
+}
+
 TEST_F(RenameTest, RequiresProjectForHierarchicalAccess) {
   Open(
       "module m;\nlogic x; wire w;\ninitial begin : blk\n"

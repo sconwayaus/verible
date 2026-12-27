@@ -2209,6 +2209,28 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool instance =
       syntax && syntax->MatchesTagAnyOf({NodeEnum::kGateInstance,
                                          NodeEnum::kPrimitiveGateInstance});
+  const bool hierarchy =
+      (syntax && syntax->MatchesTag(NodeEnum::kGateInstance)) ||
+      info.metatype == SymbolMetaType::kGenerate ||
+      info.metatype == SymbolMetaType::kGenerateLoop ||
+      info.metatype == SymbolMetaType::kProceduralBlock ||
+      info.metatype == SymbolMetaType::kGenvar;
+  if (hierarchy) {
+    if (!snapshot->complete_filelist_)
+      return absl::FailedPreconditionError(
+          "Hierarchy rename requires a complete project file list");
+    for (auto *scope = &owner; scope; scope = scope->Parent()) {
+      if (scope->Value().has_conflicting_declaration)
+        return absl::FailedPreconditionError("Ambiguous enclosing scope");
+    }
+    if (instance) {
+      const auto *type = LookupDeclaredType(*target);
+      if (!type || type->Value().has_conflicting_declaration ||
+          (type->Value().metatype != SymbolMetaType::kModule &&
+           type->Value().metatype != SymbolMetaType::kInterface))
+        return absl::FailedPreconditionError("Unresolved instance type");
+    }
+  }
   if (info.metatype == SymbolMetaType::kDataNetVariableInstance && !instance) {
     if (!local && (owner.Value().metatype == SymbolMetaType::kTask ||
                    owner.Value().metatype == SymbolMetaType::kFunction)) {
@@ -2226,6 +2248,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool project_edit = module_signal || hierarchy;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2268,27 +2291,34 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const auto add = [&](std::string_view id, const VerilogSourceFile *file) {
     if (!special.count(id.data())) record(id, file, name);
   };
+  // Also account for a proposed hierarchy name in syntax the resolver
+  // skips, such as an instance injected by bind into the target scope.
+  const auto audit = [&](std::string_view id) {
+    return id == old || (hierarchy && id == name);
+  };
   add(old, info.file_origin);
   for (auto id : info.supplement_definitions) add(id, info.file_origin);
 
   snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     if (!status.ok()) return;
-    if (&scope != target && scope.Key() && *scope.Key() == old &&
+    if (&scope != target && scope.Key() && audit(*scope.Key()) &&
         CanonicalReferenceTarget(&scope) != target)
       other.insert(scope.Key()->data());
-    if (module_signal && &scope != &owner &&
+    if (project_edit && &scope != &owner &&
         scope.Value().metatype == SymbolMetaType::kModule) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
-          if (port.name == old) other.insert(port.name.data());
+          if (audit(port.name)) other.insert(port.name.data());
       }
     }
-    if (module_signal && &scope != target) {
+    if (project_edit && &scope != target) {
       for (auto id : scope.Value().supplement_definitions)
-        if (id == old) other.insert(id.data());
+        if (audit(id)) other.insert(id.data());
     }
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
+      bool uses_target = false;
+      bool incomplete = false;
       verible::ApplyPreOrder(
           *ref.components, [&](const ReferenceComponentNode &node) {
             const auto &component = node.Value();
@@ -2297,32 +2327,42 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 CanonicalReferenceTarget(component.resolved_symbol);
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
+            incomplete |=
+                !resolved || resolved->Value().has_conflicting_declaration;
             if (resolved == target) {
+              uses_target = true;
               if (replacement && lexical && !ReachesScope(scope, owner, name) &&
                   ReachesScope(scope, owner, old)) {
                 status = absl::InvalidArgumentError(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id, module_signal || !scope.Value().file_origin
+              add(id, project_edit || !scope.Value().file_origin
                           ? snapshot->project().LookupFileOrigin(id)
                           : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (hierarchical || (module_signal && !lexical) ||
-                                (lexical && ReachesScope(scope, owner, old)))) {
+              if (!resolved &&
+                  (hierarchy || hierarchical || (module_signal && !lexical) ||
+                   (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||
-                        (module_signal && !resolved && !lexical))) {
+                        (project_edit && !resolved && !lexical))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
+            } else if (hierarchy && id == name && resolved) {
+              other.insert(id.data());
             }
           });
+      // Even a resolved prefix is unsafe when the rest of the path is unknown.
+      if (hierarchy && uses_target && incomplete)
+        status =
+            absl::FailedPreconditionError("Incomplete hierarchical reference");
     }
   });
   if (!status.ok()) return status;
@@ -2358,24 +2398,37 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
     for (const auto &[path, file] : snapshot->project()) {
+      if (!file->Status().ok() || !file->GetTextStructure())
+        return absl::FailedPreconditionError("Incomplete project source");
+      const auto &tree = file->GetTextStructure()->SyntaxTree();
+      if (hierarchy && tree) {
+        for (const auto &port : FindAllActualNamedPort(*tree)) {
+          const auto *label = GetActualNamedPortName(*port.match);
+          if (label && !GetActualNamedPortParenGroup(*port.match) &&
+              (label->get().text() == old || label->get().text() == name))
+            return absl::FailedPreconditionError(
+                "Cannot preserve shorthand connection");
+        }
+      }
       for (const auto &item : file->GetTextStructure()->TokenStream()) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
-        if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
+        if ((hierarchy && kind == TK_DOTSTAR) ||
+            IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
             kind == MacroIdentifier || kind == MacroArg ||
             kind == MacroIdItem ||
             (kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
-            (kind == SymbolIdentifier && item.text() == old &&
+            (kind == SymbolIdentifier && audit(item.text()) &&
              !bound.count(item.text().data()) &&
              !other.count(item.text().data()))) {
           return absl::FailedPreconditionError(
-              "Cannot prove all project connections are editable");
+              "Cannot prove all project occurrences are editable");
         }
       }
     }
