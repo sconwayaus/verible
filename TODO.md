@@ -34,7 +34,10 @@
 
     Implemented on `lsp_package_rename` at `4d3986df` and integrated into `my_master` at `d2b7e45d`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-package) updates package declarations, closing labels, imports, re-exports and qualified uses. Member names and filenames stay unchanged. A complete file list is required. Unresolved references, conflicting header bindings and name collisions can block rename.
 
-  - [ ] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
+  - [x] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
+
+    Implemented on `lsp_interface_rename` at `0d3ab824` and integrated into `my_master` at `b02e99d2`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-interfaces-modports-and-clocking-blocks) handles typed ports, parameterized and virtual interfaces, closing labels, clocking references and modport imports and exports. Explicit aliases retain their names when the backing signal changes. Resolved shorthand and wildcard connections can expand to preserve the original bindings. A complete file list is required. Unresolved virtual dispatch, hidden members and conflicting shared headers block affected renames.
+
   - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
   - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
   - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
