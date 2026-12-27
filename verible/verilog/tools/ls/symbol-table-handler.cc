@@ -2442,8 +2442,13 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
-  const bool project_edit =
-      module || module_signal || subroutine_edit || parameter || hierarchy;
+  const bool package = info.metatype == SymbolMetaType::kPackage;
+  if (package && !snapshot->complete_filelist_) {
+    return absl::FailedPreconditionError(
+        "Package rename requires a complete project file list");
+  }
+  const bool project_edit = module || module_signal || subroutine_edit ||
+                            parameter || hierarchy || package;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2486,10 +2491,10 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const auto add = [&](std::string_view id, const VerilogSourceFile *file) {
     if (!special.count(id.data())) record(id, file, name);
   };
-  // Also account for a proposed hierarchy name in syntax the resolver
-  // skips, such as an instance injected by bind into the target scope.
+  // Also account for a proposed hierarchy or package name in syntax the
+  // resolver skips, such as an instance injected by bind into the target scope.
   const auto audit = [&](std::string_view id) {
-    return id == old || (hierarchy && id == name);
+    return id == old || ((hierarchy || package) && id == name);
   };
   add(old, info.file_origin);
   if (const auto label = EndLabel(*target); !label.empty())
@@ -2577,6 +2582,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               if (replacement && lexical &&
                   ((!ReachesScope(scope, owner, name) &&
                     ReachesScope(scope, owner, old)) ||
+                   (package && !IsNameAvailable(scope, name, id)) ||
                    ((callable || parameter) &&
                     !ReachesScope(scope, owner, old) &&
                     LookupVisibleSymbol(scope, name, id)))) {
@@ -2593,7 +2599,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 other.insert(id.data());
               if (!resolved &&
                   (module || subroutine_edit || parameter || hierarchy ||
-                   hierarchical || (module_signal && !lexical) ||
+                   package || hierarchical || (module_signal && !lexical) ||
                    (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
@@ -2605,11 +2611,13 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                          LookupVisibleSymbol(scope, old, id) == target))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
-            } else if (hierarchy && id == name && resolved) {
+            } else if ((hierarchy || package) && id == name && resolved) {
               other.insert(id.data());
             }
           });
       // Even a resolved prefix is unsafe when the rest of the path is unknown.
+      if (package && uses_target && incomplete)
+        status = absl::FailedPreconditionError("Incomplete package reference");
       if (hierarchy && uses_target && incomplete)
         status =
             absl::FailedPreconditionError("Incomplete hierarchical reference");

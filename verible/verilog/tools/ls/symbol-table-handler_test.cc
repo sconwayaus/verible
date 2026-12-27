@@ -1147,6 +1147,124 @@ TEST_F(RenameTest, RejectsUnsafeModuleRename) {
   }
 }
 
+TEST_F(RenameTest, PackageReexportsPreserveMemberBindings) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\napi.sv\nclient.sv\n",
+                            "verible.filelist");
+  const std::string source =
+      "package cfg; parameter int W = 8; endpackage : cfg\n";
+  const std::string bridge =
+      "package api; import cfg::W; export cfg::W; endpackage "
+      "package all_api; import cfg::*; export cfg::*; endpackage\n";
+  const std::string client =
+      "module client; import api::*; localparam int X = W + cfg::W; "
+      "string s = \"cfg\"; endmodule module other; int cfg; endmodule // cfg\n";
+  const ScopedTestFile api(sources_dir, "package api; endpackage\n", "api.sv");
+  const ScopedTestFile disk(sources_dir, client, "client.sv");
+  const auto api_uri = verible::lsp::PathToLSPUri(api.filename());
+  const auto disk_uri = verible::lsp::PathToLSPUri(disk.filename());
+  const auto update = [&](const std::string &text) {
+    auto buffer = verible::lsp::EditTextBuffer(text);
+    buffer.set_last_global_version(++version);
+    buffers.GetSubscriptionCallback()(api_uri, &buffer);
+  };
+  const auto check_bindings = [&](std::string_view package) {
+    ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+    const auto snapshot = handler.GetSnapshot();
+    ASSERT_TRUE(snapshot);
+    const auto *file = snapshot->project().LookupRegisteredFile("client.sv");
+    ASSERT_NE(file, nullptr);
+    const auto text = file->GetTextStructure()->Contents();
+    const auto *member =
+        snapshot->FindDefinitionNode(text.substr(text.find("W +"), 1));
+    ASSERT_NE(member, nullptr);
+    EXPECT_EQ(member, snapshot->FindDefinitionNode(
+                          text.substr(text.find("::W") + 2, 1)));
+    ASSERT_NE(member->Parent(), nullptr);
+    EXPECT_EQ(member->Parent()->Value().metatype, SymbolMetaType::kPackage);
+    EXPECT_EQ(*member->Parent()->Key(), package);
+  };
+  Open(source);
+  update(bridge);
+  check_bindings("cfg");
+  EXPECT_TRUE(Rename(0, 8, "api").changes.empty());
+  const auto changes = Rename(0, 8).changes;
+  ASSERT_EQ(changes.size(), 3) << reason;
+  EXPECT_EQ(Rename(0, source.rfind("cfg")).changes, changes) << reason;
+  const auto apply = [&](const std::string &path, std::string text,
+                         size_t count) {
+    const auto edits =
+        changes.at(path).get<std::vector<verible::lsp::TextEdit>>();
+    EXPECT_EQ(edits.size(), count);
+    size_t limit = text.size();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      const auto &range = it->range;
+      EXPECT_EQ(range.start.line, 0);
+      EXPECT_EQ(range.end.line, 0);
+      EXPECT_LE(range.end.character, limit);
+      limit = range.start.character;
+      EXPECT_EQ(range.end.character, limit + 3);
+      EXPECT_EQ(text.substr(limit, 3), "cfg");
+      EXPECT_EQ(it->newText, "fresh");
+      text.replace(limit, 3, it->newText);
+    }
+    return text;
+  };
+  const auto renamed = apply(uri, source, 2);
+  const auto forwarded = apply(api_uri, bridge, 4);
+  const auto consumer = apply(disk_uri, client, 1);
+  EXPECT_EQ(renamed,
+            "package fresh; parameter int W = 8; endpackage : fresh\n");
+  EXPECT_EQ(forwarded,
+            "package api; import fresh::W; export fresh::W; endpackage "
+            "package all_api; import fresh::*; export fresh::*; endpackage\n");
+  EXPECT_EQ(consumer,
+            "module client; import api::*; localparam int X = W + fresh::W; "
+            "string s = \"cfg\"; endmodule module other; int cfg; endmodule // "
+            "cfg\n");
+  Open(renamed);
+  update(forwarded);
+  ASSERT_TRUE(verible::file::SetContents(disk.filename(), consumer).ok());
+  check_bindings("fresh");
+  EXPECT_EQ(Rename(0, 8, "cfg").changes.size(), 3) << reason;
+}
+
+TEST_F(RenameTest, PackageQualifierInSharedHeader) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "int x = cfg::W;\n", "use.svh");
+  const std::string prefix =
+      "package cfg; parameter int W = 8; endpackage\n"
+      "module a;\n`include \"use.svh\"\nendmodule\nmodule b;\n";
+  const std::string suffix = "`include \"use.svh\"\nendmodule\n";
+  Open(prefix + suffix);
+  const auto changes = Rename(0, 8).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
+            1);
+  Open(prefix + "class cfg; static int W; endclass\n" + suffix);
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+}
+
+TEST_F(RenameTest, PackageRequiresCompleteAndUnambiguousUses) {
+  Open("package cfg; endpackage\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *tail :
+       {" : different", " module m; import cfg::missing; endmodule",
+        " module m; int x = cfg::missing; endmodule",
+        " module m; int fresh; int x = cfg::W; endmodule",
+        " package values; int fresh; endpackage module m; import values::*; "
+        "int x = cfg::W; endmodule",
+        " module m; import fresh::*; endmodule",
+        " module m; int x = `READ(cfg::W); endmodule"}) {
+    Open(std::string("package cfg; parameter int W = 1; endpackage") + tail +
+         "\n");
+    EXPECT_TRUE(Rename(0, 8).changes.empty()) << tail;
+  }
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"

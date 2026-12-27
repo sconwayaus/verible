@@ -2329,6 +2329,23 @@ TEST_F(BuildSymbolTableTest, PackageDeclarationSingle) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, PackageClosingLabels) {
+  TestVerilogSourceFile src("labels.sv",
+                            "package p; int p; endpackage : p\n"
+                            "package q; endpackage : wrong\n");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+  MUST_ASSIGN_LOOKUP_SYMBOL(p, table.Root(), "p");
+  MUST_ASSIGN_LOOKUP_SYMBOL(q, table.Root(), "q");
+  ASSERT_EQ(p_info.supplement_definitions.size(), 1);
+  const auto text = src.GetTextStructure()->Contents();
+  EXPECT_EQ(p_info.supplement_definitions.front().data(),
+            text.data() + text.find(": p") + 2);
+  EXPECT_TRUE(q_info.supplement_definitions.empty());
+  EXPECT_TRUE(q_info.has_conflicting_declaration);
+}
+
 TEST_F(BuildSymbolTableTest, ReferenceOneParameterFromPackageToRoot) {
   TestVerilogSourceFile src("foobar.sv",
                             "localparam int mint = 1;\n"
