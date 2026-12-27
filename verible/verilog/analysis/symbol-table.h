@@ -689,6 +689,10 @@ class SymbolTable {
 absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
     const SymbolTableNode &scope, std::string_view name);
 
+// True only if lexical lookup finds neither a declaration nor an ambiguity.
+bool IsNameAvailable(const SymbolTableNode &context, std::string_view name,
+                     std::string_view use_location);
+
 // Look up a name with the same lexical scoping as an unqualified reference.
 // Use location identifies the source where the lookup takes place.
 const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,

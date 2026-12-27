@@ -6545,6 +6545,53 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolMultipleFiles) {
       << "Invalid result size for id:  ";
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenamePackageFromUse) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(root_dir, "m.sv\nother.sv\n", "verible.filelist");
+  const ScopedTestFile other(root_dir, "package taken; endpackage\n",
+                             "other.sv");
+  const std::string source =
+      "package cfg; parameter int W = 1; endpackage : cfg\n"
+      "package api;\n"
+      "import cfg::*;\n"
+      "export cfg::W;\n"
+      "endpackage\n"
+      "module m;\n"
+      "int x = cfg::W;\n"
+      "endmodule\n";
+  const ScopedTestFile file(root_dir, source, "m.sv");
+  const auto uri = PathToLSPUri(file.filename());
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.newName = "updated";
+  for (int line : {2, 3, 6}) {
+    const int column = line == 6 ? 8 : 7;
+    prepare.position = {line, column};
+    ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+    const auto range = json::parse(GetResponse())["result"];
+    EXPECT_EQ(range["start"]["line"], line);
+    EXPECT_EQ(range["start"]["character"], column);
+    EXPECT_EQ(range["end"]["character"], column + 3);
+    rename.position = prepare.position;
+    ASSERT_OK(SendRequest(RenameRequest(rename)));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    EXPECT_EQ(response["result"]["changes"].at(uri).size(), 5);
+  }
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  GetResponse();
+  ASSERT_OK(verible::file::SetContents(other.filename(),
+                                       "package updated; endpackage\n"));
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto error = json::parse(GetResponse());
+  EXPECT_FALSE(error.contains("result"));
+  EXPECT_EQ(error["error"]["code"], -32803);
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestPackageDistinction) {
   // Create sample file and make sure diagnostics do not have errors
   std::string file_uri =
