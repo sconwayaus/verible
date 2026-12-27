@@ -32,6 +32,10 @@ struct ModulePort {
   std::string_view name;  // Header identifier, including for non-ANSI ports.
 };
 
+// Check that the label uniquely selects an overridable formal. Ordinary
+// member lookup can also resolve localparams and repeated labels.
+bool IsValidParameterOverride(const ReferenceComponentNode &label);
+
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
     const SymbolTableNode &module);
 

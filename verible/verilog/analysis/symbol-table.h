@@ -678,6 +678,11 @@ class SymbolTable {
   MacroSymbolMap macro_symbols_;
 };
 
+// Look only at imports in this scope, including re-exports. A missing name
+// returns nullptr. Ambiguous wildcard imports return an error.
+absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
+    const SymbolTableNode &scope, std::string_view name);
+
 // Look up a name with the same lexical scoping as an unqualified reference.
 // Use location identifies the source where the lookup takes place.
 const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,

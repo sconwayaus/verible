@@ -2201,6 +2201,12 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     return absl::InvalidArgumentError("Name already declared in this scope");
   }
 
+  const bool parameter = info.metatype == SymbolMetaType::kParameter;
+  if (parameter && (!snapshot->complete_filelist_ ||
+                    owner.Value().has_conflicting_declaration)) {
+    return absl::FailedPreconditionError(
+        "Parameter rename requires a complete project and unique scope");
+  }
   const bool local = ProceduralVariable(*target);
   const bool hierarchical =
       local && owner.Value().metatype != SymbolMetaType::kLoopScope &&
@@ -2226,6 +2232,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool project_edit = module_signal || parameter;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2276,14 +2283,25 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     if (&scope != target && scope.Key() && *scope.Key() == old &&
         CanonicalReferenceTarget(&scope) != target)
       other.insert(scope.Key()->data());
-    if (module_signal && &scope != &owner &&
+    if (parameter && replacement &&
+        owner.Value().metatype == SymbolMetaType::kPackage &&
+        !scope.Value().package_imports.empty() &&
+        LookupImportedSymbol(scope, old).value_or(nullptr) == target) {
+      const auto imported = LookupImportedSymbol(scope, name);
+      if (!imported.ok() || *imported || scope.Find(name) != scope.end()) {
+        status =
+            absl::InvalidArgumentError("Name conflicts in an importing scope");
+        return;
+      }
+    }
+    if (project_edit && &scope != &owner &&
         scope.Value().metatype == SymbolMetaType::kModule) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
           if (port.name == old) other.insert(port.name.data());
       }
     }
-    if (module_signal && &scope != target) {
+    if (project_edit && &scope != target) {
       for (auto id : scope.Value().supplement_definitions)
         if (id == old) other.insert(id.data());
     }
@@ -2297,28 +2315,41 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 CanonicalReferenceTarget(component.resolved_symbol);
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
+            if (parameter && component.is_named_parameter &&
+                (!resolved || (resolved == target &&
+                               !IsValidParameterOverride(node)))) {
+              status = absl::FailedPreconditionError(
+                  "Invalid or ambiguous parameter override");
+              return;
+            }
             if (resolved == target) {
-              if (replacement && lexical && !ReachesScope(scope, owner, name) &&
-                  ReachesScope(scope, owner, old)) {
+              if (replacement && lexical &&
+                  ((!ReachesScope(scope, owner, name) &&
+                    ReachesScope(scope, owner, old)) ||
+                   (parameter && !ReachesScope(scope, owner, old) &&
+                    LookupVisibleSymbol(scope, name, id)))) {
                 status = absl::InvalidArgumentError(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id, module_signal || !scope.Value().file_origin
+              add(id, project_edit || !scope.Value().file_origin
                           ? snapshot->project().LookupFileOrigin(id)
                           : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (hierarchical || (module_signal && !lexical) ||
-                                (lexical && ReachesScope(scope, owner, old)))) {
+              if (!resolved &&
+                  (parameter || hierarchical || (module_signal && !lexical) ||
+                   (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||
-                        (module_signal && !resolved && !lexical))) {
+                        (project_edit && !resolved && !lexical) ||
+                        (parameter && lexical &&
+                         LookupVisibleSymbol(scope, old, id) == target))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
             }
@@ -2358,14 +2389,32 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
     for (const auto &[path, file] : snapshot->project()) {
+      if (!file->Status().ok() || !file->GetTextStructure())
+        return absl::FailedPreconditionError("Incomplete project source");
+      const auto &tree = file->GetTextStructure()->SyntaxTree();
+      if (parameter && tree) {
+        // A shorthand connection also reads a caller expression, but its
+        // only indexed reference is the port label.
+        for (const auto &port : FindAllActualNamedPort(*tree)) {
+          if (GetActualNamedPortParenGroup(*port.match)) continue;
+          const auto *label = GetActualNamedPortName(*port.match);
+          if (!label || label->get().text() == old ||
+              label->get().text() == name)
+            return absl::FailedPreconditionError(
+                "Cannot verify implicit parameter connections");
+        }
+      }
       for (const auto &item : file->GetTextStructure()->TokenStream()) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
+        if (parameter && kind == TK_defparam)
+          return absl::FailedPreconditionError(
+              "Cannot verify defparam paths during parameter rename");
         if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
             kind == MacroIdentifier || kind == MacroArg ||
             kind == MacroIdItem ||
@@ -2375,7 +2424,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
              !bound.count(item.text().data()) &&
              !other.count(item.text().data()))) {
           return absl::FailedPreconditionError(
-              "Cannot prove all project connections are editable");
+              "Cannot prove all project occurrences are editable");
         }
       }
     }

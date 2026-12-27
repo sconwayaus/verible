@@ -95,6 +95,23 @@ Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
 
+### Renaming a parameter or localparam
+
+Include all callers in `verible.filelist`. Select the declaration or a
+resolved use of a value parameter, type parameter or localparam. In
+`child #(.WIDTH(WIDTH)) u();`, select the first `WIDTH` to rename the
+child parameter and its override labels. Select the second to rename the
+caller’s declaration and uses. Positional overrides stay in order. The
+server updates references in defaults, dimensions, casts, generate conditions
+and module, interface and class specializations.
+
+The server declines parameter rename for unresolved named overrides,
+duplicate labels for the selected parameter, conflicting shared bindings
+or name capture. Projects containing `defparam`, wildcard port connections,
+macro calls or conditional compilation can also prevent verification.
+Use explicit port expressions when a shorthand port shares the old or new
+name. Review external overrides supplied by build scripts separately.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

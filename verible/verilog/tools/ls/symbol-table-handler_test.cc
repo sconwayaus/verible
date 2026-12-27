@@ -719,6 +719,149 @@ TEST_F(RenameTest, PassThroughAcrossUnsavedAndClosedCallers) {
   EXPECT_EQ(reverse.at(closed_uri).size(), 1);
 }
 
+TEST_F(RenameTest, ParameterOverrides) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\nb.sv\n", "verible.filelist");
+  const std::string closed =
+      "module b; m #(.WIDTH(2)) i(); m #(3) j(); endmodule\n";
+  const ScopedTestFile b(sources_dir, closed, "b.sv");
+  const auto disk_uri = verible::lsp::PathToLSPUri(b.filename());
+  const std::string source =
+      "module m #(parameter WIDTH=8, parameter N=WIDTH+1); "
+      "logic [WIDTH-1:0] x; if (WIDTH>0) begin end endmodule "
+      "module a; localparam WIDTH=4; m #(.WIDTH(WIDTH)) u(); "
+      "m #(WIDTH) v(); endmodule "
+      "module unrelated; parameter WIDTH=1; endmodule\n";
+  Open(source);
+  const auto label = source.find(".WIDTH") + 1;
+  const auto actual = label + 6;
+  const auto formal = Rename(0, label).changes;
+  ASSERT_EQ(formal.size(), 2) << reason;
+  EXPECT_EQ(Rename(0, source.find("WIDTH")).changes, formal);
+  const auto caller = Rename(0, actual).changes;
+  ASSERT_EQ(caller.size(), 1) << reason;
+  EXPECT_EQ(Rename(0, source.find("WIDTH=4")).changes, caller);
+  EXPECT_TRUE(Rename(0, label, "N").changes.empty());
+  const auto apply = [](std::string text, const auto &changes) {
+    const auto edits =
+        changes.template get<std::vector<verible::lsp::TextEdit>>();
+    size_t limit = text.size();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      const auto &range = it->range;
+      EXPECT_EQ(range.start.line, 0);
+      EXPECT_EQ(range.end.line, 0);
+      EXPECT_LE(range.end.character, limit);
+      limit = range.start.character;
+      EXPECT_EQ(range.end.character, range.start.character + 5);
+      EXPECT_EQ(text.substr(limit, 5), "WIDTH");
+      text.replace(limit, 5, it->newText);
+    }
+    return text;
+  };
+  const auto updated = apply(source, formal.at(uri));
+  const auto disk = apply(closed, formal.at(disk_uri));
+  EXPECT_EQ(updated,
+            "module m #(parameter fresh=8, parameter N=fresh+1); "
+            "logic [fresh-1:0] x; if (fresh>0) begin end endmodule "
+            "module a; localparam WIDTH=4; m #(.fresh(WIDTH)) u(); "
+            "m #(WIDTH) v(); endmodule "
+            "module unrelated; parameter WIDTH=1; endmodule\n");
+  EXPECT_EQ(disk, "module b; m #(.fresh(2)) i(); m #(3) j(); endmodule\n");
+  auto expected = source;
+  expected.replace(source.find("WIDTH=4"), 5, "fresh");
+  expected.replace(actual, 5, "fresh");
+  expected.replace(source.find("WIDTH) v"), 5, "fresh");
+  const auto actual_update = apply(source, caller.at(uri));
+  EXPECT_EQ(actual_update, expected);
+  Open(actual_update);
+  EXPECT_TRUE(handler.BuildProjectSymbolTable().empty());
+  EXPECT_EQ(Rename(0, actual, "WIDTH").changes.at(uri).size(), 3);
+  Open(updated);
+  ASSERT_TRUE(verible::file::SetContents(b.filename(), disk).ok());
+  EXPECT_TRUE(handler.BuildProjectSymbolTable().empty());
+  const auto snapshot = handler.GetSnapshot();
+  ASSERT_TRUE(snapshot);
+  EXPECT_TRUE(CheckModuleInstantiations(snapshot->table()).empty());
+  const auto reverse = Rename(0, label, "WIDTH").changes;
+  ASSERT_EQ(reverse.size(), 2) << reason;
+  EXPECT_EQ(reverse.at(uri).size(), 5);
+  EXPECT_EQ(reverse.at(disk_uri).size(), 1);
+}
+
+TEST_F(RenameTest, ParameterSpecializations) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const std::string kind : {"class", "interface", "module"}) {
+    const auto source =
+        kind + " c #(parameter type T=int); T x; "
+        "function T f(); return T'(x); endfunction end" + kind +
+        " module m; c #(.T(bit)) u" + (kind == "class" ? "" : "()") +
+        "; endmodule\n";
+    Open(source);
+    const auto changes = Rename(0, source.find("T=")).changes;
+    ASSERT_EQ(changes.size(), 1) << kind << reason;
+    EXPECT_EQ(changes.at(uri).size(), 5) << kind;
+    EXPECT_EQ(Rename(0, source.find(".T") + 1).changes, changes);
+    EXPECT_EQ(Rename(0, source.find("T'")).changes, changes);
+    auto updated = source;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      EXPECT_EQ(source.at(it->range.start.character), 'T');
+      updated.replace(it->range.start.character, 1, it->newText);
+    }
+    Open(updated);
+    EXPECT_TRUE(handler.BuildProjectSymbolTable().empty()) << kind;
+    EXPECT_EQ(Rename(0, updated.find(".fresh") + 1, "T").changes[uri].size(),
+              5) << kind;
+  }
+}
+
+TEST_F(RenameTest, ShadowedLocalparams) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open("module m; localparam W=1; wire [W:0] x;\n"
+       "initial begin localparam W=2; int y=W; end endmodule\n");
+  EXPECT_EQ(Rename(0, 21).changes[uri].size(), 2) << reason;
+  EXPECT_EQ(Rename(1, 25).changes[uri].size(), 2) << reason;
+}
+
+TEST_F(RenameTest, ParameterImportsAndSharedUses) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "wire [W:0] x;\n", "width.svh");
+  const std::string source =
+      "package p; parameter W=3; endpackage\n"
+      "module a; import p::W; localparam N=p::W;\n"
+      "`include \"width.svh\"\nendmodule\n";
+  Open(source);
+  const auto changes = Rename(0, 21).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(uri).size(), 3);
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
+            1);
+  EXPECT_TRUE(Rename(0, 21, "N").changes.empty());
+  Open(source + "module b; localparam W=1;\n"
+                "`include \"width.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(0, 21).changes.empty());
+}
+
+TEST_F(RenameTest, UnsafeParameterOverrides) {
+  const std::string child = "module m #(parameter W=1); endmodule\n";
+  Open(child);
+  EXPECT_TRUE(Rename(0, 21).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const std::string body : {"missing #(.W(1)) u();",
+                                 "m #(.UNKNOWN(1)) u();",
+                                 "m u(.*);",
+                                 "m u(); defparam u.W=2;",
+                                 "m #(.W(1), .W(2)) u();"}) {
+    Open(child + "module a; " + body + " endmodule\n");
+    EXPECT_TRUE(Rename(0, 21).changes.empty()) << body;
+  }
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"
