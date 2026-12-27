@@ -1807,6 +1807,24 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
   }
 
+  // A closing label denotes the block itself even when a declaration
+  // inside the block shadows its name. Link it without lexical lookup.
+  static void LinkBlockEnd(const SyntaxTreeNode &block,
+                           SymbolTableNode *scope) {
+    const TokenInfo *end = nullptr;
+    if (block.MatchesTag(NodeEnum::kParBlock)) {
+      if (block.back()) end = &verible::GetRightmostLeaf(*block.back())->get();
+    } else if (block.back()) {
+      end = GetEndLabelTokenInfo(*block.back());
+    }
+    if (!end) return;
+    if (end->text() != *scope->Key()) {
+      scope->Value().has_conflicting_declaration = true;
+      return;
+    }
+    scope->Value().supplement_definitions.push_back(end->text());
+  }
+
   void DeclareGenerateLoop(const SyntaxTreeNode &node) {
     const auto *body = verible::MaybeNode(node[1].get());
     const auto *begin =
@@ -1821,6 +1839,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
       auto *scope = EmplaceElementInCurrentScope(*body, label->text(),
                                                  SymbolMetaType::kGenerateLoop);
       const ValueSaver<SymbolTableNode *> save_scope(&current_scope_, scope);
+      LinkBlockEnd(*body, scope);
       if (node[0]) node[0]->Accept(this);
       Descend(*body);
       return;
@@ -1836,8 +1855,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const TokenInfo *label =
         gen_block ? GetBeginLabelTokenInfo(*gen_block) : nullptr;
     if (label != nullptr) {
-      DeclareScopedElementAndDescend(node, label->text(),
-                                     SymbolMetaType::kGenerate);
+      auto *scope = DeclareScopedElementAndDescend(node, label->text(),
+                                                   SymbolMetaType::kGenerate);
+      LinkBlockEnd(node, scope);
     } else {
       const std::string_view scope_name =
           current_scope_->Value().CreateAnonymousScope("generate");
@@ -1916,8 +1936,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const std::string_view scope_name =
         label ? label->text()
               : current_scope_->Value().CreateAnonymousScope("block");
-    DeclareScopedElementAndDescend(node, scope_name,
-                                   SymbolMetaType::kProceduralBlock);
+    auto *scope = DeclareScopedElementAndDescend(
+        node, scope_name, SymbolMetaType::kProceduralBlock);
+    if (label) LinkBlockEnd(node, scope);
   }
 
   void DeclareForLoop(const SyntaxTreeNode &node) {
@@ -2301,7 +2322,16 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const verible::SyntaxTreeNode *data_type =
         GetDataTypeFromForInitialization(for_init);
     if (data_type == nullptr) {
-      // not a variable declaration. Descend normally for references.
+      // A generate loop reusing a genvar has a bare identifier here.
+      // Procedural assignments instead contain an LPValue reference.
+      if (const auto *id = verible::MaybeLeaf(for_init[2].get())) {
+        const CaptureDependentReference capture(this);
+        capture.Ref().PushReferenceComponent({
+            .identifier = id->get().text(),
+            .ref_type = ReferenceType::kUnqualified,
+            .required_metatype = SymbolMetaType::kGenvar,
+        });
+      }
       Descend(for_init);
       return;
     }
@@ -3774,6 +3804,7 @@ static const SymbolTableNode *GetMemberScope(const ReferenceComponent &ref,
   if (require_unique && IsAmbiguous(*target)) return nullptr;
 
   switch (target->Value().metatype) {
+    case SymbolMetaType::kModule:
     case SymbolMetaType::kInterface:
     case SymbolMetaType::kModport:
     case SymbolMetaType::kClocking:

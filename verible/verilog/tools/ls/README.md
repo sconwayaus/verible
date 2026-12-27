@@ -73,6 +73,23 @@ locals whose scope contains macro calls or conditional compilation are
 unsupported. Comments, strings and paths stay unchanged. If a file changes
 while the server prepares edits, retry the command on the current buffer.
 
+### Renaming an instance, named block or genvar
+
+List the design and its callers in `verible.filelist`. Select a module or
+interface instance, a named generate or procedural block, or a genvar at
+its declaration or a resolved use. In `top.lanes[2].u_fifo[1].data`, selecting
+`lanes` changes that block's name, its matching end label and references to
+that block. Both indices and the other path segments stay unchanged. You can
+also select a matching `end` or `join` label, a `disable` target or an instance
+path in a `bind` directive.
+
+The server declines incomplete paths, conflicting bindings in shared headers,
+mismatched labels and names that would hide another reference. Synthesized
+names such as `genblk1` have no source declaration to rename. Wildcard port
+connections, shorthand connections involving either name, macros and
+conditional compilation can prevent verification. Review external constraints,
+unlisted consumers and paths stored in strings separately.
+
 ### Renaming a module signal or port
 
 Select a declaration, a resolved use such as `u.data`, or one side of an

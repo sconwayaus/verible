@@ -3574,6 +3574,47 @@ TEST_F(VerilogLanguageServerSymbolTableTest, PrepareRenameReturnsNull) {
   EXPECT_EQ(response["result"], nullptr) << "Invalid result for id:  ";
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameNamedBlockAfterChange) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string source = "module m;\ninitial begin : work end : work\n";
+  const verible::file::testing::ScopedTestFile file(
+      root_dir, source + "endmodule\n", "m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source + "endmodule\n")));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 27};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const auto range = json::parse(GetResponse())["result"];
+  EXPECT_EQ(range["start"]["character"], 27);
+  EXPECT_EQ(range["end"]["character"], 31);
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges",
+         json::array(
+             {{{"text", source + "initial disable work; endmodule\n"}}})}}},
+  };
+  ASSERT_OK(SendRequest(change.dump()));
+  GetResponse();
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  rename.newName = "job";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto result = json::parse(GetResponse());
+  ASSERT_TRUE(result.contains("result")) << result;
+  const auto edits = result["result"]["changes"][uri];
+  ASSERT_EQ(edits.size(), 3);
+  EXPECT_EQ(edits[2]["range"]["start"]["line"], 2);
+  EXPECT_EQ(edits[2]["range"]["start"]["character"], 16);
+  EXPECT_EQ(edits[2]["newText"], "job");
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameRechecksEditedBuffer) {
   const auto init = json::parse(GetInitializeResponse());
   EXPECT_EQ(init["result"]["capabilities"]["renameProvider"]["prepareProvider"],

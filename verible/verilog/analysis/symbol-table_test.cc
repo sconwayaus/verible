@@ -900,6 +900,36 @@ TEST_F(BuildSymbolTableTest, GenerateForVariableScopeAnonymous) {
   EXPECT_EQ(var_j_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 }
 
+TEST_F(BuildSymbolTableTest, NamedHierarchyReferences) {
+  TestVerilogSourceFile src(
+      "design.sv",
+      "module fifo; logic data; endmodule\n"
+      "module top; genvar j;\n"
+      "for (j=0; j<2; j++) begin : lanes fifo dut[1:0](); end : lanes\n"
+      "initial begin : work disable work; end : work\n"
+      "endmodule\n"
+      "module monitor; wire x = top.lanes[1].dut[0].data; endmodule\n"
+      "bind top.lanes[0].dut[1] monitor probe();\n");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  const auto build = BuildSymbolTable(src, &table);
+  EXPECT_EMPTY_STATUSES(build);
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  MUST_ASSIGN_LOOKUP_SYMBOL(top, table.Root(), "top");
+  MUST_ASSIGN_LOOKUP_SYMBOL(lanes, top, "lanes");
+  MUST_ASSIGN_LOOKUP_SYMBOL(work, top, "work");
+  ASSERT_EQ(lanes_info.supplement_definitions.size(), 1);
+  EXPECT_EQ(lanes_info.supplement_definitions.front(), "lanes");
+  ASSERT_EQ(work_info.supplement_definitions.size(), 1);
+  EXPECT_EQ(work_info.supplement_definitions.front(), "work");
+  MUST_ASSIGN_LOOKUP_SYMBOL(dut, lanes, "dut");
+  ASSERT_EQ(table.Root().Value().local_references_to_bind.size(), 2);
+  const auto &path = table.Root().Value().local_references_to_bind.front();
+  EXPECT_EQ(path.LastLeaf()->Value().resolved_symbol, &dut);
+}
+
 TEST_F(BuildSymbolTableTest, StandaloneGenvarDeclaration) {
   TestVerilogSourceFile src("foobar.sv",
                             "module m;\n"
