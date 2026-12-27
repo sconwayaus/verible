@@ -10,6 +10,8 @@
 
     Implemented on `lsp_project_rename` at `92ea2d99` and integrated into `my_master` at `4b3cb0bf`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module-signal-or-port) handles ANSI and simple non-ANSI ports, hierarchical references and implicit connections with diagnostics enabled or disabled. Select a distinct declaration or use for shorthand. Unresolved callers, conflicting shared bindings, macro calls and conditional compilation can prevent project rename.
 
+    Fixed workspace-relative entries in nested file lists and overly broad connection checks on `lsp_project_rename` at `6f61ddc7`, integrated at `9e05e7e4`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. A reduced RV32I example returned both edits for `core_halted`. Duplicate module definitions and unresolved wildcards that could bind the signal still prevent rename.
+
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
 
     **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
