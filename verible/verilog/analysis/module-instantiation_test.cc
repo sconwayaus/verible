@@ -85,6 +85,30 @@ TEST_F(InstantiationTest, PortBindingsPreserveSourceAndUnmatchedWildcards) {
   EXPECT_EQ(ports[4].implicit_actual, nullptr);
 }
 
+TEST_F(InstantiationTest, OnlyUniqueOverridableParametersAreValid) {
+  ScopedTestFile file(
+      testing::TempDir(),
+      "module m #(parameter W=1, parameter type T=int, parameter N=1); "
+      "parameter B=2; localparam L=3; endmodule\n"
+      "module a; m #(.W(2), .T(bit), .B(1), .L(4), .N(3), .N(5)) u(); "
+      "endmodule\n");
+  AddFile(file);
+  ASSERT_TRUE(build_statuses_.empty());
+  Resolve();
+  const auto &caller = symbols_.Root().Find("a")->second;
+  int checked = 0;
+  for (const auto &ref : caller.Value().local_references_to_bind) {
+    if (ref.Empty()) continue;
+    for (const auto &label : ref.components->Children()) {
+      const auto name = label.Value().identifier;
+      EXPECT_EQ(IsValidParameterOverride(label), name == "W" || name == "T")
+          << name;
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, 6);
+}
+
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
   ScopedTestFile caller(
       testing::TempDir(),
