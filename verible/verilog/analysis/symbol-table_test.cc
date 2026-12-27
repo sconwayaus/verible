@@ -10144,6 +10144,7 @@ module aaa_consumer(bus_if #(.WIDTH(2)).reader restricted, next_port,
     restricted.put(1);
     bus_inst.reader.put(1);
     bus_inst.writer.receive(1);
+    bus_inst.writer.data = 1;
     if (view.cb.data && restricted.valid && unrestricted.data && whole.data &&
         next_port.data && wrapper.inner.data)
       if (restricted.fetch(1) && restricted.data) begin end
@@ -10164,11 +10165,11 @@ interface bus_if #(parameter int WIDTH = 4)(input logic clk);
   endtask
   clocking cb @(posedge clk);
     input data;
-  endclocking
+  endclocking : cb
   modport reader(input data, .valid(enabled && data[0]), clocking cb,
                  import fetch, import task put(input int value)),
           writer(output .data(data), export task receive(input int value));
-endinterface
+endinterface : bus_if
 interface wrapper_if;
   bus_if inner(.clk(1'b0));
 endinterface
@@ -10189,9 +10190,19 @@ endinterface
   MUST_ASSIGN_LOOKUP_SYMBOL(width, bus, "WIDTH");
   MUST_ASSIGN_LOOKUP_SYMBOL(reader, bus, "reader");
   MUST_ASSIGN_LOOKUP_SYMBOL(writer, bus, "writer");
+  ASSERT_EQ(bus_info.supplement_definitions.size(), 1u);
+  EXPECT_EQ(bus_info.supplement_definitions.front().data(),
+            src.GetTextStructure()->Contents().data() +
+                source.find("endinterface : bus_if") + 15);
+  ASSERT_EQ(clock_info.supplement_definitions.size(), 1u);
+  EXPECT_EQ(clock_info.supplement_definitions.front().data(),
+            src.GetTextStructure()->Contents().data() +
+                source.find("endclocking : cb") + 14);
   EXPECT_EQ(reader_info.metatype, SymbolMetaType::kModport);
   EXPECT_EQ(writer_info.metatype, SymbolMetaType::kModport);
   MUST_ASSIGN_LOOKUP_SYMBOL(valid, reader, "valid");
+  MUST_ASSIGN_LOOKUP_SYMBOL(alias, writer, "data");
+  EXPECT_EQ(alias_info.aliased_signal, "data");
   MUST_ASSIGN_LOOKUP_SYMBOL(put_prototype, reader, "put");
   MUST_ASSIGN_LOOKUP_SYMBOL(put_formal, put_prototype, "value");
   MUST_ASSIGN_LOOKUP_SYMBOL(receive, writer, "receive");
@@ -10247,6 +10258,7 @@ endinterface
   expect_reference("restricted.data)", data);
   expect_reference("input data, .valid", data);
   expect_reference(".data(data)", data);
+  expect_reference("bus_inst.writer.data", alias);
   expect_reference(".valid(enabled", enabled);
   expect_reference("import fetch", fetch);
   expect_reference("import task put(", put);
@@ -10259,8 +10271,10 @@ interface bus_if;
   modport reader(input visible);
 endinterface
 module consumer(bus_if.reader bus);
+  virtual interface bus_if.reader view;
   wire selected = bus.visible;
   wire excluded = bus.hidden;
+  wire also_excluded = view.hidden;
 endmodule
 )");
   const auto status = src.Parse();
@@ -10270,9 +10284,11 @@ endmodule
   EXPECT_EMPTY_STATUSES(build_diagnostics);
   std::vector<absl::Status> resolve_diagnostics;
   symbol_table.Resolve(&resolve_diagnostics);
-  ASSIGN_MUST_HAVE_UNIQUE(error, resolve_diagnostics);
-  EXPECT_EQ(error.code(), absl::StatusCode::kNotFound);
-  EXPECT_THAT(error.message(), HasSubstr("No member symbol \"hidden\""));
+  ASSERT_EQ(resolve_diagnostics.size(), 2u);
+  for (const auto &error : resolve_diagnostics) {
+    EXPECT_EQ(error.code(), absl::StatusCode::kNotFound);
+    EXPECT_THAT(error.message(), HasSubstr("No member symbol \"hidden\""));
+  }
 }
 
 TEST_F(BuildSymbolTableTest, InterfaceDeclarationMultiple) {

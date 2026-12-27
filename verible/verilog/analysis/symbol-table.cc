@@ -1998,8 +1998,19 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void DeclareInterface(const SyntaxTreeNode &interface) {
     const auto *token = GetInterfaceNameToken(interface);
     if (!token) return;
-    DeclareScopedElementAndDescend(interface, token->text(),
-                                   SymbolMetaType::kInterface);
+    auto *scope = DeclareScopedElementAndDescend(interface, token->text(),
+                                                 SymbolMetaType::kInterface);
+    scope->Value().is_conditionally_compiled |= IsConditionallyCompiled();
+    LinkClosingLabel(*scope, GetModuleEndLabel(interface));
+  }
+
+  void LinkClosingLabel(SymbolTableNode &scope, const SyntaxTreeLeaf *label) {
+    if (!label) return;
+    if (label->get().text() != *scope.Key()) {
+      scope.Value().has_conflicting_declaration = true;
+      return;
+    }
+    scope.Value().supplement_definitions.push_back(label->get().text());
   }
 
   void DeclareNamedScope(const SyntaxTreeNode &node, const SyntaxTreeLeaf *name,
@@ -2057,6 +2068,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
     if (node[3]) node[3]->Accept(this);  // Clock event in the enclosing scope.
     auto *scope = EmplaceElementInCurrentScope(node, scope_name,
                                                SymbolMetaType::kClocking);
+    if (name && node[7]) {
+      LinkClosingLabel(
+          *scope, verible::GetSubtreeAsLeaf(*node[7], NodeEnum::kLabel, 1));
+    }
     if (node[5]) {
       const ValueSaver<SymbolTableNode *> save_scope(&current_scope_, scope);
       node[5]->Accept(this);

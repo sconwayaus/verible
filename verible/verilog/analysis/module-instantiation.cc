@@ -114,6 +114,12 @@ std::string ReadInterfaceType(const Symbol *data_type,
     }
   }
   if (member) {
+    // A non-ANSI body declaration such as "bus_if.master bus" can be
+    // parsed as a data declaration with a hierarchical type reference.
+    const auto *type = LookupDeclaredType(*member);
+    if (type && type->Value().metatype == SymbolMetaType::kModport) {
+      return absl::StrCat(*type->Parent()->Key(), ".", *type->Key());
+    }
     if (const auto *resolved =
             ResolvedInterface(member->Value().declared_type)) {
       return std::string(*resolved->Key());
@@ -520,7 +526,8 @@ bool IsValidParameterOverride(const ReferenceComponentNode &label) {
 
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
     const SymbolTableNode &module) {
-  if (module.Value().metatype != SymbolMetaType::kModule ||
+  if ((module.Value().metatype != SymbolMetaType::kModule &&
+       module.Value().metatype != SymbolMetaType::kInterface) ||
       !IsUsable(module.Value()))
     return std::nullopt;
   const auto ports = ReadPorts(module);
@@ -532,7 +539,8 @@ std::optional<std::vector<ModulePort>> ResolveModulePorts(
     if (member == module.end() || !seen.insert(port.name).second ||
         !IsUsable(member->second.Value()) ||
         (!member->second.Value().is_ansi_port &&
-         !member->second.Value().is_port_identifier))
+         !member->second.Value().is_port_identifier &&
+         port.interface_type.empty()))
       return std::nullopt;
     result.push_back({&member->second, port.name});
   }

@@ -1265,6 +1265,265 @@ TEST_F(RenameTest, PackageRequiresCompleteAndUnambiguousUses) {
   }
 }
 
+TEST_F(RenameTest, InterfaceViewsKeepIndependentBindings) {
+  using verible::file::testing::ScopedTestFile;
+  using verible::lsp::Position;
+  const ScopedTestFile list(sources_dir, "m.sv\ntop.sv\n", "verible.filelist");
+  const ScopedTestFile file(sources_dir, "module old; endmodule\n", "m.sv");
+  const std::string top =
+      "module top; logic clk;\n"
+      "bus_if #(.W(1)) link(.clk);\n"
+      "client c(.bus(link.master));\n"
+      "wire x = link.other.data;\n"
+      "endmodule\n";
+  const ScopedTestFile caller(sources_dir, top, "top.sv");
+  const auto caller_uri = verible::lsp::PathToLSPUri(caller.filename());
+  const std::string source =
+      R"(interface bus_if #(parameter int W=1)(input logic clk);
+  logic data;
+  task send; endtask
+  clocking cb @(posedge clk);
+    input data, sampled = data;
+  endclocking : cb
+  modport master(input data, .alias_d(data), clocking cb, import send),
+          other(output .data(data), export send);
+endinterface : bus_if
+module client(bus_if #(.W(1)).master bus);
+  virtual interface bus_if.master view;
+  initial begin
+    bus.send();
+    view.send();
+    if (bus.data && view.cb.data && bus.alias_d && view.cb.sampled) begin end
+  end
+endmodule
+interface spare; logic data; modport master(input data); endinterface : spare
+)";
+  Open(source);
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  const auto apply = [](const auto &edits, std::string text,
+                        const std::string &old) {
+    size_t limit = text.size();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      const auto edit = it->template get<verible::lsp::TextEdit>();
+      const auto &range = edit.range;
+      EXPECT_EQ(range.start.line, range.end.line);
+      EXPECT_EQ(range.end.character - range.start.character,
+                static_cast<int>(old.size()));
+      size_t offset = 0;
+      for (int line = 0; line < range.start.line; ++line)
+        offset = text.find('\n', offset) + 1;
+      offset += range.start.character;
+      EXPECT_LE(offset + old.size(), limit);
+      EXPECT_EQ(text.substr(offset, old.size()), old);
+      EXPECT_EQ(edit.newText, "fresh");
+      text.replace(offset, old.size(), edit.newText);
+      limit = offset;
+    }
+    return text;
+  };
+  struct Case {
+    std::string old;
+    std::vector<Position> positions;
+    size_t count;
+    size_t caller_count;
+    std::string collision;
+  };
+  for (const Case &test : std::vector<Case>{
+           {"bus_if", {{0, 10}, {8, 15}, {9, 14}, {10, 20}}, 4, 1, "spare"},
+           {"master", {{6, 10}, {9, 30}, {10, 27}}, 3, 1, "other"},
+           {"bus", {{9, 37}, {12, 4}}, 4, 1, "view"},
+           {"view", {{10, 34}, {13, 4}}, 4, 0, "bus"},
+           {"cb", {{3, 11}, {5, 16}, {6, 54}, {14, 25}}, 5, 0, "data"},
+           {"data", {{1, 8}, {4, 10}, {6, 23}, {14, 12}}, 8, 0, "alias_d"},
+           {"alias_d", {{6, 30}, {14, 40}}, 2, 0, "data"},
+           {"sampled", {{4, 16}, {14, 59}}, 2, 0, "data"},
+           {"clk", {{0, 50}, {3, 24}}, 2, 1, "data"},
+           {"send", {{2, 7}, {6, 65}, {7, 45}, {12, 8}}, 5, 0, "data"},
+       }) {
+    SCOPED_TRACE(test.old);
+    const auto declaration = test.positions.front();
+    const auto changes =
+        Rename(declaration.line, declaration.character).changes;
+    ASSERT_EQ(changes.size(), test.caller_count ? 2u : 1u) << reason;
+    ASSERT_EQ(changes.at(uri).size(), test.count);
+    for (const auto &pos : test.positions) {
+      EXPECT_EQ(Rename(pos.line, pos.character).changes, changes) << reason;
+      EXPECT_TRUE(
+          Rename(pos.line, pos.character, test.collision).changes.empty());
+    }
+    const auto updated = apply(changes.at(uri), source, test.old);
+    EXPECT_EQ(updated.substr(updated.find("interface spare")),
+              source.substr(source.find("interface spare")));
+    std::string disk = top;
+    if (test.caller_count) {
+      ASSERT_EQ(changes.at(caller_uri).size(), test.caller_count);
+      if (test.old == "clk") {
+        EXPECT_EQ(changes.at(caller_uri)[0]["newText"], "fresh(clk)");
+        disk.replace(disk.find(".clk"), 4, ".fresh(clk)");
+      } else {
+        disk = apply(changes.at(caller_uri), top, test.old);
+      }
+      ASSERT_TRUE(verible::file::SetContents(caller.filename(), disk).ok());
+    }
+    Open(updated);
+    ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+    const auto snapshot = handler.GetSnapshot();
+    const auto &root = snapshot->table().Root();
+    const auto *file = snapshot->project().LookupRegisteredFile("m.sv");
+    ASSERT_NE(file, nullptr);
+    const auto text = file->GetContent();
+    const auto *target =
+        snapshot->FindDefinitionNode(text.substr(updated.find("fresh"), 5));
+    ASSERT_NE(target, nullptr);
+    for (size_t offset = updated.find("fresh"); offset != std::string::npos;
+         offset = updated.find("fresh", offset + 5)) {
+      EXPECT_EQ(snapshot->FindDefinitionNode(text.substr(offset, 5)), target);
+    }
+    const auto &bus =
+        root.Find(test.old == "bus_if" ? "fresh" : "bus_if")->second;
+    const auto &master =
+        bus.Find(test.old == "master" ? "fresh" : "master")->second;
+    const auto &client = root.Find("client")->second;
+    for (const auto name : {"bus", "view"}) {
+      const auto &port = client.Find(test.old == name ? "fresh" : name)->second;
+      EXPECT_EQ(LookupDeclaredType(port), &master);
+    }
+    const auto &parent = root.Find("top")->second;
+    const auto connections = ResolvePortConnections(parent.Find("c")->second);
+    ASSERT_TRUE(connections);
+    ASSERT_EQ(connections->size(), 1u);
+    EXPECT_EQ(connections->front().formal,
+              &client.Find(test.old == "bus" ? "fresh" : "bus")->second);
+    EXPECT_EQ(connections->front().expression,
+              test.old == "master" ? "link.fresh" : "link.master");
+    const auto reverse =
+        Rename(declaration.line, declaration.character, test.old).changes;
+    ASSERT_EQ(reverse.at(uri).size(), test.count);
+    Open(source);
+    if (test.caller_count) {
+      ASSERT_TRUE(verible::file::SetContents(caller.filename(), top).ok());
+    }
+  }
+}
+
+TEST_F(RenameTest, InterfaceImplicitConnectionsAndNonAnsiPorts) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(interface link(clk);
+  input clk;
+  modport sink(input clk);
+endinterface
+module child(bus);
+  link.sink bus;
+  wire used = bus.clk;
+endmodule
+module top;
+  logic clk;
+  link bus(.*);
+  child a(.bus);
+  child b(.*);
+endmodule
+)");
+  ASSERT_TRUE(handler.BuildProjectSymbolTable().empty());
+  auto port = Rename(4, 13).changes;
+  ASSERT_EQ(port[uri].size(), 5u) << reason;
+  EXPECT_EQ(port, Rename(5, 12).changes);
+  EXPECT_EQ(port[uri][3]["newText"], "fresh(bus)");
+  EXPECT_EQ(port[uri][4]["newText"], ".fresh(bus), .*");
+  auto instance = Rename(10, 7).changes;
+  ASSERT_EQ(instance[uri].size(), 3u) << reason;
+  EXPECT_EQ(instance[uri][1]["newText"], "bus(fresh)");
+  EXPECT_EQ(instance[uri][2]["newText"], ".bus(fresh), .*");
+  EXPECT_TRUE(Rename(11, 12).changes.empty());
+  auto signal = Rename(0, 15).changes;
+  ASSERT_EQ(signal[uri].size(), 5u) << reason;
+  EXPECT_EQ(signal, Rename(6, 18).changes);
+  EXPECT_EQ(signal[uri][4]["newText"], ".fresh(clk), .*");
+  auto actual = Rename(9, 8).changes;
+  ASSERT_EQ(actual[uri].size(), 2u) << reason;
+  EXPECT_EQ(actual[uri][1]["newText"], ".clk(fresh), .*");
+  EXPECT_TRUE(Rename(10, 7, "clk").changes.empty());
+}
+
+TEST_F(RenameTest, InterfaceRefusesIncompleteBindings) {
+  using verible::file::testing::ScopedTestFile;
+  Open("interface link; modport sink(); endinterface\n");
+  EXPECT_TRUE(Rename(0, 10).changes.empty());
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  for (const auto *source : {
+           "interface link; endinterface : wrong\n",
+           "interface link; endinterface\nmodule m; virtual link.missing v; "
+           "endmodule\n",
+           "interface link; endinterface\nmodule m; link x(); wire y = "
+           "x.missing; endmodule\n",
+           "interface link; endinterface\nmodule m; virtual link v; logic "
+           "fresh; endmodule\n"
+           "module other; logic link; endmodule\n"
+           "module nested; logic fresh; virtual link v; endmodule\n",
+       }) {
+    Open(source);
+    EXPECT_TRUE(Rename(0, 10).changes.empty()) << source;
+  }
+  Open(R"(interface link;
+  logic data, hidden;
+  modport sink(input data);
+endinterface
+module consumer(link.sink bus);
+  virtual link.sink view;
+  wire x = bus.hidden;
+  wire y = view.hidden;
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 15).changes.empty());
+  EXPECT_TRUE(Rename(2, 10).changes.empty());
+  EXPECT_TRUE(Rename(5, 21).changes.empty());
+  Open(R"(interface link;
+  logic data;
+  modport sink(input data);
+endinterface
+module consumer;
+  virtual missing.sink view;
+  wire x = view.data;
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 8).changes.empty());
+  EXPECT_TRUE(Rename(2, 10).changes.empty());
+  EXPECT_TRUE(Rename(5, 23).changes.empty());
+  Open(R"(interface link; logic data; endinterface
+module child(input fresh); endmodule
+module top; link bus(); child c(.*); endmodule
+)");
+  EXPECT_TRUE(Rename(2, 17).changes.empty());
+}
+
+TEST_F(RenameTest, InterfaceHeaderBindingsMustAgree) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "wire y = bus.data;\n", "uses.svh");
+  Open(R"(interface first; logic data; endinterface
+interface second; logic data; endinterface
+module one(first bus);
+`include "uses.svh"
+endmodule
+module two(second bus);
+`include "uses.svh"
+endmodule
+)");
+  EXPECT_TRUE(Rename(0, 24).changes.empty());
+  EXPECT_TRUE(Rename(1, 25).changes.empty());
+  Open(R"(interface first; logic data; endinterface
+module one(first bus);
+`include "uses.svh"
+endmodule
+module two(first bus);
+`include "uses.svh"
+endmodule
+)");
+  const auto changes = Rename(0, 24).changes;
+  ASSERT_EQ(changes.size(), 2u) << reason;
+  EXPECT_EQ(changes[verible::lsp::PathToLSPUri(header.filename())].size(), 1u);
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"
@@ -1503,11 +1762,15 @@ TEST_F(RenameTest, HierarchySharedHeaderAndImplicitConnections) {
   Open(
       "interface bus; endinterface module sink(bus link); endmodule\n"
       "module m; bus link(); sink s(.link); endmodule\n");
-  EXPECT_TRUE(Rename(1, 14).changes.empty());
+  auto shorthand = Rename(1, 14).changes;
+  ASSERT_EQ(shorthand[uri].size(), 2u);
+  EXPECT_EQ(shorthand[uri][1]["newText"], "link(fresh)");
   Open(
       "interface bus; endinterface module sink(bus link); endmodule\n"
       "module m; bus link(); sink s(.*); endmodule\n");
-  EXPECT_TRUE(Rename(1, 14).changes.empty());
+  auto wildcard = Rename(1, 14).changes;
+  ASSERT_EQ(wildcard[uri].size(), 2u);
+  EXPECT_EQ(wildcard[uri][1]["newText"], ".link(fresh), .*");
   Open("module m; unknown dut(); endmodule\n");
   EXPECT_TRUE(Rename(0, 18).changes.empty());
 }
