@@ -222,6 +222,7 @@ cc_library(
         "//verible/verilog/CST:declaration",
         "//verible/verilog/CST:functions",
         "//verible/verilog/CST:macro",
+        "//verible/verilog/CST:module",
         "//verible/verilog/CST:port",
         "//verible/verilog/CST:tasks",
         "//verible/verilog/CST:type",
