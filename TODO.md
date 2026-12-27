@@ -12,9 +12,9 @@
 
     Fixed workspace-relative entries in nested file lists and overly broad connection checks on `lsp_project_rename` at `6f61ddc7`, integrated at `9e05e7e4`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. A reduced RV32I example returned both edits for `core_halted`. Duplicate module definitions and unresolved wildcards that could bind the signal still prevent rename.
 
-    - [ ] Allow port renames when an ambiguous instance cannot affect the selected port (`lsp_project_rename`).
+    - [x] Allow port renames when an ambiguous instance cannot affect the selected port (`lsp_project_rename`).
 
-      Reproduce with two definitions of `module test` and a separate `module top` containing either `test u(.clk(w));` or `test u(.*);`. Renaming the input `en` of an unrelated `module core` currently fails with `Unresolved or ambiguous instance: u`. Test both `prepareRename` and `rename`. Verify that the declaration, uses and caller labels for `core.en` update while `u` stays unchanged. Keep rejecting renames when an ambiguous caller could bind the selected port or a wildcard could capture the new name.
+      Implemented at `e47089fe` and integrated into `my_master` at `fc3fa4fa`. With two definitions of `module test`, both `prepareRename` and `rename` succeed for `core.en` when a separate `top` contains `test u(.clk(w));` or `test u(.*);`. The edits cover the declaration, use and caller label. The server still rejects ambiguous callers that could bind the port or capture its new name through an implicit connection. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
 
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
 
