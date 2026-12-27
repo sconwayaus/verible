@@ -2177,11 +2177,15 @@ bool MayAffectConnections(const SymbolTableNode &instance,
   const auto &owner = *target.Parent();
   const auto &syntax = *instance.Value().syntax_origin;
   if (is_port) {
-    // Positional callers have no label to rewrite. Still require verified
-    // bindings for instances of the selected module and named connections.
+    // A potential caller of the selected module needs verified bindings.
+    // For another module, the port can only participate as a caller signal.
     const auto *type = instance.Value().declared_type.user_defined_type;
-    return !type || type->Value().resolved_symbol == &owner ||
-           !FindAllActualNamedPort(syntax).empty();
+    if (!type || type->Value().resolved_symbol == &owner ||
+        type->Value().identifier == *owner.Key())
+      return true;
+    if (!type->Value().resolved_symbol &&
+        !FindAllActualNamedPort(syntax).empty())
+      return true;
   }
   const auto old = *target.Key();
   const bool before = ReachesScope(scope, owner, old);

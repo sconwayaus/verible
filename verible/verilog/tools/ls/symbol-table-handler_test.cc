@@ -702,6 +702,26 @@ TEST_F(RenameTest, UnrelatedPositionalInstanceDoesNotBlockPort) {
   EXPECT_EQ(Rename(0, 16).changes[uri].size(), 3) << reason;
 }
 
+TEST_F(RenameTest, AmbiguousInstanceCanUsePortAsImplicitActual) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.position = {0, 18};
+  for (const auto *connection : {".en", ".fresh", ".*", ".clk(en)"}) {
+    SCOPED_TRACE(connection);
+    Open(std::string("module core(input en); test u(") + connection +
+         "); endmodule\n"
+         "module test(input fresh, clk); endmodule\n"
+         "module test(input fresh, clk); endmodule\n");
+    prepare.textDocument.uri = uri;
+    const std::string_view actual = connection;
+    const bool safe = actual == ".clk(en)";
+    EXPECT_EQ(handler.FindRenameableRangeAtCursor(prepare, buffers).has_value(),
+              safe || actual == ".fresh");
+    EXPECT_EQ(Rename(0, 18).changes[uri].size(), safe ? 2 : 0) << reason;
+  }
+}
+
 TEST_F(RenameTest, RefusesIncompleteOrAmbiguousConnections) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
