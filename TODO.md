@@ -22,7 +22,10 @@
 
     Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings, `defparam` and wildcard port connections block parameter rename.
 
-  - [ ] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
+  - [x] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
+
+    Implemented on `lsp_module_rename` at `8159b3c2` and integrated into `my_master` at `fb3e238f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module) updates declarations, closing labels, instance types and resolved `bind` targets and types. Module rename requires a complete project file list. Nested modules, unresolved `bind` references and library or configuration declarations can block rename. Review filenames and external top-level selections separately.
+
   - [ ] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)
   - [ ] [Stage 8](doc/refactoring-guide.md#stage-8-package-names) — Package names (`lsp_package_rename`)
   - [ ] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
