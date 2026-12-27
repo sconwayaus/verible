@@ -36,6 +36,7 @@ struct ModulePort {
 // member lookup can also resolve localparams and repeated labels.
 bool IsValidParameterOverride(const ReferenceComponentNode &label);
 
+// Modules and interfaces share the same port list and connection syntax.
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
     const SymbolTableNode &module);
 
