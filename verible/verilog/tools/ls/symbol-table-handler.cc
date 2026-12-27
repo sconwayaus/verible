@@ -2511,8 +2511,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
             if (parameter && component.is_named_parameter &&
-                (!resolved || (resolved == target &&
-                               !IsValidParameterOverride(node)))) {
+                (!resolved ||
+                 (resolved == target && !IsValidParameterOverride(node)))) {
               status = absl::FailedPreconditionError(
                   "Invalid or ambiguous parameter override");
               return;
