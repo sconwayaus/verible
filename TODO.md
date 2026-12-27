@@ -16,6 +16,10 @@
 
       Implemented at `e47089fe` and integrated into `my_master` at `fc3fa4fa`. With two definitions of `module test`, both `prepareRename` and `rename` succeed for `core.en` when a separate `top` contains `test u(.clk(w));` or `test u(.*);`. The edits cover the declaration, use and caller label. The server still rejects ambiguous callers that could bind the port or capture its new name through an implicit connection. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
 
+    - [x] Support RV32I module signal rename with guarded macro definitions and an unrelated assignment (`lsp_project_rename`).
+
+      Implemented at `9ac53f8f` and integrated at `085eb7de`. Both builds returned the five edits for `byte_mask` in `rv32i_core.sv` from lines 117, 259, 263, 264 and 265 using the original `.vscode/verible.filelist`. The server resolves workspace-relative include directories and checks standalone macro assignments against both names. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
+
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
 
     **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
