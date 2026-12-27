@@ -11,7 +11,13 @@
     Implemented on `lsp_project_rename` at `92ea2d99` and integrated into `my_master` at `4b3cb0bf`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module-signal-or-port) handles ANSI and simple non-ANSI ports, hierarchical references and implicit connections with diagnostics enabled or disabled. Select a distinct declaration or use for shorthand. Unresolved callers, conflicting shared bindings, macro calls and conditional compilation can prevent project rename.
 
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
-  - [ ] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)
+
+    **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
+
+  - [x] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)
+
+    Implemented on `lsp_callable_rename` at `d798c1fc` and integrated into `my_master` at `75950225`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-function-task-or-formal-argument) updates recursive calls, implicit results, end labels, imports, exports and linked modport prototypes. Formal arguments require a file list. Named calls keep caller expressions intact. Class methods and DPI linkage remain unsupported.
+
   - [ ] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
   - [ ] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
   - [ ] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)

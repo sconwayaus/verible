@@ -60,6 +60,7 @@ BRANCHES_TO_UPDATE=(
     "check-instantiations"
     "lsp_instantiation_diagnostics lsp_background_analysis check-instantiations"
     "lsp_project_rename lsp_local_rename lsp_instantiation_diagnostics"
+    "lsp_callable_rename lsp_project_rename"
     "fix_windows_parser_error_recovery"
     "format_paren_spacing"
     "format_tab_stops"
