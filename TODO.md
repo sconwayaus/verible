@@ -20,6 +20,10 @@
 
       Implemented at `9ac53f8f` and integrated at `085eb7de`. Both builds returned the five edits for `byte_mask` in `rv32i_core.sv` from lines 117, 259, 263, 264 and 265 using the original `.vscode/verible.filelist`. The server resolves workspace-relative include directories and checks standalone macro assignments against both names. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
 
+    - [x] Allow RV32I fetch port rename when a separate module has an unresolved signal of the same name (`lsp_project_rename`).
+
+      Implemented at `162cb614` and integrated into `my_master` at `55a3310e`. Both builds returned four edits for `rv32i_fetch.reset` from the declaration, either use and the caller label. The unresolved actual in the draft testbench stayed unchanged. The edited files parsed successfully. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
+
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
 
     **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
