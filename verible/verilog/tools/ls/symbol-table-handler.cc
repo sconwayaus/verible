@@ -2441,6 +2441,11 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                                 (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
+              } else if (!resolved && module_signal) {
+                // An unqualified actual in another module cannot name this
+                // signal. Count it in the audit and still check shared text
+                // for conflicting bindings across inclusion contexts.
+                other.insert(id.data());
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||

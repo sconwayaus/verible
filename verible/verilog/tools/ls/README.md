@@ -93,9 +93,11 @@ aliased ports, conflicting uses of a shared header, an unmatched wildcard
 port being renamed, or a new signal name that would connect another port.
 An ambiguous instance of another module can stay unchanged during a port
 rename. The server checks whether a shorthand or wildcard could use the
-selected signal under its old or new name in the caller's scope. Explicit
-expressions still require resolved references. Include only one definition
-of each module in the project, including testbenches.
+selected signal under its old or new name in the caller's scope. An unresolved
+unqualified signal in a separate module, such as the expression in
+`.reset(reset)`, does not block a port rename when lookup cannot reach the
+selected declaration. Unresolved hierarchical references still block rename.
+Include only one definition of each module in the project, including testbenches.
 An include guard around macro definitions alone allows module signal and
 port renames. A standalone macro item such as `` `SET `` is also supported if
 its sole definition expands to a plain decimal assignment such as `b = 1;`
