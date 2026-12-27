@@ -2260,7 +2260,10 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     const auto &info = instance.Value();
     const auto *syntax = verible::MaybeNode(info.syntax_origin);
     if (!syntax || !syntax->MatchesTag(NodeEnum::kGateInstance)) return;
-    auto connections = ResolvePortConnections(instance);
+    const bool module_port =
+        is_port && owner.Value().metatype == SymbolMetaType::kModule;
+    auto connections =
+        ResolvePortConnections(instance, module_port ? &target : nullptr);
     if (!connections && owner.Value().metatype == SymbolMetaType::kModule &&
         !MayAffectConnections(instance, target, name, is_port)) {
       // Record an empty expansion too, so shared headers must still agree.
@@ -2297,13 +2300,26 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
         return;
       }
       if (!change_port && !change_signal) continue;
-      if (!actual || (change_signal && !ReachesScope(scope, owner, name))) {
+      if (module_port && change_port && wildcard && !actual) {
+        // An unmatched wildcard has no explicit label to edit. Leave it
+        // unmatched unless the new spelling would introduce a connection.
+        if (LookupVisibleSymbol(scope, name, *instance.Key())) {
+          status = absl::FailedPreconditionError(
+              "New name would connect an omitted port");
+          return;
+        }
+        continue;
+      }
+      if ((!actual && !module_port) ||
+          (change_signal && !ReachesScope(scope, owner, name))) {
         status = absl::FailedPreconditionError(
             "Cannot preserve the implicit connection");
         return;
       }
       const auto label = change_port ? name : formal;
-      const auto signal = change_signal ? name : *actual->Key();
+      // A shorthand still names the formal even if the caller has not
+      // declared the actual yet. Preserve that unresolved expression.
+      const auto signal = change_signal ? name : formal;
       const auto text = absl::StrCat(label, "(", signal, ")");
       expansion = wildcard ? absl::StrCat(".", text, ", .*") : text;
       edits.push_back({connection.span, info.file_origin, expansion});
