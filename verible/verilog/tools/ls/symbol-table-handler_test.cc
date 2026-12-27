@@ -745,6 +745,46 @@ TEST_F(RenameTest, UnrelatedPositionalInstanceDoesNotBlockPort) {
   EXPECT_EQ(Rename(0, 16).changes[uri].size(), 3) << reason;
 }
 
+TEST_F(RenameTest, UnresolvedActualInAnotherModuleDoesNotBlockPort) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ndraft.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile draft(sources_dir,
+                             "`default_nettype none\n"
+                             "module draft; core u(.reset(reset)); endmodule\n",
+                             "draft.sv");
+  Open("module fetch(input reset); wire x = !reset; endmodule\n"
+       "module core(input reset); fetch u(.reset(reset)); endmodule\n");
+  for (int column : {19, 37}) {
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {0, column};
+    EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+    const auto changes = Rename(0, column, "reset_in").changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 3);
+    EXPECT_EQ(edits[0].range.start.character, 19);
+    EXPECT_EQ(edits[1].range.start.character, 37);
+    EXPECT_EQ(edits[2].range.start.line, 1);
+    EXPECT_EQ(edits[2].range.start.character, 35);
+    for (const auto &edit : edits) EXPECT_EQ(edit.newText, "reset_in");
+  }
+  Open("module fetch(input reset); endmodule\n"
+       "module core(input reset); fetch u(.reset(reset));\n"
+       "wire x = u.reset; endmodule\n");
+  const auto hierarchical = Rename(0, 19, "reset_in").changes;
+  ASSERT_EQ(hierarchical.size(), 1) << reason;
+  EXPECT_EQ(hierarchical.at(uri).size(), 3);
+  Open("module fetch(input reset); endmodule\n"
+       "module core(input reset); wire x = missing.reset; endmodule\n");
+  EXPECT_TRUE(Rename(0, 19, "reset_in").changes.empty());
+  Open("module fetch(input reset); wire x = reset_in; endmodule\n"
+       "module core(input reset); endmodule\n");
+  EXPECT_TRUE(Rename(0, 19, "reset_in").changes.empty());
+}
+
 TEST_F(RenameTest, AmbiguousInstanceCanUsePortAsImplicitActual) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
