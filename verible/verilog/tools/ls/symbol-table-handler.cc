@@ -143,6 +143,7 @@ void SymbolTableHandler::SetProject(
   curr_project_ = project;
   filelist_path_.clear();
   filelist_content_.reset();
+  filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
   listed_files_.clear();
   open_files_.clear();
@@ -213,7 +214,7 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
 
   const bool filelist_changed =
       projectpath != filelist_path_ || content != filelist_content_;
-  if (!filelist_changed && !filelist_has_missing_entries_) {
+  if (!filelist_changed && !filelist_needs_recheck_) {
     return content.has_value();
   }
   FileList filelist;
@@ -243,14 +244,34 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
     filelist_content_ = std::move(content);
   }
 
+  const bool was_missing = filelist_has_missing_entries_;
+  const auto available = [&](const std::string &path, const std::string &key) {
+    std::error_code error;
+    return open_files_.count(key) ||
+           std::filesystem::is_regular_file(path, error);
+  };
+  filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
   std::set<std::string> listed;
   for (const auto &entry : filelist.file_paths) {
     auto path = verible::file::JoinPath(dir, entry);
     auto key = curr_project_->GetRelativePathToSource(path);
-    std::error_code error;
-    if (!open_files_.count(key) &&
-        !std::filesystem::is_regular_file(path, error)) {
+    bool found = available(path, key);
+    if (!found) {
+      // Editors can put the list in .vscode but write workspace-relative
+      // entries. Keep checking for a higher-priority file beside the list.
+      filelist_needs_recheck_ = true;
+      if (dir != current_dir && std::filesystem::path(entry).is_relative()) {
+        auto root_path = verible::file::JoinPath(current_dir, entry);
+        auto root_key = curr_project_->GetRelativePathToSource(root_path);
+        if (available(root_path, root_key)) {
+          found = true;
+          path = std::move(root_path);
+          key = std::move(root_key);
+        }
+      }
+    }
+    if (!found) {
       filelist_has_missing_entries_ = true;
       const auto include = curr_project_->ResolveIncludePath(entry);
       if (!include.empty()) {
@@ -267,7 +288,8 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
       curr_project_->RemoveRegisteredFile(key);
     }
   }
-  if (listed != listed_files_) Invalidate();
+  if (listed != listed_files_ || was_missing != filelist_has_missing_entries_)
+    Invalidate();
   listed_files_ = std::move(listed);
   return filelist_content_.has_value();
 }
@@ -1850,7 +1872,7 @@ void SymbolTableHandler::ReconcileProject() {
   if (!curr_project_) return;
   if (curr_project_->RefreshDiskFiles()) {
     Invalidate();
-    filelist_has_missing_entries_ = true;
+    filelist_needs_recheck_ = true;
   }
   LoadProjectFileList(curr_project_->TranslationUnitRoot());
 }
@@ -2025,6 +2047,35 @@ bool ReachesScope(const SymbolTableNode &scope, const SymbolTableNode &owner,
   return false;
 }
 
+// Explicit actuals are ordinary references, audited separately. Only an
+// implicit connection can use a caller signal without a distinct reference.
+bool MayAffectConnections(const SymbolTableNode &instance,
+                          const SymbolTableNode &target, std::string_view name,
+                          bool is_port) {
+  const auto &scope = *instance.Parent();
+  const auto &owner = *target.Parent();
+  const auto &syntax = *instance.Value().syntax_origin;
+  if (is_port) {
+    // Positional callers have no label to rewrite. Still require verified
+    // bindings for instances of the selected module and named connections.
+    const auto *type = instance.Value().declared_type.user_defined_type;
+    return !type || type->Value().resolved_symbol == &owner ||
+           !FindAllActualNamedPort(syntax).empty();
+  }
+  const auto old = *target.Key();
+  const bool before = ReachesScope(scope, owner, old);
+  const bool after = ReachesScope(scope, owner, name);
+  if (!before && !after) return false;
+  for (const auto &port : FindAllActualNamedPort(syntax)) {
+    if (GetActualNamedPortParenGroup(*port.match)) continue;
+    const auto *label = GetActualNamedPortName(*port.match);
+    if (!label || (before && label->get().text() == old) ||
+        (after && label->get().text() == name))
+      return true;
+  }
+  return false;
+}
+
 // A shorthand label has two identities. Plan its replacement once, before
 // collecting ordinary references (which only see the formal).
 struct ConnectionEdit {
@@ -2038,14 +2089,21 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     std::string_view selected, std::string_view name) {
   const auto &owner = *target.Parent();
   const auto old = *target.Key();
+  if (owner.Value().has_conflicting_declaration)
+    return absl::FailedPreconditionError(absl::StrCat(
+        "Conflicting declarations of ", *owner.Key(),
+        ". Check the project file list for duplicate definitions."));
   const auto ports = ResolveModulePorts(owner);
   if (!ports || target.Value().is_conditionally_compiled)
     return absl::FailedPreconditionError(
         "Ambiguous module or port declaration");
 
+  bool is_port = false;
   std::vector<ConnectionEdit> edits;
   for (const auto &port : *ports) {
-    if (port.formal == &target && port.name.data() != old.data())
+    if (port.formal != &target) continue;
+    is_port = true;
+    if (port.name.data() != old.data())
       edits.push_back(
           {port.name, owner.Value().file_origin, std::string(name)});
   }
@@ -2059,10 +2117,15 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     const auto &info = instance.Value();
     const auto *syntax = verible::MaybeNode(info.syntax_origin);
     if (!syntax || !syntax->MatchesTag(NodeEnum::kGateInstance)) return;
-    const auto connections = ResolvePortConnections(instance);
+    auto connections = ResolvePortConnections(instance);
+    if (!connections &&
+        !MayAffectConnections(instance, target, name, is_port)) {
+      // Record an empty expansion too, so shared headers must still agree.
+      connections.emplace();
+    }
     if (!connections) {
-      status =
-          absl::FailedPreconditionError("Unresolved or ambiguous instance");
+      status = absl::FailedPreconditionError(absl::StrCat(
+          "Unresolved or ambiguous instance: ", *instance.Key()));
       return;
     }
     std::string expansion;
@@ -2496,7 +2559,7 @@ void SymbolTableHandler::UpdateFileContent(
     curr_project_->UpdateFileContents(path, parsed);
   } else {
     open_files_.erase(key);
-    filelist_has_missing_entries_ = true;
+    filelist_needs_recheck_ = true;
     if (listed_files_.count(key)) {
       curr_project_->UpdateFileContents(path, nullptr);
     } else {

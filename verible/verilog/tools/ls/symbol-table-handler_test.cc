@@ -24,6 +24,9 @@
 #include <utility>
 #include <vector>
 
+#include "absl/flags/declare.h"
+#include "absl/flags/flag.h"
+#include "absl/flags/reflection.h"
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
 #include "verible/common/lsp/lsp-file-utils.h"
@@ -34,6 +37,8 @@
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
+
+ABSL_DECLARE_FLAG(std::string, file_list_path);
 
 namespace verilog {
 namespace {
@@ -634,6 +639,66 @@ TEST_F(RenameTest, LinkedDeclarationsAndHierarchicalUse) {
     SCOPED_TRACE(line);
     EXPECT_EQ(Rename(line, column).changes[uri].size(), 5);
   }
+}
+
+TEST_F(RenameTest, NestedFileListUsesProjectRootAsFallback) {
+  const absl::FlagSaver flags;
+  absl::SetFlag(&FLAGS_file_list_path, ".vscode/verible.filelist");
+  const auto dir = verible::file::JoinPath(sources_dir, ".vscode");
+  ASSERT_TRUE(verible::file::CreateDir(dir).ok());
+  {
+    const verible::file::testing::ScopedTestFile list(
+        dir, "./m.sv\n./caller.sv\n", "verible.filelist");
+    Open("module m; logic data; assign data = 1; endmodule\n");
+    EXPECT_TRUE(Rename(0, 17).changes.empty());
+    const verible::file::testing::ScopedTestFile caller(
+        sources_dir, "module top; m u(); wire x = u.data; endmodule\n",
+        "caller.sv");
+    auto edit = Rename(0, 17);
+    EXPECT_EQ(edit.changes[uri].size(), 2) << reason;
+    const auto caller_uri =
+        verible::lsp::PathToLSPUri(sources_dir + "/caller.sv");
+    EXPECT_EQ(edit.changes[caller_uri].size(), 1);
+    // A file next to the list takes precedence, even after a fallback.
+    const verible::file::testing::ScopedTestFile nearer(
+        dir, "module other; endmodule\n", "caller.sv");
+    edit = Rename(0, 29);
+    EXPECT_EQ(edit.changes.size(), 1) << reason;
+    EXPECT_EQ(edit.changes[uri].size(), 2);
+  }
+  std::filesystem::remove(dir);
+}
+
+TEST_F(RenameTest, InternalSignalOnlyRequiresRelevantConnections) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *caller : {"missing u();", "missing u(.x(data));",
+                             "missing u(.x);", "missing u(data);"}) {
+    SCOPED_TRACE(caller);
+    Open(std::string("module m; logic data;\n") + caller + "\nendmodule\n");
+    EXPECT_EQ(Rename(0, 17).changes[uri].size(),
+              std::string_view(caller).find("data") == std::string_view::npos
+                  ? 1
+                  : 2) << reason;
+  }
+  Open("module m; logic data; endmodule\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 17).changes.empty());
+  EXPECT_NE(reason.find("Conflicting declarations of m"), std::string::npos)
+      << reason;
+  for (const auto *caller : {"missing u(.*);", "missing u(.data);",
+                             "missing u(.fresh);"}) {
+    SCOPED_TRACE(caller);
+    Open(std::string("module m; logic data;\n") + caller + "\nendmodule\n");
+    EXPECT_TRUE(Rename(0, 17).changes.empty());
+  }
+}
+
+TEST_F(RenameTest, UnrelatedPositionalInstanceDoesNotBlockPort) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open("module m(input clk); missing u(clk); endmodule\n"
+       "module top; m child(.clk()); endmodule\n");
+  EXPECT_EQ(Rename(0, 16).changes[uri].size(), 3) << reason;
 }
 
 TEST_F(RenameTest, RefusesIncompleteOrAmbiguousConnections) {
