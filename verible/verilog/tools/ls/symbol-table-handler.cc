@@ -2124,8 +2124,8 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
       connections.emplace();
     }
     if (!connections) {
-      status = absl::FailedPreconditionError(absl::StrCat(
-          "Unresolved or ambiguous instance: ", *instance.Key()));
+      status = absl::FailedPreconditionError(
+          absl::StrCat("Unresolved or ambiguous instance: ", *instance.Key()));
       return;
     }
     std::string expansion;
