@@ -95,6 +95,20 @@ Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
 
+### Renaming a package
+
+Include the package and all consumers in `verible.filelist`. Select the
+package name in its declaration, matching closing label, import, export or
+qualified use. Renaming `cfg` to `settings` updates `endpackage : cfg`,
+`import cfg::W`, `export cfg::*` and `cfg::W`. Named and wildcard imports
+and re-exports follow the same rule. A consumer importing through another
+package keeps its unqualified `W`. Member names and filenames stay unchanged.
+
+The server declines conflicting names, mismatched closing labels, incomplete
+package references and conflicting bindings in shared headers. Macro calls,
+conditional compilation and missing sources can also prevent verification.
+Review external consumers and any package filename conventions separately.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

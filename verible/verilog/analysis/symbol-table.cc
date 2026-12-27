@@ -1943,8 +1943,16 @@ class SymbolTable::Builder : public TreeContextVisitor {
   void DeclarePackage(const SyntaxTreeNode &package) {
     const auto *token = GetPackageNameToken(package);
     if (!token) return;
-    DeclareScopedElementAndDescend(package, token->text(),
-                                   SymbolMetaType::kPackage);
+    auto *scope = DeclareScopedElementAndDescend(package, token->text(),
+                                                 SymbolMetaType::kPackage);
+    // Closing labels refer to the package even if a member shadows its name.
+    if (const auto *label = GetPackageNameEndLabel(package)) {
+      if (label->get().text() == token->text()) {
+        scope->Value().supplement_definitions.push_back(label->get().text());
+      } else {
+        scope->Value().has_conflicting_declaration = true;
+      }
+    }
   }
 
   void DeclareClass(const SyntaxTreeNode &class_node) {
@@ -4469,6 +4477,12 @@ std::vector<absl::Status> BuildSymbolTable(const VerilogSourceFile &source,
   SymbolTable::Builder builder(source, symbol_table, project);
   builder.Build(*syntax_tree);
   return builder.TakeDiagnostics();  // move
+}
+
+bool IsNameAvailable(const SymbolTableNode &context, std::string_view name,
+                     std::string_view use_location) {
+  const auto found = LookupSymbolUpwards(context, name, use_location);
+  return found.ok() && *found == nullptr;
 }
 
 const SymbolTableNode *LookupVisibleSymbol(const SymbolTableNode &context,
