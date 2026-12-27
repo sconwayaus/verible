@@ -1,5 +1,44 @@
 # Project tasks
 
+- [ ] Implement [SystemVerilog rename refactoring](doc/refactoring-guide.md) in the language server. Follow the guide’s branch dependencies and verification steps.
+
+  - [x] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
+
+    Implemented on `lsp_local_rename` at `e1eea889` and integrated into `my_master` at `4fc0fc10`. All 85 feature and 95 integrated test targets passed, along with the JSON comparison check. The handler tests passed ten repeated runs after fixing same-tick disk change detection on Linux. Standalone rename requires provably local bindings. Hierarchically visible variables require a file list. Macro-dependent locals and escaped identifiers remain unsupported. See the [language server README](verible/verilog/tools/ls/README.md#renaming-a-variable).
+
+  - [x] [Stage 2](doc/refactoring-guide.md#stage-2-module-signals-and-ports) — Module signals and ports (`lsp_project_rename`)
+
+    Implemented on `lsp_project_rename` at `92ea2d99` and integrated into `my_master` at `4b3cb0bf`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module-signal-or-port) handles ANSI and simple non-ANSI ports, hierarchical references and implicit connections with diagnostics enabled or disabled. Select a distinct declaration or use for shorthand. Unresolved callers, conflicting shared bindings, macro calls and conditional compilation can prevent project rename.
+
+  - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
+
+    **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
+
+  - [x] [Stage 4](doc/refactoring-guide.md#stage-4-functions-tasks-and-formal-arguments) — Functions, tasks and formal arguments (`lsp_callable_rename`)
+
+    Implemented on `lsp_callable_rename` at `d798c1fc` and integrated into `my_master` at `75950225`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-function-task-or-formal-argument) updates recursive calls, implicit results, end labels, imports, exports and linked modport prototypes. Formal arguments require a file list. Named calls keep caller expressions intact. Class methods and DPI linkage remain unsupported.
+
+  - [x] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
+
+    Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings, `defparam` and wildcard port connections block parameter rename.
+
+  - [x] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
+
+    Implemented on `lsp_module_rename` at `8159b3c2` and integrated into `my_master` at `fb3e238f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-module) updates declarations, closing labels, instance types and resolved `bind` targets and types. Module rename requires a complete project file list. Nested modules, unresolved `bind` references and library or configuration declarations can block rename. Review filenames and external top-level selections separately.
+
+  - [x] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)
+
+    Implemented on `lsp_hierarchy_rename` at `541427d5` and integrated into `my_master` at `4971eaf0`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-an-instance-named-block-or-genvar) updates selected segments of indexed paths, matching labels, `disable` targets and `bind` paths. A complete file list is required. Unresolved paths, conflicting header bindings, wildcard connections and affected shorthand connections block rename. Synthesized block names remain unsupported.
+
+  - [ ] [Stage 8](doc/refactoring-guide.md#stage-8-package-names) — Package names (`lsp_package_rename`)
+  - [ ] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
+  - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
+  - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
+  - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
+  - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+  - [ ] [Stage 14](doc/refactoring-guide.md#stage-14-optional-file-moves) — Optional file moves (`lsp_rename_files`)
+  - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
+
 - [ ] Investigate Windows GitHub Actions compiler and linker warnings observed in the 18 December 2026 [CI run](https://github.com/sconwayaus/verible/actions/runs/50231530441).
 
   - Trace the MSVC C++ standard options in `.bazelrc` and the Bazel Windows toolchain. Resolve D9025, D9002, D9024 and D9027 by eliminating redundant or malformed `/std:c++20` arguments while verifying that both host tools and target code compile in C++20 mode.
