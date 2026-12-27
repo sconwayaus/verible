@@ -104,10 +104,17 @@ server adds the explicit connection before the wildcard and leaves the
 other connections implicit. These checks run even with instantiation
 diagnostics disabled.
 
-The server declines the whole rename if it cannot verify the connections.
+Port rename updates the labels that identify the selected declaration.
+Omitted ports stay omitted. Open connections, wrong or undeclared actuals,
+and unrelated extra labels keep their original wiring. Repeated labels for
+the selected port are all renamed. A shorthand
+`.data` becomes `.data_i(data)` even if the caller has yet to declare `data`.
+An unmatched wildcard stays unchanged if it would still be unmatched.
+
+The server declines the whole rename if it cannot verify the bindings.
 Examples include missing or unparseable sources, ambiguous callers,
-aliased ports, conflicting uses of a shared header, an unmatched wildcard
-port being renamed, or a new signal name that would connect another port.
+aliased ports, conflicting uses of a shared header, or a new name that
+would accidentally connect an omitted port.
 An ambiguous instance of another module can stay unchanged during a port
 rename. The server checks whether a shorthand or wildcard could use the
 selected signal under its old or new name in the caller's scope. An unresolved
