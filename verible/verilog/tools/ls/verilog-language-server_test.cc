@@ -3658,6 +3658,53 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameFromNamedCall) {
   EXPECT_EQ(changes.at(uri)[1]["newText"], "size");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameParameterOverride) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string source =
+      "module m #(parameter W=1); endmodule\n"
+      "module a; localparam W=2;\n"
+      "m #(.W(W)) u(); endmodule\n";
+  const verible::file::testing::ScopedTestFile file(root_dir, source, "m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.newName = "width";
+  for (int column : {7, 5}) {
+    prepare.position = {2, column};
+    ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+    const auto range = json::parse(GetResponse())["result"];
+    EXPECT_EQ(range["start"]["character"], column);
+    EXPECT_EQ(range["end"]["character"], column + 1);
+    rename.position = prepare.position;
+    ASSERT_OK(SendRequest(RenameRequest(rename)));
+    const auto edits = json::parse(GetResponse())["result"]["changes"][uri];
+    ASSERT_EQ(edits.size(), 2);
+    EXPECT_EQ(edits[0]["range"]["start"]["line"], column == 5 ? 0 : 1);
+    EXPECT_EQ(edits[1]["range"], range);
+    EXPECT_EQ(edits[1]["newText"], "width");
+  }
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges",
+         json::array({{{"text", source + "module b; missing #(.W(1)) v(); "
+                                         "endmodule\n"}}})}}},
+  };
+  ASSERT_OK(SendRequest(change.dump()));
+  GetResponse();
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  EXPECT_TRUE(json::parse(GetResponse()).contains("error"));
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].is_null());
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",

@@ -498,6 +498,26 @@ class InstanceCheck {
 };
 }  // namespace
 
+bool IsValidParameterOverride(const ReferenceComponentNode &label) {
+  const auto &ref = label.Value();
+  if (!ref.is_named_parameter || !ref.resolved_symbol) return false;
+  const auto candidates = GetNamedAssociationCandidates(label);
+  if (std::none_of(candidates.begin(), candidates.end(),
+                   [&](const MemberCandidate &candidate) {
+                     return candidate.declaration == ref.resolved_symbol;
+                   })) {
+    return false;
+  }
+  const auto &owner = *ref.resolved_symbol->Parent();
+  if (owner.Value().metatype != SymbolMetaType::kModule) return true;
+  // Body parameters are implicitly local when a parameter port list exists.
+  if (!IsUsable(owner.Value())) return false;
+  const auto signature = ReadSignature(owner);
+  return signature.parameters &&
+         FindFormal(*signature.parameters, ref.identifier, 0) <
+             signature.parameters->size();
+}
+
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
     const SymbolTableNode &module) {
   if (module.Value().metatype != SymbolMetaType::kModule ||
