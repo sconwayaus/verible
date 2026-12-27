@@ -2705,6 +2705,53 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameWithUnrelatedInstance) {
   for (const auto &edit : edits) EXPECT_EQ(edit["newText"], "stopped");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortWithAmbiguousInstance) {
+  const auto uri = PathToLSPUri(root_dir + "/core.sv");
+  const auto top_uri = PathToLSPUri(root_dir + "/top.sv");
+  const verible::file::testing::ScopedTestFile list(
+      root_dir, "core.sv\ntest.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile duplicate(
+      root_dir, "module test(input clk); endmodule\n", "test.sv");
+  const verible::file::testing::ScopedTestFile core(
+      root_dir, "module core; endmodule\n", "core.sv");
+  const std::string source =
+      "module core(input en);\n"
+      "wire active = en; endmodule\n"
+      "module test(input clk); endmodule\n";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  for (const auto *connection : {".clk(w)", ".*"}) {
+    SCOPED_TRACE(connection);
+    const verible::file::testing::ScopedTestFile top(
+        root_dir,
+        std::string("module top; wire w;\ncore c(.en(w));\ntest u(") +
+            connection + ");\nendmodule\n",
+        "top.sv");
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {0, 18};
+    ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+    const auto prepared = json::parse(GetResponse());
+    const verible::lsp::Range declaration{{0, 18}, {0, 20}};
+    ASSERT_EQ(prepared["result"], json(declaration)) << prepared;
+    verible::lsp::RenameParams params;
+    params.textDocument.uri = uri;
+    params.position = prepare.position;
+    params.newName = "enable";
+    ASSERT_OK(SendRequest(RenameRequest(params)));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    const auto &changes = response["result"]["changes"];
+    const json expected = {
+        {uri,
+         std::vector<verible::lsp::TextEdit>{{declaration, "enable"},
+                                             {{{1, 14}, {1, 16}}, "enable"}}},
+        {top_uri,
+         std::vector<verible::lsp::TextEdit>{{{{1, 8}, {1, 10}}, "enable"}}}};
+    EXPECT_EQ(changes, expected);
+  }
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",

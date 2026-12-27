@@ -91,11 +91,11 @@ The server declines the whole rename if it cannot verify the connections.
 Examples include missing or unparseable sources, ambiguous callers,
 aliased ports, conflicting uses of a shared header, an unmatched wildcard
 port being renamed, or a new signal name that would connect another port.
-For an internal signal, an unresolved instance only blocks connection planning
-if a wildcard or shorthand could bind the old or new name. Explicit expressions
-still require resolved references. Port renames can also proceed past unrelated
-positional instances. Include only one definition of each module
-in the project, including testbenches.
+An ambiguous instance of another module can stay unchanged during a port
+rename. The server checks whether a shorthand or wildcard could use the
+selected signal under its old or new name in the caller's scope. Explicit
+expressions still require resolved references. Include only one definition
+of each module in the project, including testbenches.
 Macro calls and conditional compilation anywhere in the project can also
 prevent verification. Check external top-level selections, constraint paths
 and UVM factory strings separately.
