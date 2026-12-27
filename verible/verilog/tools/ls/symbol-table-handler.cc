@@ -235,6 +235,16 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
           include_paths.end())
         include_paths.push_back(path);
     }
+    // A nested editor file list can use workspace-relative include paths.
+    if (dir != current_dir) {
+      for (const auto &incdir : filelist.preprocessing.include_dirs) {
+        if (std::filesystem::path(incdir).is_absolute()) continue;
+        const auto path = verible::file::JoinPath(current_dir, incdir);
+        if (std::find(include_paths.begin(), include_paths.end(), path) ==
+            include_paths.end())
+          include_paths.push_back(path);
+      }
+    }
   }
 
   if (filelist_changed) {
@@ -2194,6 +2204,55 @@ struct RenameFile {
   std::vector<verible::lsp::TextEdit> changes;
 };
 
+// A conventional include guard around definitions alone cannot hide a
+// declaration or connection. Reject alternative branches and nested guards.
+bool GuardedMacroDefinitions(const verible::TokenSequence &tokens) {
+  std::vector<const verible::TokenInfo *> significant;
+  for (const auto &token : tokens) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (!token.isEOF() && !IsWhitespace(kind) && !IsComment(kind))
+      significant.push_back(&token);
+  }
+  if (significant.size() < 6 || significant[0]->token_enum() != PP_ifndef ||
+      significant[1]->token_enum() != PP_Identifier ||
+      significant[2]->token_enum() != PP_define ||
+      significant[3]->token_enum() != PP_Identifier ||
+      significant[3]->text() != significant[1]->text() ||
+      significant[4]->token_enum() != PP_define_body ||
+      !significant[4]->text().empty() ||
+      significant.back()->token_enum() != PP_endif)
+    return false;
+  bool in_definition = false;
+  for (size_t i = 5; i + 1 < significant.size(); ++i) {
+    const auto kind =
+        static_cast<verilog_tokentype>(significant[i]->token_enum());
+    if (IsPreprocessorControlFlow(kind) ||
+        (!in_definition && kind != PP_define))
+      return false;
+    in_definition = kind != PP_define_body;
+  }
+  return !in_definition;
+}
+
+// An opaque macro item can conceal a hierarchical reference or an implicit
+// port connection. Only accept a plain assignment to an unrelated identifier.
+bool UnrelatedAssignment(std::string_view body, std::string_view old,
+                         std::string_view name) {
+  VerilogLexer lexer(body);
+  const auto next = [&]() {
+    for (;;) {
+      const auto &token = lexer.DoNextToken();
+      const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+      if (!IsWhitespace(kind) && !IsComment(kind)) return token;
+    }
+  };
+  const auto lhs = next();
+  return lhs.token_enum() == SymbolIdentifier && lhs.text() != old &&
+         lhs.text() != name && next().token_enum() == '=' &&
+         next().token_enum() == TK_DecNumber && next().token_enum() == ';' &&
+         next().isEOF();
+}
+
 // A published background snapshot can outlive the contents of a closed
 // caller. Check the actual bytes before handing out unversioned ranges.
 bool StillCurrent(const VerilogSourceFile &source,
@@ -2430,12 +2489,33 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
+    std::map<std::string_view, std::string_view> definitions;
+    std::set<std::string_view> macro_items;
     for (const auto &[path, file] : snapshot->project()) {
-      for (const auto &item : file->GetTextStructure()->TokenStream()) {
+      const auto &tokens = file->GetTextStructure()->TokenStream();
+      bool guarded = false;
+      bool expect_macro_name = false;
+      std::string_view *body = nullptr;
+      for (const auto &item : tokens) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
-        if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
+        if (kind == PP_ifndef) guarded = GuardedMacroDefinitions(tokens);
+        if (kind == PP_define) expect_macro_name = true;
+        if (expect_macro_name && kind == PP_Identifier) {
+          // Repeated definitions are ambiguous only if the macro is used.
+          auto [definition, unique] = definitions.try_emplace(item.text());
+          definition->second = {};
+          body = unique ? &definition->second : nullptr;
+          expect_macro_name = false;
+        }
+        if (kind == '(') body = nullptr;
+        if (kind == PP_define_body && body) {
+          *body = item.text();
+          body = nullptr;
+        }
+        if (kind == MacroIdItem) macro_items.insert(item.text().substr(1));
+        if ((IsPreprocessorControlFlow(kind) && !guarded) ||
+            kind == PP_undef || kind == MacroCallId ||
             kind == MacroIdentifier || kind == MacroArg ||
-            kind == MacroIdItem ||
             (kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
             (kind == SymbolIdentifier && item.text() == old &&
@@ -2445,6 +2525,13 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               "Cannot prove all project connections are editable");
         }
       }
+    }
+    for (const auto macro : macro_items) {
+      const auto definition = definitions.find(macro);
+      if (definition == definitions.end() ||
+          !UnrelatedAssignment(definition->second, old, name))
+        return absl::FailedPreconditionError(
+            "Cannot verify project connections inside a macro");
     }
   }
 
