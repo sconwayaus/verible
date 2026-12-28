@@ -1238,6 +1238,54 @@ TEST_F(RenameTest, ParameterImportsAndSharedUses) {
   EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
+TEST_F(RenameTest, LocalparamWithUnrelatedWildcardAndGuardedMacros) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ntb.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir,
+                              "`ifndef GUARD\n`define GUARD\n"
+                              "`define SET b = 1;\n`endif\n",
+                              "macros.svh");
+  const ScopedTestFile tb(sources_dir,
+                          "`include \"macros.svh\"\n"
+                          "module tb; int b; wire clk;\n`SET\n"
+                          "soc dut(.*); endmodule\n",
+                          "tb.sv");
+  Open("module ram;\n"
+       "localparam int unsigned WORDS = 1024;\n"
+       "logic memory [0:WORDS-1]; endmodule\n"
+       "module rom; localparam WORDS = 8; logic mem[WORDS]; endmodule\n"
+       "module soc(input clk); ram r(); rom q(); endmodule\n");
+  const std::vector<verible::lsp::TextEdit> expected = {
+      {{{1, 24}, {1, 29}}, "RAM_WORDS"}, {{{2, 16}, {2, 21}}, "RAM_WORDS"}};
+  for (const auto &edit : expected) {
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = edit.range.start;
+    EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+    const auto changes =
+        Rename(prepare.position.line, prepare.position.character, "RAM_WORDS")
+            .changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    EXPECT_EQ(changes.at(uri), expected);
+  }
+  EXPECT_TRUE(Rename(1, 24, "b").changes.empty());
+  ASSERT_TRUE(verible::file::SetContents(header.filename(),
+                                        "`define SET b = dut.r.WORDS;\n")
+                  .ok());
+  EXPECT_TRUE(Rename(1, 24).changes.empty());
+}
+
+TEST_F(RenameTest, ParameterImplicitActuals) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *connection : {".WORDS", ".fresh", ".*"}) {
+    Open(std::string("module child(input WORDS, fresh); endmodule\n"
+                     "module m; localparam WORDS=1; child u(") +
+         connection + "); endmodule\n");
+    EXPECT_TRUE(Rename(1, 21).changes.empty()) << connection;
+  }
+}
+
 TEST_F(RenameTest, UnsafeParameterOverrides) {
   const std::string child = "module m #(parameter W=1); endmodule\n";
   Open(child);
@@ -1245,7 +1293,7 @@ TEST_F(RenameTest, UnsafeParameterOverrides) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
   for (const std::string body :
-       {"missing #(.W(1)) u();", "m #(.UNKNOWN(1)) u();", "m u(.*);",
+       {"missing #(.W(1)) u();", "m #(.UNKNOWN(1)) u();", "m u(.W);",
         "m u(); defparam u.W=2;", "m #(.W(1), .W(2)) u();"}) {
     Open(child + "module a; " + body + " endmodule\n");
     EXPECT_TRUE(Rename(0, 21).changes.empty()) << body;

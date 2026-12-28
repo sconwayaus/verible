@@ -2643,6 +2643,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool check_module_connections =
+      module_signal ||
+      (parameter && owner.Value().metatype == SymbolMetaType::kModule);
   const bool interface_connection =
       interface_edit &&
       info.metatype == SymbolMetaType::kDataNetVariableInstance &&
@@ -2685,7 +2688,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         {.range = location->range, .newText = std::string(text)});
   };
   std::set<const char *> special;
-  if (module_signal || interface_connection) {
+  if (check_module_connections || interface_connection) {
     const auto connections =
         PlanConnections(*snapshot, *target, token->text(), name);
     if (!connections.ok()) return connections.status();
@@ -2909,7 +2912,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       if (!file->Status().ok() || !file->GetTextStructure())
         return absl::FailedPreconditionError("Incomplete project source");
       const auto &tree = file->GetTextStructure()->SyntaxTree();
-      if ((parameter || (hierarchy && !interface_connection)) && tree) {
+      if (((parameter && !check_module_connections) ||
+           (hierarchy && !interface_connection)) &&
+          tree) {
         // A shorthand connection also reads a caller expression, but its
         // only indexed reference is the port label.
         for (const auto &port : FindAllActualNamedPort(*tree)) {
@@ -2927,7 +2932,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       std::string_view *body = nullptr;
       for (const auto &item : tokens) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
-        if (module_signal) {
+        if (check_module_connections) {
           if (kind == PP_ifndef) guarded = GuardedMacroDefinitions(tokens);
           if (kind == PP_define) expect_macro_name = true;
           if (expect_macro_name && kind == PP_Identifier) {
@@ -2952,8 +2957,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               "Cannot verify library or configuration bindings");
         if ((hierarchy && !interface_connection && kind == TK_DOTSTAR) ||
             (IsPreprocessorControlFlow(kind) && !guarded) ||
-            (module_signal && kind == PP_undef) || kind == MacroCallId ||
-            (!module_signal && kind == MacroIdItem) ||
+            (check_module_connections && kind == PP_undef) ||
+            kind == MacroCallId ||
+            (!check_module_connections && kind == MacroIdItem) ||
             kind == MacroIdentifier || kind == MacroArg ||
             (kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
