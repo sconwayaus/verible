@@ -540,13 +540,14 @@ std::optional<std::vector<ModulePort>> ResolveModulePorts(
 }
 
 std::optional<std::vector<PortConnection>> ResolvePortConnections(
-    const SymbolTableNode &instance) {
+    const SymbolTableNode &instance, const SymbolTableNode *renamed_port) {
   const auto &info = instance.Value();
   const auto *type = info.declared_type.user_defined_type;
   if (!IsUsable(info) || !AsNode(info.syntax_origin, NodeEnum::kGateInstance) ||
       !type || !type->Value().resolved_symbol)
     return std::nullopt;
   const auto *module = type->Value().resolved_symbol;
+  const bool renaming_port = renamed_port && renamed_port->Parent() == module;
   const auto ports = ResolveModulePorts(*module);
   const auto *group = GetParenGroupFromModuleInstantiation(*info.syntax_origin);
   if (!ports || !group) return std::nullopt;
@@ -563,14 +564,20 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
       continue;
     }
     const auto index = FindFormal(*ports, arg.name, i);
-    if (index >= ports->size() || present[index]) return std::nullopt;
+    if (index >= ports->size()) {
+      if (renaming_port) continue;
+      return std::nullopt;
+    }
+    // A repeated label still identifies the same formal. Keep every span
+    // for rename, including duplicates, and let diagnostics flag the wiring.
+    if (present[index] && !renaming_port) return std::nullopt;
     present[index] = true;
     const auto kind = arg.implicit       ? ConnectionKind::kShorthand
                       : arg.name.empty() ? ConnectionKind::kPositional
                                          : ConnectionKind::kNamed;
     const auto *actual =
         arg.implicit ? ImplicitSignal(instance, arg.name) : nullptr;
-    if (arg.implicit && !actual) return std::nullopt;
+    if (arg.implicit && !actual && !renaming_port) return std::nullopt;
     result.push_back({module, (*ports)[index].formal, kind, arg.span,
                       arg.expression, actual});
   }
