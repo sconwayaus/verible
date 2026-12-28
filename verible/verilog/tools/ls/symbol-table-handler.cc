@@ -2103,23 +2103,29 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     std::string_view selected, std::string_view name) {
   const auto &owner = *target.Parent();
   const auto old = *target.Key();
-  if (owner.Value().has_conflicting_declaration)
+  if (owner.Key() && owner.Value().has_conflicting_declaration)
     return absl::FailedPreconditionError(absl::StrCat(
         "Conflicting declarations of ", *owner.Key(),
         ". Check the project file list for duplicate definitions."));
-  const auto ports = ResolveModulePorts(owner);
-  if (!ports || target.Value().is_conditionally_compiled)
+  if (target.Value().is_conditionally_compiled)
     return absl::FailedPreconditionError(
         "Ambiguous module or port declaration");
 
   bool is_port = false;
   std::vector<ConnectionEdit> edits;
-  for (const auto &port : *ports) {
-    if (port.formal != &target) continue;
-    is_port = true;
-    if (port.name.data() != old.data())
-      edits.push_back(
-          {port.name, owner.Value().file_origin, std::string(name)});
+  if (owner.Value().metatype == SymbolMetaType::kModule ||
+      owner.Value().metatype == SymbolMetaType::kInterface) {
+    const auto ports = ResolveModulePorts(owner);
+    if (!ports)
+      return absl::FailedPreconditionError(
+          "Ambiguous module or port declaration");
+    for (const auto &port : *ports) {
+      if (port.formal != &target) continue;
+      is_port = true;
+      if (port.name.data() != old.data())
+        edits.push_back(
+            {port.name, owner.Value().file_origin, std::string(name)});
+    }
   }
 
   // An included instance may have different implicit actuals in each
@@ -2131,9 +2137,11 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     const auto &info = instance.Value();
     const auto *syntax = verible::MaybeNode(info.syntax_origin);
     if (!syntax || !syntax->MatchesTag(NodeEnum::kGateInstance)) return;
+    const bool module_port =
+        is_port && owner.Value().metatype == SymbolMetaType::kModule;
     auto connections =
-        ResolvePortConnections(instance, is_port ? &target : nullptr);
-    if (!connections &&
+        ResolvePortConnections(instance, module_port ? &target : nullptr);
+    if (!connections && owner.Value().metatype == SymbolMetaType::kModule &&
         !MayAffectConnections(instance, target, name, is_port)) {
       // Record an empty expansion too, so shared headers must still agree.
       connections.emplace();
@@ -2169,7 +2177,7 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
         return;
       }
       if (!change_port && !change_signal) continue;
-      if (change_port && wildcard && !actual) {
+      if (module_port && change_port && wildcard && !actual) {
         // An unmatched wildcard has no explicit label to edit. Leave it
         // unmatched unless the new spelling would introduce a connection.
         if (LookupVisibleSymbol(scope, name, *instance.Key())) {
@@ -2179,7 +2187,8 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
         }
         continue;
       }
-      if (change_signal && !ReachesScope(scope, owner, name)) {
+      if ((!actual && !module_port) ||
+          (change_signal && !ReachesScope(scope, owner, name))) {
         status = absl::FailedPreconditionError(
             "Cannot preserve the implicit connection");
         return;
@@ -2265,6 +2274,53 @@ bool UnrelatedAssignment(std::string_view body, std::string_view old,
          next().token_enum() == TK_DecNumber && next().token_enum() == ';' &&
          next().isEOF();
 }
+
+// Inspect all files before deciding whether a macro item has one safe
+// definition. A definition can come from an included header or a later file.
+class RenameMacroAudit {
+ public:
+  bool CheckFile(const verible::TokenSequence &tokens) {
+    bool guarded = false;
+    bool expect_macro_name = false;
+    std::string_view *body = nullptr;
+    for (const auto &item : tokens) {
+      const auto kind = static_cast<verilog_tokentype>(item.token_enum());
+      if (kind == PP_ifndef) guarded = GuardedMacroDefinitions(tokens);
+      if (kind == PP_define) expect_macro_name = true;
+      if (expect_macro_name && kind == PP_Identifier) {
+        // Repeated definitions are ambiguous only if the macro is used.
+        auto [definition, unique] = definitions.try_emplace(item.text());
+        definition->second = {};
+        body = unique ? &definition->second : nullptr;
+        expect_macro_name = false;
+      }
+      if (kind == '(') body = nullptr;
+      if (kind == PP_define_body && body) {
+        *body = item.text();
+        body = nullptr;
+      }
+      if (kind == MacroIdItem) macro_items.insert(item.text().substr(1));
+      if ((IsPreprocessorControlFlow(kind) && !guarded) || kind == PP_undef ||
+          kind == MacroCallId || kind == MacroIdentifier || kind == MacroArg)
+        return false;
+    }
+    return true;
+  }
+
+  bool IsSafe(std::string_view old, std::string_view name) const {
+    for (const auto macro : macro_items) {
+      const auto definition = definitions.find(macro);
+      if (definition == definitions.end() ||
+          !UnrelatedAssignment(definition->second, old, name))
+        return false;
+    }
+    return true;
+  }
+
+ private:
+  std::map<std::string_view, std::string_view> definitions;
+  std::set<std::string_view> macro_items;
+};
 
 // A published background snapshot can outlive the contents of a closed
 // caller. Check the actual bytes before handing out unversioned ranges.
@@ -2507,34 +2563,17 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
-    std::map<std::string_view, std::string_view> definitions;
-    std::set<std::string_view> macro_items;
+    RenameMacroAudit macros;
     for (const auto &[path, file] : snapshot->project()) {
+      if (!file->Status().ok() || !file->GetTextStructure())
+        return absl::FailedPreconditionError("Incomplete project source");
       const auto &tokens = file->GetTextStructure()->TokenStream();
-      bool guarded = false;
-      bool expect_macro_name = false;
-      std::string_view *body = nullptr;
+      if (!macros.CheckFile(tokens))
+        return absl::FailedPreconditionError(
+            "Cannot verify project preprocessing");
       for (const auto &item : tokens) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
-        if (kind == PP_ifndef) guarded = GuardedMacroDefinitions(tokens);
-        if (kind == PP_define) expect_macro_name = true;
-        if (expect_macro_name && kind == PP_Identifier) {
-          // Repeated definitions are ambiguous only if the macro is used.
-          auto [definition, unique] = definitions.try_emplace(item.text());
-          definition->second = {};
-          body = unique ? &definition->second : nullptr;
-          expect_macro_name = false;
-        }
-        if (kind == '(') body = nullptr;
-        if (kind == PP_define_body && body) {
-          *body = item.text();
-          body = nullptr;
-        }
-        if (kind == MacroIdItem) macro_items.insert(item.text().substr(1));
-        if ((IsPreprocessorControlFlow(kind) && !guarded) ||
-            kind == PP_undef || kind == MacroCallId ||
-            kind == MacroIdentifier || kind == MacroArg ||
-            (kind == EscapedIdentifier &&
+        if ((kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
             (kind == SymbolIdentifier && item.text() == old &&
              !bound.count(item.text().data()) &&
@@ -2544,13 +2583,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         }
       }
     }
-    for (const auto macro : macro_items) {
-      const auto definition = definitions.find(macro);
-      if (definition == definitions.end() ||
-          !UnrelatedAssignment(definition->second, old, name))
-        return absl::FailedPreconditionError(
-            "Cannot verify project connections inside a macro");
-    }
+    if (!macros.IsSafe(old, name))
+      return absl::FailedPreconditionError(
+          "Cannot verify project connections inside a macro");
   }
 
   for (auto &[uri, entry] : edits) {

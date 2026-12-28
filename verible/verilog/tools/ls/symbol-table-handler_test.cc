@@ -939,6 +939,8 @@ TEST_F(RenameTest, PassThroughAcrossUnsavedAndClosedCallers) {
   EXPECT_EQ(reverse.at(uri).size(), 2);
   EXPECT_EQ(reverse.at(open_uri).size(), 1);
   EXPECT_EQ(reverse.at(closed_uri).size(), 1);
+}
+
 TEST_F(RenameTest, UnsavedBuffersWithEquivalentUris) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
