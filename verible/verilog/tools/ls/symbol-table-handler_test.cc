@@ -603,6 +603,34 @@ TEST_F(RenameTest, ExplicitDeclarationAndPortLabel) {
   EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
+TEST_F(RenameTest, UnsavedBuffersWithEquivalentUris) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile caller(sources_dir, "module top; endmodule\n",
+                              "caller.sv");
+  Open("module m(input logic data); endmodule\n");
+  // The editor can escape a path character differently from PathToLSPUri.
+  auto client_uri = verible::lsp::PathToLSPUri(caller.filename());
+  client_uri.replace(client_uri.size() - 9, 1, "%63");
+  verible::lsp::EditTextBuffer buffer(
+      "module top; logic data;\nm u(.data(data)); endmodule\n");
+  buffer.set_last_global_version(++version);
+  buffers.GetSubscriptionCallback()(client_uri, &buffer);
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 21};
+  EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  const auto changes = Rename(0, 21).changes;
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(changes.at(client_uri).size(), 1);
+  EXPECT_EQ(changes.at(client_uri)[0]["range"]["start"]["line"], 1);
+  handler.DeferAnalysis(true);
+  buffer.set_last_global_version(++version);
+  buffers.GetSubscriptionCallback()(client_uri, &buffer);
+  EXPECT_TRUE(Rename(0, 21).changes.empty());
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"

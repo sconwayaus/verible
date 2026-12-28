@@ -2218,13 +2218,19 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   }
 
   for (auto &[uri, entry] : edits) {
-    if (!StillCurrent(*entry.source, buffers.FindBufferTrackerOrNull(uri))) {
+    // PathToLSPUri can escape the same path differently from the client
+    // (e.g. c%3a versus c%3A). Check the open parse before consulting disk.
+    const auto *tracker = buffers.FindBufferTrackerOrNull(uri);
+    if (!tracker)
+      tracker = buffers.FindBufferTrackerForPath(entry.source->ResolvedPath());
+    if (!StillCurrent(*entry.source, tracker)) {
       return absl::AbortedError("Source changed during rename");
     }
     if (!replacement) continue;
     const auto ordered = OrderEdits(&entry.changes);
     if (!ordered.ok()) return ordered;
-    plan.edit.changes[uri] = entry.changes;
+    plan.edit.changes[tracker ? tracker->current()->uri() : uri] =
+        entry.changes;
   }
   ReconcileProject();
   if (revision != project_revision_ || files_dirty_ || snapshot_ != snapshot ||
