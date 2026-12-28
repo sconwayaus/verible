@@ -162,12 +162,18 @@ caller’s declaration and uses. Positional overrides stay in order. The
 server updates references in defaults, dimensions, casts, generate conditions
 and module, interface and class specializations.
 
+For module parameters and localparams, the server checks whether a shorthand
+or wildcard port connection could use the old or new name in the caller.
+An unrelated connection such as `soc dut(.*);` in a testbench allows renaming
+a localparam inside the RAM. Use explicit port expressions for affected
+connections. Guarded macro definitions and standalone macros that expand to
+a simple assignment to an unrelated identifier are supported.
+
 The server declines parameter rename for unresolved named overrides,
-duplicate labels for the selected parameter, conflicting shared bindings
-or name capture. Projects containing `defparam`, wildcard port connections,
-macro calls or conditional compilation can also prevent verification.
-Use explicit port expressions when a shorthand port shares the old or new
-name. Review external overrides supplied by build scripts separately.
+duplicate labels for the selected parameter, conflicting shared bindings,
+name capture or `defparam`. Other macro calls and conditional compilation
+can prevent verification. Review external overrides supplied by build
+scripts separately.
 
 ### Renaming a module
 
