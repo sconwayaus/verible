@@ -1014,11 +1014,11 @@ TEST_F(RenameTest, ParameterSpecializations) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
   for (const std::string kind : {"class", "interface", "module"}) {
-    const auto source =
-        kind + " c #(parameter type T=int); T x; "
-        "function T f(); return T'(x); endfunction end" + kind +
-        " module m; c #(.T(bit)) u" + (kind == "class" ? "" : "()") +
-        "; endmodule\n";
+    const auto source = kind +
+                        " c #(parameter type T=int); T x; "
+                        "function T f(); return T'(x); endfunction end" +
+                        kind + " module m; c #(.T(bit)) u" +
+                        (kind == "class" ? "" : "()") + "; endmodule\n";
     Open(source);
     const auto changes = Rename(0, source.find("T=")).changes;
     ASSERT_EQ(changes.size(), 1) << kind << reason;
@@ -1034,16 +1034,17 @@ TEST_F(RenameTest, ParameterSpecializations) {
     }
     Open(updated);
     EXPECT_TRUE(handler.BuildProjectSymbolTable().empty()) << kind;
-    EXPECT_EQ(Rename(0, updated.find(".fresh") + 1, "T").changes[uri].size(),
-              5) << kind;
+    EXPECT_EQ(Rename(0, updated.find(".fresh") + 1, "T").changes[uri].size(), 5)
+        << kind;
   }
 }
 
 TEST_F(RenameTest, ShadowedLocalparams) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
-  Open("module m; localparam W=1; wire [W:0] x;\n"
-       "initial begin localparam W=2; int y=W; end endmodule\n");
+  Open(
+      "module m; localparam W=1; wire [W:0] x;\n"
+      "initial begin localparam W=2; int y=W; end endmodule\n");
   EXPECT_EQ(Rename(0, 21).changes[uri].size(), 2) << reason;
   EXPECT_EQ(Rename(1, 25).changes[uri].size(), 2) << reason;
 }
@@ -1063,8 +1064,9 @@ TEST_F(RenameTest, ParameterImportsAndSharedUses) {
   EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
             1);
   EXPECT_TRUE(Rename(0, 21, "N").changes.empty());
-  Open(source + "module b; localparam W=1;\n"
-                "`include \"width.svh\"\nendmodule\n");
+  Open(source +
+       "module b; localparam W=1;\n"
+       "`include \"width.svh\"\nendmodule\n");
   EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
@@ -1080,11 +1082,12 @@ TEST_F(RenameTest, LocalparamWithUnrelatedWildcardAndGuardedMacros) {
                           "module tb; int b; wire clk;\n`SET\n"
                           "soc dut(.*); endmodule\n",
                           "tb.sv");
-  Open("module ram;\n"
-       "localparam int unsigned WORDS = 1024;\n"
-       "logic memory [0:WORDS-1]; endmodule\n"
-       "module rom; localparam WORDS = 8; logic mem[WORDS]; endmodule\n"
-       "module soc(input clk); ram r(); rom q(); endmodule\n");
+  Open(
+      "module ram;\n"
+      "localparam int unsigned WORDS = 1024;\n"
+      "logic memory [0:WORDS-1]; endmodule\n"
+      "module rom; localparam WORDS = 8; logic mem[WORDS]; endmodule\n"
+      "module soc(input clk); ram r(); rom q(); endmodule\n");
   const std::vector<verible::lsp::TextEdit> expected = {
       {{{1, 24}, {1, 29}}, "RAM_WORDS"}, {{{2, 16}, {2, 21}}, "RAM_WORDS"}};
   for (const auto &edit : expected) {
@@ -1100,7 +1103,7 @@ TEST_F(RenameTest, LocalparamWithUnrelatedWildcardAndGuardedMacros) {
   }
   EXPECT_TRUE(Rename(1, 24, "b").changes.empty());
   ASSERT_TRUE(verible::file::SetContents(header.filename(),
-                                        "`define SET b = dut.r.WORDS;\n")
+                                         "`define SET b = dut.r.WORDS;\n")
                   .ok());
   EXPECT_TRUE(Rename(1, 24).changes.empty());
 }
@@ -1122,11 +1125,9 @@ TEST_F(RenameTest, UnsafeParameterOverrides) {
   EXPECT_TRUE(Rename(0, 21).changes.empty());
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
-  for (const std::string body : {"missing #(.W(1)) u();",
-                                 "m #(.UNKNOWN(1)) u();",
-                                 "m u(.W);",
-                                 "m u(); defparam u.W=2;",
-                                 "m #(.W(1), .W(2)) u();"}) {
+  for (const std::string body :
+       {"missing #(.W(1)) u();", "m #(.UNKNOWN(1)) u();", "m u(.W);",
+        "m u(); defparam u.W=2;", "m #(.W(1), .W(2)) u();"}) {
     Open(child + "module a; " + body + " endmodule\n");
     EXPECT_TRUE(Rename(0, 21).changes.empty()) << body;
   }
