@@ -753,8 +753,9 @@ TEST_F(RenameTest, UnresolvedActualInAnotherModuleDoesNotBlockPort) {
                              "`default_nettype none\n"
                              "module draft; core u(.reset(reset)); endmodule\n",
                              "draft.sv");
-  Open("module fetch(input reset); wire x = !reset; endmodule\n"
-       "module core(input reset); fetch u(.reset(reset)); endmodule\n");
+  Open(
+      "module fetch(input reset); wire x = !reset; endmodule\n"
+      "module core(input reset); fetch u(.reset(reset)); endmodule\n");
   for (int column : {19, 37}) {
     verible::lsp::PrepareRenameParams prepare;
     prepare.textDocument.uri = uri;
@@ -771,17 +772,20 @@ TEST_F(RenameTest, UnresolvedActualInAnotherModuleDoesNotBlockPort) {
     EXPECT_EQ(edits[2].range.start.character, 35);
     for (const auto &edit : edits) EXPECT_EQ(edit.newText, "reset_in");
   }
-  Open("module fetch(input reset); endmodule\n"
-       "module core(input reset); fetch u(.reset(reset));\n"
-       "wire x = u.reset; endmodule\n");
+  Open(
+      "module fetch(input reset); endmodule\n"
+      "module core(input reset); fetch u(.reset(reset));\n"
+      "wire x = u.reset; endmodule\n");
   const auto hierarchical = Rename(0, 19, "reset_in").changes;
   ASSERT_EQ(hierarchical.size(), 1) << reason;
   EXPECT_EQ(hierarchical.at(uri).size(), 3);
-  Open("module fetch(input reset); endmodule\n"
-       "module core(input reset); wire x = missing.reset; endmodule\n");
+  Open(
+      "module fetch(input reset); endmodule\n"
+      "module core(input reset); wire x = missing.reset; endmodule\n");
   EXPECT_TRUE(Rename(0, 19, "reset_in").changes.empty());
-  Open("module fetch(input reset); wire x = reset_in; endmodule\n"
-       "module core(input reset); endmodule\n");
+  Open(
+      "module fetch(input reset); wire x = reset_in; endmodule\n"
+      "module core(input reset); endmodule\n");
   EXPECT_TRUE(Rename(0, 19, "reset_in").changes.empty());
 }
 
@@ -810,9 +814,8 @@ TEST_F(RenameTest, PortRenamePreservesIncompleteWiring) {
                                                     "verible.filelist");
   const std::string child =
       "module m(input data, clk); wire x = data; endmodule\n";
-  for (const auto *caller :
-       {"m u();", "m u(.clk(w));", "m u(.typo(data));", "m u(.*);",
-        "m u(1, 2, 3);"}) {
+  for (const auto *caller : {"m u();", "m u(.clk(w));", "m u(.typo(data));",
+                             "m u(.*);", "m u(1, 2, 3);"}) {
     SCOPED_TRACE(caller);
     Open(child + "module top; " + caller + " endmodule\n");
     const auto changes = Rename(0, 15).changes;
@@ -861,8 +864,7 @@ TEST_F(RenameTest, RefusesIncompleteOrAmbiguousConnections) {
                                                     "verible.filelist");
   for (const auto *caller :
        {"missing u(.*);", "m u(.data(`VALUE));",
-        "`ifdef TEST\nm u(.data());\n`endif\n",
-        "`include \"missing.svh\"\n"}) {
+        "`ifdef TEST\nm u(.data());\n`endif\n", "`include \"missing.svh\"\n"}) {
     SCOPED_TRACE(caller);
     Open(std::string("module m(input data); endmodule\nmodule top;\n") +
          caller + "\nendmodule\n");
