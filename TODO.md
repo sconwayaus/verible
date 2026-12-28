@@ -34,7 +34,11 @@
 
   - [x] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
 
-    Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings, `defparam` and wildcard port connections block parameter rename.
+    Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings and `defparam` block parameter rename.
+
+    - [x] Allow renaming `WORDS` in `rv32i_ram.sv` with an unrelated wildcard connection and guarded macros.
+
+      Fixed on `lsp_parameter_rename` at `80c7b661` and integrated into `my_master` at `2f065dd0`. The server checks implicit connections in the caller's scope and verifies simple macro assignments against both names. On the full RV32I file list, both the declaration and the array bound produced exactly two edits in the RAM. The edited file parsed successfully. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check.
 
   - [x] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
 
