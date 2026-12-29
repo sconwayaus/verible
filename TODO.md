@@ -16,6 +16,14 @@
 
       Implemented at `e47089fe` and integrated into `my_master` at `fc3fa4fa`. With two definitions of `module test`, both `prepareRename` and `rename` succeed for `core.en` when a separate `top` contains `test u(.clk(w));` or `test u(.*);`. The edits cover the declaration, use and caller label. The server still rejects ambiguous callers that could bind the port or capture its new name through an implicit connection. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
 
+    - [x] Support RV32I module signal rename with guarded macro definitions and an unrelated assignment (`lsp_project_rename`).
+
+      Implemented at `9ac53f8f` and integrated at `085eb7de`. Both builds returned the five edits for `byte_mask` in `rv32i_core.sv` from lines 117, 259, 263, 264 and 265 using the original `.vscode/verible.filelist`. The server resolves workspace-relative include directories and checks standalone macro assignments against both names. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
+
+    - [x] Allow RV32I fetch port rename when a separate module has an unresolved signal of the same name (`lsp_project_rename`).
+
+      Implemented at `162cb614` and integrated into `my_master` at `55a3310e`. Both builds returned four edits for `rv32i_fetch.reset` from the declaration, either use and the caller label. The unresolved actual in the draft testbench stayed unchanged. The edited files parsed successfully. All 86 feature and 95 integrated test targets passed, along with the JSON comparison check.
+
   - [ ] [Stage 3](doc/refactoring-guide.md#stage-3-signal-and-port-suggestions) — Signal and port suggestions (`lsp_rename_suggestions`)
 
     **Deferred.** Keep manual rename only. The signal and port naming regexes can validate a proposed name, but they do not determine the intended replacement.
@@ -26,7 +34,11 @@
 
   - [x] [Stage 5](doc/refactoring-guide.md#stage-5-value-parameters-type-parameters-and-localparams) — Value parameters, type parameters and localparams (`lsp_parameter_rename`)
 
-    Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings, `defparam` and wildcard port connections block parameter rename.
+    Implemented on `lsp_parameter_rename` at `ad19c31e` and integrated into `my_master` at `2b9fde0f`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-parameter-or-localparam) requires a project file list and renames formal labels and caller expressions independently. Unresolved named overrides, conflicting shared bindings and `defparam` block parameter rename.
+
+    - [x] Allow renaming `WORDS` in `rv32i_ram.sv` with an unrelated wildcard connection and guarded macros.
+
+      Fixed on `lsp_parameter_rename` at `80c7b661` and integrated into `my_master` at `2f065dd0`. The server checks implicit connections in the caller's scope and verifies simple macro assignments against both names. On the full RV32I file list, both the declaration and the array bound produced exactly two edits in the RAM. The edited file parsed successfully. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check.
 
   - [x] [Stage 6](doc/refactoring-guide.md#stage-6-module-names) — Module names (`lsp_module_rename`)
 
@@ -34,7 +46,7 @@
 
   - [x] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)
 
-    Implemented on `lsp_hierarchy_rename` at `541427d5` and integrated into `my_master` at `4971eaf0`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-an-instance-named-block-or-genvar) updates selected segments of indexed paths, matching labels, `disable` targets and `bind` paths. A complete file list is required. Unresolved paths, conflicting header bindings, wildcard connections and affected shorthand connections block rename. Synthesized block names remain unsupported.
+    Implemented on `lsp_hierarchy_rename` at `541427d5` and integrated into `my_master` at `4971eaf0`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-an-instance-named-block-or-genvar) updates selected segments of indexed paths, matching labels, `disable` targets and `bind` paths. A complete file list is required. Unresolved paths, conflicting header bindings and implicit connections that could use the old or new name can block rename. Synthesized block names remain unsupported.
 
   - [x] [Stage 8](doc/refactoring-guide.md#stage-8-package-names) — Package names (`lsp_package_rename`)
 
@@ -43,6 +55,14 @@
   - [x] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
 
     Implemented on `lsp_interface_rename` at `0d3ab824` and integrated into `my_master` at `b02e99d2`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-interfaces-modports-and-clocking-blocks) handles typed ports, parameterized and virtual interfaces, closing labels, clocking references and modport imports and exports. Explicit aliases retain their names when the backing signal changes. Resolved shorthand and wildcard connections can expand to preserve the original bindings. A complete file list is required. Unresolved virtual dispatch, hidden members and conflicting shared headers block affected renames.
+
+  - [x] Verify RAM parameter rename and review all implemented rename branches against RV32I.
+
+    The Windows server at `29d50c33` rejected all three RAM parameters because the testbench used `.*`. The installed `850afe7d` build returned the expected edits for saved files, but rejected unsaved buffers when the URI used `%3A` and the server generated `%3a`. The shared planner now checks the editor's current parse by decoded path and returns the original editor URI (`lsp_local_rename` at `13135966`).
+
+    The project audit verifies guarded definitions and standalone simple assignments across rename kinds (`lsp_project_rename` at `1eebff44`). The hierarchy planner now checks implicit connections in the caller's scope (`f6b46def`). Regression cases cover RAM parameters with a closed caller (`c6ebf538`), functions and arguments (`b38662ff`), modules (`8d12d61d`), packages (`c6e7bfbf`) and interfaces and modports (`14f89858`).
+
+    Integrated at `930d87dd` on `my_master`. All 85 local, 86 per project feature and 95 integrated test targets passed on Linux. Clang-format 19.1.7 and the JSON comparison checker passed. The integrated server returned the expected edits for 18 RV32I targets with unsaved buffers and alternate URI escaping. Each edited file parsed successfully. The three RAM parameters returned 3, 6 and 4 edits respectively from either the declaration or the override label, leaving ROM overrides intact.
 
   - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
   - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
@@ -314,6 +334,8 @@
   - [x] `format_declaration_columns`: implemented semantic declaration columns on `4a8e8bd5`, based on `format_tab_stops`. All 25 requested Bazel test targets passed. All 26 valid corpus files reproduced the default baseline and passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes, with independent field controls and inherited-name alignment.
   - [x] `format_modport_lists`: implemented opt-in modport expansion and alignment on `66bb1439`, based on `format_declaration_columns`. All 25 requested Bazel test targets passed, all 26 valid corpus files matched the default baseline, and the interface corpus passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes.
   - [x] `format_section_spacing`: implemented seven independent opt-in section spacing flags on `fe0d065e`, based on `master`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with each flag individually and all seven enabled together.
+
+- [x] Add `--use_tabs` on `format_tab_indentation` at `10c17b8f`, based on `format_tab_stops`. Use `indentation_spaces` for tab width and emit tabs for indentation, wrapping and tab-stop alignment padding. All 29 test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks with tabs enabled in both column modes.
 
 - [x] Update `format_tab_stops` with an opt-in [single-space continuous assignment keyword option](doc/formatter-plan.md#single-space-after-continuous-assignment-keywords), retaining assignment operator alignment and the global column mode for other columns and contexts.
 

@@ -11,9 +11,13 @@ All new features are opt-in. Existing CLI flags and their defaults retain
 their behavior unless the user enables a new option. The fork's preferred
 settings will be recorded in its own flag file once implemented.
 
-Use spaces for padding on tab stops measured from the start of each line.
+By default, use spaces for padding on tab stops measured from the start of each line.
 The stop width follows `indentation_spaces`. Support this for every existing
 alignable context and for the new alignment contexts in this plan.
+
+With `--use_tabs=true`, use literal tabs for indentation and wrapping. In
+`tab-stop` mode, also use tabs for alignment padding. Use spaces for the
+remaining columns after the last full stop and for exact-column padding.
 
 Use a global column placement mode independently of the existing alignment
 policies. The preferred profile selects tab stops, and each existing policy
@@ -506,6 +510,7 @@ without the fork's corpus. Each row is a proposed review unit for an agreed feat
 | `format_block_comments` | `master` | Investigate safe uniform reindentation and verification for 14 before changing comment text. |
 | `format_macro_indentation` | `master` | Add configurable macro continuation indentation and verify macro-sensitive whitespace. |
 | `format_trailing_whitespace` | `master` | Add cleanup and comment-whitespace preservation switches. Test comments, literals, disabled formatting and line endings. |
+| `format_tab_indentation` | `format_tab_stops` | Add `--use_tabs` and verify wrapped lines, alignment in both column modes, preserved spacing and continuation comments. |
 
 For each accepted feature, wire flags through `format-style.h` and
 `format-style-init.cc`, update the [CLI guide](../verible/verilog/tools/formatter/README.md)
