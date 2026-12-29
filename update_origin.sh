@@ -78,6 +78,7 @@ BRANCHES_TO_UPDATE=(
     "format_block_comments"
     "format_macro_indentation"
     "format_trailing_whitespace"
+    "format_tab_indentation format_tab_stops"
 )
 
 if [[ -n $(git status --porcelain -uno) ]] ||

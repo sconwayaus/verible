@@ -335,6 +335,8 @@
   - [x] `format_modport_lists`: implemented opt-in modport expansion and alignment on `66bb1439`, based on `format_declaration_columns`. All 25 requested Bazel test targets passed, all 26 valid corpus files matched the default baseline, and the interface corpus passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes.
   - [x] `format_section_spacing`: implemented seven independent opt-in section spacing flags on `fe0d065e`, based on `master`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with each flag individually and all seven enabled together.
 
+- [x] Add `--use_tabs` on `format_tab_indentation` at `10c17b8f`, based on `format_tab_stops`. Use `indentation_spaces` for tab width and emit tabs for indentation, wrapping and tab-stop alignment padding. All 29 test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks with tabs enabled in both column modes.
+
 - [x] Update `format_tab_stops` with an opt-in [single-space continuous assignment keyword option](doc/formatter-plan.md#single-space-after-continuous-assignment-keywords), retaining assignment operator alignment and the global column mode for other columns and contexts.
 
   Implemented on `format_tab_stops` at `9d9bbc8c` and `5b00602c`. Plain and modified continuous assignments share the aligned `=` column. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks in both column modes with explicit and inferred alignment.
