@@ -46,7 +46,7 @@
 
   - [x] [Stage 7](doc/refactoring-guide.md#stage-7-instances-and-named-scopes) — Instances and named scopes (`lsp_hierarchy_rename`)
 
-    Implemented on `lsp_hierarchy_rename` at `541427d5` and integrated into `my_master` at `4971eaf0`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-an-instance-named-block-or-genvar) updates selected segments of indexed paths, matching labels, `disable` targets and `bind` paths. A complete file list is required. Unresolved paths, conflicting header bindings, wildcard connections and affected shorthand connections block rename. Synthesized block names remain unsupported.
+    Implemented on `lsp_hierarchy_rename` at `541427d5` and integrated into `my_master` at `4971eaf0`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-an-instance-named-block-or-genvar) updates selected segments of indexed paths, matching labels, `disable` targets and `bind` paths. A complete file list is required. Unresolved paths, conflicting header bindings and implicit connections that could use the old or new name can block rename. Synthesized block names remain unsupported.
 
   - [x] [Stage 8](doc/refactoring-guide.md#stage-8-package-names) — Package names (`lsp_package_rename`)
 
@@ -55,6 +55,14 @@
   - [x] [Stage 9](doc/refactoring-guide.md#stage-9-interfaces-modports-and-clocking-blocks) — Interfaces, modports and clocking blocks (`lsp_interface_rename`)
 
     Implemented on `lsp_interface_rename` at `0d3ab824` and integrated into `my_master` at `b02e99d2`. All 86 feature and 95 integrated targets passed, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-interfaces-modports-and-clocking-blocks) handles typed ports, parameterized and virtual interfaces, closing labels, clocking references and modport imports and exports. Explicit aliases retain their names when the backing signal changes. Resolved shorthand and wildcard connections can expand to preserve the original bindings. A complete file list is required. Unresolved virtual dispatch, hidden members and conflicting shared headers block affected renames.
+
+  - [x] Verify RAM parameter rename and review all implemented rename branches against RV32I.
+
+    The Windows server at `29d50c33` rejected all three RAM parameters because the testbench used `.*`. The installed `850afe7d` build returned the expected edits for saved files, but rejected unsaved buffers when the URI used `%3A` and the server generated `%3a`. The shared planner now checks the editor's current parse by decoded path and returns the original editor URI (`lsp_local_rename` at `13135966`).
+
+    The project audit verifies guarded definitions and standalone simple assignments across rename kinds (`lsp_project_rename` at `1eebff44`). The hierarchy planner now checks implicit connections in the caller's scope (`f6b46def`). Regression cases cover RAM parameters with a closed caller (`c6ebf538`), functions and arguments (`b38662ff`), modules (`8d12d61d`), packages (`c6e7bfbf`) and interfaces and modports (`14f89858`).
+
+    Integrated at `930d87dd` on `my_master`. All 85 local, 86 per project feature and 95 integrated test targets passed on Linux. Clang-format 19.1.7 and the JSON comparison checker passed. The integrated server returned the expected edits for 18 RV32I targets with unsaved buffers and alternate URI escaping. Each edited file parsed successfully. The three RAM parameters returned 3, 6 and 4 edits respectively from either the declaration or the override label, leaving ROM overrides intact.
 
   - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
   - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
