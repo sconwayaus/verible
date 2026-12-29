@@ -443,6 +443,19 @@ mode, even if `--alignment_tab_stop_subcolumns` is enabled. The existing
 dimension sequences by their right edges. Unpacked dimensions otherwise
 stay attached to their identifier.
 
+When identifier alignment is enabled and a declaration starts with an inline
+attribute, the formatter measures the entire text before each name as one
+field for that group. This keeps types and packed dimensions compact and
+preserves an attribute attached directly to a type. With four-space tab
+stops, the declarations can look like this.
+
+```systemverilog
+    (* ramstyle = "M20K" *)word_t   memory[0:WORDS-1];
+    logic [32:0]                    offset;
+    logic [ADDR_BITS-1:0]           index;
+    logic                           address_ok;
+```
+
 For example, combine compact types and packed dimensions with identifier
 and initializer alignment on four-space tab stops.
 

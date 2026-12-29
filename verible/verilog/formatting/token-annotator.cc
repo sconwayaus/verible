@@ -178,6 +178,16 @@ static WithReason<int> SpacesRequiredBetween(
     // TODO(fangism): Take this from FormatStyle.
   }
 
+  if (style.declaration_column_alignment && left.TokenEnum() == TK_ATTRIBUTE &&
+      left.Text().end() == right.Text().begin() &&
+      (right_context.IsInside(NodeEnum::kDataDeclaration) ||
+       right_context.IsInside(NodeEnum::kNetDeclaration) ||
+       right_context.IsInside(NodeEnum::kPortDeclaration) ||
+       right_context.IsInside(NodeEnum::kParamDeclaration) ||
+       right_context.IsInside(NodeEnum::kStructUnionMember))) {
+    return {0, "Keep an attached declaration attribute adjacent."};
+  }
+
   if (left.format_token_enum == FormatTokenType::open_group ||
       right.format_token_enum == FormatTokenType::close_group) {
     return {0,
