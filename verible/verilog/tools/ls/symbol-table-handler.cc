@@ -143,6 +143,7 @@ void SymbolTableHandler::SetProject(
   curr_project_ = project;
   filelist_path_.clear();
   filelist_content_.reset();
+  filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
   listed_files_.clear();
   open_files_.clear();
@@ -213,7 +214,7 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
 
   const bool filelist_changed =
       projectpath != filelist_path_ || content != filelist_content_;
-  if (!filelist_changed && !filelist_has_missing_entries_) {
+  if (!filelist_changed && !filelist_needs_recheck_) {
     return content.has_value();
   }
   FileList filelist;
@@ -234,6 +235,16 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
           include_paths.end())
         include_paths.push_back(path);
     }
+    // A nested editor file list can use workspace-relative include paths.
+    if (dir != current_dir) {
+      for (const auto &incdir : filelist.preprocessing.include_dirs) {
+        if (std::filesystem::path(incdir).is_absolute()) continue;
+        const auto path = verible::file::JoinPath(current_dir, incdir);
+        if (std::find(include_paths.begin(), include_paths.end(), path) ==
+            include_paths.end())
+          include_paths.push_back(path);
+      }
+    }
   }
 
   if (filelist_changed) {
@@ -243,14 +254,34 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
     filelist_content_ = std::move(content);
   }
 
+  const bool was_missing = filelist_has_missing_entries_;
+  const auto available = [&](const std::string &path, const std::string &key) {
+    std::error_code error;
+    return open_files_.count(key) ||
+           std::filesystem::is_regular_file(path, error);
+  };
+  filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
   std::set<std::string> listed;
   for (const auto &entry : filelist.file_paths) {
     auto path = verible::file::JoinPath(dir, entry);
     auto key = curr_project_->GetRelativePathToSource(path);
-    std::error_code error;
-    if (!open_files_.count(key) &&
-        !std::filesystem::is_regular_file(path, error)) {
+    bool found = available(path, key);
+    if (!found) {
+      // Editors can put the list in .vscode but write workspace-relative
+      // entries. Keep checking for a higher-priority file beside the list.
+      filelist_needs_recheck_ = true;
+      if (dir != current_dir && std::filesystem::path(entry).is_relative()) {
+        auto root_path = verible::file::JoinPath(current_dir, entry);
+        auto root_key = curr_project_->GetRelativePathToSource(root_path);
+        if (available(root_path, root_key)) {
+          found = true;
+          path = std::move(root_path);
+          key = std::move(root_key);
+        }
+      }
+    }
+    if (!found) {
       filelist_has_missing_entries_ = true;
       const auto include = curr_project_->ResolveIncludePath(entry);
       if (!include.empty()) {
@@ -267,7 +298,8 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
       curr_project_->RemoveRegisteredFile(key);
     }
   }
-  if (listed != listed_files_) Invalidate();
+  if (listed != listed_files_ || was_missing != filelist_has_missing_entries_)
+    Invalidate();
   listed_files_ = std::move(listed);
   return filelist_content_.has_value();
 }
@@ -1850,7 +1882,7 @@ void SymbolTableHandler::ReconcileProject() {
   if (!curr_project_) return;
   if (curr_project_->RefreshDiskFiles()) {
     Invalidate();
-    filelist_has_missing_entries_ = true;
+    filelist_needs_recheck_ = true;
   }
   LoadProjectFileList(curr_project_->TranslationUnitRoot());
 }
@@ -2025,6 +2057,39 @@ bool ReachesScope(const SymbolTableNode &scope, const SymbolTableNode &owner,
   return false;
 }
 
+// Explicit actuals are ordinary references, audited separately. Only an
+// implicit connection can use a caller signal without a distinct reference.
+bool MayAffectConnections(const SymbolTableNode &instance,
+                          const SymbolTableNode &target, std::string_view name,
+                          bool is_port) {
+  const auto &scope = *instance.Parent();
+  const auto &owner = *target.Parent();
+  const auto &syntax = *instance.Value().syntax_origin;
+  if (is_port) {
+    // A potential caller of the selected module needs verified bindings.
+    // For another module, the port can only participate as a caller signal.
+    const auto *type = instance.Value().declared_type.user_defined_type;
+    if (!type || type->Value().resolved_symbol == &owner ||
+        type->Value().identifier == *owner.Key())
+      return true;
+    if (!type->Value().resolved_symbol &&
+        !FindAllActualNamedPort(syntax).empty())
+      return true;
+  }
+  const auto old = *target.Key();
+  const bool before = ReachesScope(scope, owner, old);
+  const bool after = ReachesScope(scope, owner, name);
+  if (!before && !after) return false;
+  for (const auto &port : FindAllActualNamedPort(syntax)) {
+    if (GetActualNamedPortParenGroup(*port.match)) continue;
+    const auto *label = GetActualNamedPortName(*port.match);
+    if (!label || (before && label->get().text() == old) ||
+        (after && label->get().text() == name))
+      return true;
+  }
+  return false;
+}
+
 // A shorthand label has two identities. Plan its replacement once, before
 // collecting ordinary references (which only see the formal).
 struct ConnectionEdit {
@@ -2038,16 +2103,29 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     std::string_view selected, std::string_view name) {
   const auto &owner = *target.Parent();
   const auto old = *target.Key();
-  const auto ports = ResolveModulePorts(owner);
-  if (!ports || target.Value().is_conditionally_compiled)
+  if (owner.Key() && owner.Value().has_conflicting_declaration)
+    return absl::FailedPreconditionError(absl::StrCat(
+        "Conflicting declarations of ", *owner.Key(),
+        ". Check the project file list for duplicate definitions."));
+  if (target.Value().is_conditionally_compiled)
     return absl::FailedPreconditionError(
         "Ambiguous module or port declaration");
 
+  bool is_port = false;
   std::vector<ConnectionEdit> edits;
-  for (const auto &port : *ports) {
-    if (port.formal == &target && port.name.data() != old.data())
-      edits.push_back(
-          {port.name, owner.Value().file_origin, std::string(name)});
+  if (owner.Value().metatype == SymbolMetaType::kModule ||
+      owner.Value().metatype == SymbolMetaType::kInterface) {
+    const auto ports = ResolveModulePorts(owner);
+    if (!ports)
+      return absl::FailedPreconditionError(
+          "Ambiguous module or port declaration");
+    for (const auto &port : *ports) {
+      if (port.formal != &target) continue;
+      is_port = true;
+      if (port.name.data() != old.data())
+        edits.push_back(
+            {port.name, owner.Value().file_origin, std::string(name)});
+    }
   }
 
   // An included instance may have different implicit actuals in each
@@ -2059,10 +2137,18 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
     const auto &info = instance.Value();
     const auto *syntax = verible::MaybeNode(info.syntax_origin);
     if (!syntax || !syntax->MatchesTag(NodeEnum::kGateInstance)) return;
-    const auto connections = ResolvePortConnections(instance);
+    const bool module_port =
+        is_port && owner.Value().metatype == SymbolMetaType::kModule;
+    auto connections =
+        ResolvePortConnections(instance, module_port ? &target : nullptr);
+    if (!connections && owner.Value().metatype == SymbolMetaType::kModule &&
+        !MayAffectConnections(instance, target, name, is_port)) {
+      // Record an empty expansion too, so shared headers must still agree.
+      connections.emplace();
+    }
     if (!connections) {
-      status =
-          absl::FailedPreconditionError("Unresolved or ambiguous instance");
+      status = absl::FailedPreconditionError(
+          absl::StrCat("Unresolved or ambiguous instance: ", *instance.Key()));
       return;
     }
     std::string expansion;
@@ -2091,13 +2177,26 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
         return;
       }
       if (!change_port && !change_signal) continue;
-      if (!actual || (change_signal && !ReachesScope(scope, owner, name))) {
+      if (module_port && change_port && wildcard && !actual) {
+        // An unmatched wildcard has no explicit label to edit. Leave it
+        // unmatched unless the new spelling would introduce a connection.
+        if (LookupVisibleSymbol(scope, name, *instance.Key())) {
+          status = absl::FailedPreconditionError(
+              "New name would connect an omitted port");
+          return;
+        }
+        continue;
+      }
+      if ((!actual && !module_port) ||
+          (change_signal && !ReachesScope(scope, owner, name))) {
         status = absl::FailedPreconditionError(
             "Cannot preserve the implicit connection");
         return;
       }
       const auto label = change_port ? name : formal;
-      const auto signal = change_signal ? name : *actual->Key();
+      // A shorthand still names the formal even if the caller has not
+      // declared the actual yet. Preserve that unresolved expression.
+      const auto signal = change_signal ? name : formal;
       const auto text = absl::StrCat(label, "(", signal, ")");
       expansion = wildcard ? absl::StrCat(".", text, ", .*") : text;
       edits.push_back({connection.span, info.file_origin, expansion});
@@ -2125,6 +2224,102 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
 struct RenameFile {
   const VerilogSourceFile *source = nullptr;
   std::vector<verible::lsp::TextEdit> changes;
+};
+
+// A conventional include guard around definitions alone cannot hide a
+// declaration or connection. Reject alternative branches and nested guards.
+bool GuardedMacroDefinitions(const verible::TokenSequence &tokens) {
+  std::vector<const verible::TokenInfo *> significant;
+  for (const auto &token : tokens) {
+    const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+    if (!token.isEOF() && !IsWhitespace(kind) && !IsComment(kind))
+      significant.push_back(&token);
+  }
+  if (significant.size() < 6 || significant[0]->token_enum() != PP_ifndef ||
+      significant[1]->token_enum() != PP_Identifier ||
+      significant[2]->token_enum() != PP_define ||
+      significant[3]->token_enum() != PP_Identifier ||
+      significant[3]->text() != significant[1]->text() ||
+      significant[4]->token_enum() != PP_define_body ||
+      !significant[4]->text().empty() ||
+      significant.back()->token_enum() != PP_endif)
+    return false;
+  bool in_definition = false;
+  for (size_t i = 5; i + 1 < significant.size(); ++i) {
+    const auto kind =
+        static_cast<verilog_tokentype>(significant[i]->token_enum());
+    if (IsPreprocessorControlFlow(kind) ||
+        (!in_definition && kind != PP_define))
+      return false;
+    in_definition = kind != PP_define_body;
+  }
+  return !in_definition;
+}
+
+// An opaque macro item can conceal a hierarchical reference or an implicit
+// port connection. Only accept a plain assignment to an unrelated identifier.
+bool UnrelatedAssignment(std::string_view body, std::string_view old,
+                         std::string_view name) {
+  VerilogLexer lexer(body);
+  const auto next = [&]() {
+    for (;;) {
+      const auto &token = lexer.DoNextToken();
+      const auto kind = static_cast<verilog_tokentype>(token.token_enum());
+      if (!IsWhitespace(kind) && !IsComment(kind)) return token;
+    }
+  };
+  const auto lhs = next();
+  return lhs.token_enum() == SymbolIdentifier && lhs.text() != old &&
+         lhs.text() != name && next().token_enum() == '=' &&
+         next().token_enum() == TK_DecNumber && next().token_enum() == ';' &&
+         next().isEOF();
+}
+
+// Inspect all files before deciding whether a macro item has one safe
+// definition. A definition can come from an included header or a later file.
+class RenameMacroAudit {
+ public:
+  bool CheckFile(const verible::TokenSequence &tokens) {
+    bool guarded = false;
+    bool expect_macro_name = false;
+    std::string_view *body = nullptr;
+    for (const auto &item : tokens) {
+      const auto kind = static_cast<verilog_tokentype>(item.token_enum());
+      if (kind == PP_ifndef) guarded = GuardedMacroDefinitions(tokens);
+      if (kind == PP_define) expect_macro_name = true;
+      if (expect_macro_name && kind == PP_Identifier) {
+        // Repeated definitions are ambiguous only if the macro is used.
+        auto [definition, unique] = definitions.try_emplace(item.text());
+        definition->second = {};
+        body = unique ? &definition->second : nullptr;
+        expect_macro_name = false;
+      }
+      if (kind == '(') body = nullptr;
+      if (kind == PP_define_body && body) {
+        *body = item.text();
+        body = nullptr;
+      }
+      if (kind == MacroIdItem) macro_items.insert(item.text().substr(1));
+      if ((IsPreprocessorControlFlow(kind) && !guarded) || kind == PP_undef ||
+          kind == MacroCallId || kind == MacroIdentifier || kind == MacroArg)
+        return false;
+    }
+    return true;
+  }
+
+  bool IsSafe(std::string_view old, std::string_view name) const {
+    for (const auto macro : macro_items) {
+      const auto definition = definitions.find(macro);
+      if (definition == definitions.end() ||
+          !UnrelatedAssignment(definition->second, old, name))
+        return false;
+    }
+    return true;
+  }
+
+ private:
+  std::map<std::string_view, std::string_view> definitions;
+  std::set<std::string_view> macro_items;
 };
 
 // A published background snapshot can outlive the contents of a closed
@@ -2335,6 +2530,11 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                    (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
+              } else if (!resolved && module_signal) {
+                // An unqualified actual in another module cannot name this
+                // signal. Count it in the audit and still check shared text
+                // for conflicting bindings across inclusion contexts.
+                other.insert(id.data());
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||
@@ -2387,15 +2587,17 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
     // could hide an implicit connection without spelling the selected name.
+    RenameMacroAudit macros;
     for (const auto &[path, file] : snapshot->project()) {
       if (!file->Status().ok() || !file->GetTextStructure())
         return absl::FailedPreconditionError("Incomplete project source");
-      for (const auto &item : file->GetTextStructure()->TokenStream()) {
+      const auto &tokens = file->GetTextStructure()->TokenStream();
+      if (!macros.CheckFile(tokens))
+        return absl::FailedPreconditionError(
+            "Cannot verify project preprocessing");
+      for (const auto &item : tokens) {
         const auto kind = static_cast<verilog_tokentype>(item.token_enum());
-        if (IsPreprocessorControlFlow(kind) || kind == MacroCallId ||
-            kind == MacroIdentifier || kind == MacroArg ||
-            kind == MacroIdItem ||
-            (kind == EscapedIdentifier &&
+        if ((kind == EscapedIdentifier &&
              (item.text().substr(1) == old || item.text().substr(1) == name)) ||
             (kind == SymbolIdentifier && audit(item.text()) &&
              !bound.count(item.text().data()) &&
@@ -2405,16 +2607,25 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         }
       }
     }
+    if (!macros.IsSafe(old, name))
+      return absl::FailedPreconditionError(
+          "Cannot verify project connections inside a macro");
   }
 
   for (auto &[uri, entry] : edits) {
-    if (!StillCurrent(*entry.source, buffers.FindBufferTrackerOrNull(uri))) {
+    // PathToLSPUri can escape the same path differently from the client
+    // (e.g. c%3a versus c%3A). Check the open parse before consulting disk.
+    const auto *tracker = buffers.FindBufferTrackerOrNull(uri);
+    if (!tracker)
+      tracker = buffers.FindBufferTrackerForPath(entry.source->ResolvedPath());
+    if (!StillCurrent(*entry.source, tracker)) {
       return absl::AbortedError("Source changed during rename");
     }
     if (!replacement) continue;
     const auto ordered = OrderEdits(&entry.changes);
     if (!ordered.ok()) return ordered;
-    plan.edit.changes[uri] = entry.changes;
+    plan.edit.changes[tracker ? tracker->current()->uri() : uri] =
+        entry.changes;
   }
   ReconcileProject();
   if (revision != project_revision_ || files_dirty_ || snapshot_ != snapshot ||
@@ -2522,7 +2733,7 @@ void SymbolTableHandler::UpdateFileContent(
     curr_project_->UpdateFileContents(path, parsed);
   } else {
     open_files_.erase(key);
-    filelist_has_missing_entries_ = true;
+    filelist_needs_recheck_ = true;
     if (listed_files_.count(key)) {
       curr_project_->UpdateFileContents(path, nullptr);
     } else {
