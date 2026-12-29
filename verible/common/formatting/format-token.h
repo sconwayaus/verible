@@ -235,7 +235,7 @@ struct FormattedToken {
 
   // Print the whitespace preceding this token after formatting.
   std::ostream &FormattedLeadingWhitespace(std::ostream &, int column = 0,
-                                         int tab_width = 0) const;
+                                           int tab_width = 0) const;
 
   // Column at the start of this token after emitting its leading spacing.
   int ColumnAfterSpacing(int column, int tab_width) const;
