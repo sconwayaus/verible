@@ -232,6 +232,8 @@ cc_test(
         "//verible/verilog/analysis:module-instantiation",
         "//verible/verilog/analysis:symbol-table",
         "//verible/verilog/analysis:verilog-project",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/flags:reflection",
         "@abseil-cpp//absl/status",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

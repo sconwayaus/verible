@@ -2711,6 +2711,86 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameModuleFromInstanceType) {
   EXPECT_TRUE(response.contains("error"));
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameWithUnrelatedInstance) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\ncore.sv\n",
+                                                    "verible.filelist");
+  const verible::file::testing::ScopedTestFile core(
+      root_dir, "module core; missing u(.*); endmodule\n", "core.sv");
+  const std::string source =
+      "module test;\nlogic core_halted;\nassign core_halted = 1;\nendmodule\n";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {2, 8};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  EXPECT_FALSE(json::parse(GetResponse())["result"].is_null());
+
+  verible::lsp::RenameParams params;
+  params.textDocument.uri = uri;
+  params.newName = "stopped";
+  params.position = prepare.position;
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const auto &changes = response["result"]["changes"];
+  ASSERT_EQ(changes.size(), 1);
+  ASSERT_TRUE(changes.contains(uri));
+  const auto &edits = changes[uri];
+  ASSERT_EQ(edits.size(), 2);
+  EXPECT_EQ(edits[0]["range"]["start"]["line"], 1);
+  EXPECT_EQ(edits[1]["range"]["start"]["line"], 2);
+  for (const auto &edit : edits) EXPECT_EQ(edit["newText"], "stopped");
+}
+
+TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortWithAmbiguousInstance) {
+  const auto uri = PathToLSPUri(root_dir + "/core.sv");
+  const auto top_uri = PathToLSPUri(root_dir + "/top.sv");
+  const verible::file::testing::ScopedTestFile list(
+      root_dir, "core.sv\ntest.sv\ntop.sv\n", "verible.filelist");
+  const verible::file::testing::ScopedTestFile duplicate(
+      root_dir, "module test(input clk); endmodule\n", "test.sv");
+  const verible::file::testing::ScopedTestFile core(
+      root_dir, "module core; endmodule\n", "core.sv");
+  const std::string source =
+      "module core(input en);\n"
+      "wire active = en; endmodule\n"
+      "module test(input clk); endmodule\n";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  for (const auto *connection : {".clk(w)", ".*"}) {
+    SCOPED_TRACE(connection);
+    const verible::file::testing::ScopedTestFile top(
+        root_dir,
+        std::string("module top; wire w;\ncore c(.en(w));\ntest u(") +
+            connection + ");\nendmodule\n",
+        "top.sv");
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {0, 18};
+    ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+    const auto prepared = json::parse(GetResponse());
+    const verible::lsp::Range declaration{{0, 18}, {0, 20}};
+    ASSERT_EQ(prepared["result"], json(declaration)) << prepared;
+    verible::lsp::RenameParams params;
+    params.textDocument.uri = uri;
+    params.position = prepare.position;
+    params.newName = "enable";
+    ASSERT_OK(SendRequest(RenameRequest(params)));
+    const auto response = json::parse(GetResponse());
+    ASSERT_TRUE(response.contains("result")) << response;
+    const auto &changes = response["result"]["changes"];
+    const json expected = {
+        {uri,
+         std::vector<verible::lsp::TextEdit>{{declaration, "enable"},
+                                             {{{1, 14}, {1, 16}}, "enable"}}},
+        {top_uri,
+         std::vector<verible::lsp::TextEdit>{{{{1, 8}, {1, 10}}, "enable"}}}};
+    EXPECT_EQ(changes, expected);
+  }
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
@@ -4215,11 +4295,13 @@ endpackage
       const auto entry = non_enum_literals.find(label);
       const bool local_variable =
           label == "x" ||
-          (label == "IDLE" && body.find("int IDLE;") != std::string_view::npos) ||
-          (label == "WIDTH" && body.find("int WIDTH;") != std::string_view::npos);
-      const auto kind = local_variable ? Kind::kVariable
+          (label == "IDLE" &&
+           body.find("int IDLE;") != std::string_view::npos) ||
+          (label == "WIDTH" &&
+           body.find("int WIDTH;") != std::string_view::npos);
+      const auto kind = local_variable                     ? Kind::kVariable
                         : entry == non_enum_literals.end() ? Kind::kEnumMember
-                                                         : entry->second;
+                                                           : entry->second;
       const bool routine = kind == Kind::kFunction || kind == Kind::kMethod;
       expected.push_back(
           {{"label", label},

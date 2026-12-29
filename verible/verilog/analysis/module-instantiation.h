@@ -45,13 +45,16 @@ struct PortConnection {
   std::string_view span;
   // Explicit expressions bind through the caller's ordinary references.
   std::string_view expression;
-  // For .* this is null for an unmatched port. Keep those ports so callers
-  // can detect new implicit connections after a rename.
+  // Null for an unmatched wildcard or an unresolved shorthand during a
+  // port rename. Keep these labels so callers can preserve their spelling.
   const SymbolTableNode *implicit_actual;
 };
 
+// During a port rename, unrelated malformed connections on the same module
+// must not hide the selected port's labels. Other callers require full binding.
 std::optional<std::vector<PortConnection>> ResolvePortConnections(
-    const SymbolTableNode &instance);
+    const SymbolTableNode &instance,
+    const SymbolTableNode *renamed_port = nullptr);
 
 struct ModuleInstantiationOptions {
   bool omitted_input = true;

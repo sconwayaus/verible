@@ -87,13 +87,30 @@ server adds the explicit connection before the wildcard and leaves the
 other connections implicit. These checks run even with instantiation
 diagnostics disabled.
 
-The server declines the whole rename if it cannot verify the connections.
-Examples include missing or unparseable sources, unresolved instances,
-aliased ports, conflicting uses of a shared header, an unmatched wildcard
-port being renamed, or a new signal name that would connect another port.
-Macro calls and conditional compilation anywhere in the project can also
-prevent verification. Check external top-level selections, constraint paths
-and UVM factory strings separately.
+Port rename updates the labels that identify the selected declaration.
+Omitted ports stay omitted. Open connections, wrong or undeclared actuals,
+and unrelated extra labels keep their original wiring. Repeated labels for
+the selected port are all renamed. A shorthand
+`.data` becomes `.data_i(data)` even if the caller has yet to declare `data`.
+An unmatched wildcard stays unchanged if it would still be unmatched.
+
+The server declines the whole rename if it cannot verify the bindings.
+Examples include missing or unparseable sources, ambiguous callers,
+aliased ports, conflicting uses of a shared header, or a new name that
+would accidentally connect an omitted port.
+An ambiguous instance of another module can stay unchanged during a port
+rename. The server checks whether a shorthand or wildcard could use the
+selected signal under its old or new name in the caller's scope. An unresolved
+unqualified signal in a separate module, such as the expression in
+`.reset(reset)`, does not block a port rename when lookup cannot reach the
+selected declaration. Unresolved hierarchical references still block rename.
+Include only one definition of each module in the project, including testbenches.
+Project renames support an include guard around macro definitions alone.
+A standalone macro item such as `` `SET `` is also supported if
+its sole definition expands to a plain decimal assignment such as `b = 1;`
+and the assigned identifier differs from both names. Other macro calls and
+conditional compilation can prevent verification. Check external top-level
+selections, constraint paths and UVM factory strings separately.
 
 ### Renaming a module
 
@@ -106,7 +123,7 @@ The instance names and parameter overrides stay the same.
 The server declines the entire rename for duplicate or nested module
 declarations, mismatched labels, conflicting include contexts, incomplete
 sources, unresolved `bind` references, or library and configuration declarations.
-Macros and conditional compilation can also prevent verification.
+Unverified macro expansions and conditional compilation can also prevent verification.
 Review filenames, build settings that select a top module, external
 constraints and unlisted consumers separately. Rename leaves those unchanged.
 
@@ -175,7 +192,10 @@ Otherwise, it can be easily created using such tools as `find`, e.g.:
 find . -name "*.sv" -o -name "*.svh" -o -name "*.v" | sort > verible.filelist
 ```
 
-The paths in the `verible.filelist` can be either relative to the location of the file or absolute.
+Source paths can be absolute or relative to the file list. If a relative
+entry is missing there, the server also checks the project root. For example,
+`./sim/test.sv` in `.vscode/verible.filelist` resolves to `sim/test.sv` in the
+workspace when `.vscode/sim/test.sv` is absent.
 It is possible to change the default name of the filelist with the `--file_list_path <new-file-name>` flag.
 
 Open documents use the editor's current contents, including unsaved edits.
