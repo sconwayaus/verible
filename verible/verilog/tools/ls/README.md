@@ -85,10 +85,10 @@ path in a `bind` directive.
 
 The server declines incomplete paths, conflicting bindings in shared headers,
 mismatched labels and names that would hide another reference. Synthesized
-names such as `genblk1` have no source declaration to rename. Wildcard port
-connections, shorthand connections involving either name, macros and
-conditional compilation can prevent verification. Review external constraints,
-unlisted consumers and paths stored in strings separately.
+names such as `genblk1` have no source declaration to rename. The server
+checks implicit port connections in the caller scope. A shorthand or
+wildcard that could use either name can prevent verification. Review external
+constraints, unlisted consumers and paths stored in strings separately.
 
 ### Renaming a module signal or port
 
@@ -122,8 +122,8 @@ unqualified signal in a separate module, such as the expression in
 `.reset(reset)`, does not block a port rename when lookup cannot reach the
 selected declaration. Unresolved hierarchical references still block rename.
 Include only one definition of each module in the project, including testbenches.
-An include guard around macro definitions alone allows module signal and
-port renames. A standalone macro item such as `` `SET `` is also supported if
+Project renames support an include guard around macro definitions alone.
+A standalone macro item such as `` `SET `` is also supported if
 its sole definition expands to a plain decimal assignment such as `b = 1;`
 and the assigned identifier differs from both names. Other macro calls and
 conditional compilation can prevent verification. Check external top-level
@@ -186,7 +186,8 @@ The instance names and parameter overrides stay the same.
 The server declines the entire rename for duplicate or nested module
 declarations, mismatched labels, conflicting include contexts, incomplete
 sources, unresolved `bind` references, or library and configuration declarations.
-Macros and conditional compilation can also prevent verification.
+Unverified macro expansions and conditional compilation can also prevent
+verification.
 Review filenames, build settings that select a top module, external
 constraints and unlisted consumers separately. Rename leaves those unchanged.
 
