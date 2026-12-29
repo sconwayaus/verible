@@ -158,6 +158,9 @@ class BufferTrackerContainer {
   // Given the URI, find the associated parse buffer if it exists.
   const BufferTracker *FindBufferTrackerOrNull(const std::string &uri) const;
 
+  // Find an editor buffer by its decoded path, independent of URI escaping.
+  const BufferTracker *FindBufferTrackerForPath(std::string_view path) const;
+
  private:
   // Update internal state of the given "uri" with the content of the text
   // buffer. Return the buffer tracker.

@@ -231,6 +231,7 @@ class SymbolTableHandler {
   std::optional<std::string> filelist_content_;
   std::vector<std::string> base_include_paths_;
   // Recheck search-path fallbacks even when the file list itself is unchanged.
+  bool filelist_needs_recheck_ = false;
   bool filelist_has_missing_entries_ = false;
   std::set<std::string> listed_files_;
   std::set<std::string> open_files_;
