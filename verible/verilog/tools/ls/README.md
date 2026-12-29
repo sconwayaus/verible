@@ -105,8 +105,8 @@ unqualified signal in a separate module, such as the expression in
 `.reset(reset)`, does not block a port rename when lookup cannot reach the
 selected declaration. Unresolved hierarchical references still block rename.
 Include only one definition of each module in the project, including testbenches.
-An include guard around macro definitions alone allows module signal and
-port renames. A standalone macro item such as `` `SET `` is also supported if
+Project renames support an include guard around macro definitions alone.
+A standalone macro item such as `` `SET `` is also supported if
 its sole definition expands to a plain decimal assignment such as `b = 1;`
 and the assigned identifier differs from both names. Other macro calls and
 conditional compilation can prevent verification. Check external top-level

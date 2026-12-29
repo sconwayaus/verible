@@ -1070,6 +1070,56 @@ TEST_F(RenameTest, ParameterImportsAndSharedUses) {
   EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
+TEST_F(RenameTest, RamParametersWithRomAndClosedCaller) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\nsoc.sv\n", "verible.filelist");
+  const ScopedTestFile header(
+      sources_dir, "`ifndef GUARD\n`define GUARD\n`define SET b = 1;\n`endif\n",
+      "macros.svh");
+  const ScopedTestFile soc(sources_dir, R"(
+`include "macros.svh"
+module soc(input clk);
+  rom #(.BASE_ADDR(0), .ADDR_BITS(8), .INIT_FILE("rom")) r();
+  ram #(.BASE_ADDR(1), .ADDR_BITS(10), .INIT_FILE("")) m();
+endmodule
+module tb; int b; wire clk;
+`SET
+  soc dut(.*);
+endmodule
+)",
+                           "soc.sv");
+  Open(R"(package types; typedef logic [31:0] word_t; endpackage
+module ram #(
+  parameter types::word_t BASE_ADDR = 0,
+  parameter int unsigned ADDR_BITS = 10,
+  parameter INIT_FILE = ""
+) (input clk);
+  localparam int WORDS = 2 ** ADDR_BITS;
+  logic [ADDR_BITS-1:0] index;
+  wire enabled = INIT_FILE != "" && BASE_ADDR != 0;
+endmodule
+module rom #(parameter BASE_ADDR=0, ADDR_BITS=8, INIT_FILE="") ();
+  logic [ADDR_BITS-1:0] index;
+endmodule
+)");
+  const auto caller = verible::lsp::PathToLSPUri(soc.filename());
+  const int columns[] = {26, 25, 12};
+  const int counts[] = {2, 3, 2};
+  for (int i = 0; i < 3; ++i) {
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {i + 2, columns[i]};
+    ASSERT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+    const auto edits = Rename(i + 2, columns[i]).changes;
+    ASSERT_EQ(edits.size(), 2) << reason;
+    EXPECT_EQ(edits.at(uri).size(), counts[i]);
+    for (const auto &edit : edits.at(uri))
+      EXPECT_LT(edit["range"]["start"]["line"].get<int>(), 9);
+    ASSERT_EQ(edits.at(caller).size(), 1);
+    EXPECT_EQ(edits.at(caller)[0]["range"]["start"]["line"], 4);
+  }
+}
+
 TEST_F(RenameTest, LocalparamWithUnrelatedWildcardAndGuardedMacros) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(sources_dir, "m.sv\ntb.sv\n", "verible.filelist");
@@ -1131,6 +1181,34 @@ TEST_F(RenameTest, UnsafeParameterOverrides) {
     Open(child + "module a; " + body + " endmodule\n");
     EXPECT_TRUE(Rename(0, 21).changes.empty()) << body;
   }
+}
+
+TEST_F(RenameTest, UnsavedBuffersWithEquivalentUris) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile caller(sources_dir, "module top; endmodule\n",
+                              "caller.sv");
+  Open("module m(input logic data); endmodule\n");
+  // The editor can escape a path character differently from PathToLSPUri.
+  auto client_uri = verible::lsp::PathToLSPUri(caller.filename());
+  client_uri.replace(client_uri.size() - 9, 1, "%63");
+  verible::lsp::EditTextBuffer buffer(
+      "module top; logic data;\nm u(.data(data)); endmodule\n");
+  buffer.set_last_global_version(++version);
+  buffers.GetSubscriptionCallback()(client_uri, &buffer);
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 21};
+  EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  const auto changes = Rename(0, 21).changes;
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(changes.at(client_uri).size(), 1);
+  EXPECT_EQ(changes.at(client_uri)[0]["range"]["start"]["line"], 1);
+  handler.DeferAnalysis(true);
+  buffer.set_last_global_version(++version);
+  buffers.GetSubscriptionCallback()(client_uri, &buffer);
+  EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
 TEST_F(RenameTest, StandaloneShadowing) {
