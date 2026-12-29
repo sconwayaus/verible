@@ -109,7 +109,6 @@ cc_library(
         "//verible/common/util:logging",
         "//verible/common/util:range",
         "//verible/common/util:spacer",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/strings",
     ],
 )
