@@ -26,9 +26,10 @@ namespace verible {
 // Returns the updated column position of text, given a starting column
 // position and advancing_text.  Each newline in the advancing_text effectively
 // resets the column position back to zero.  All non-newline characters count as
-// one space.
+// one space, except that a positive tab_width advances tabs to the next stop.
 int AdvancingTextNewColumnPosition(int old_column_position,
-                                   std::string_view advancing_text);
+                                   std::string_view advancing_text,
+                                   int tab_width = 0);
 
 // Collection of ranges of byte offsets.
 // Intentionally defining a class instead of merely typedef-ing to

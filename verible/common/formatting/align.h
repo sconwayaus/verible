@@ -282,8 +282,9 @@ class AlignablePartitionGroup {
   // 'column_limit' is the maximum text width allowed post-alignment.
   // A positive 'tab_stop_width' rounds aligned column positions to a grid
   // measured from the start of the line. Zero retains exact-column alignment.
+  // tab_width measures tabs in existing whitespace during inference.
   void Align(int column_limit, int tab_stop_width = 0,
-             bool round_subcolumns = false) const;
+             bool round_subcolumns = false, int tab_width = 0) const;
 
  private:
   struct GroupAlignmentData;
@@ -566,7 +567,7 @@ void TabularAlignTokens(
     const ByteOffsetSet &disabled_byte_ranges,
     const ExtractAlignmentGroupsFunction &extract_alignment_groups,
     TokenPartitionTree *partition_ptr, int tab_stop_width = 0,
-    bool round_subcolumns = false);
+    bool round_subcolumns = false, int tab_width = 0);
 
 }  // namespace verible
 

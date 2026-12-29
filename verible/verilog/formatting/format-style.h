@@ -67,6 +67,16 @@ struct FormatStyle : public verible::BasicFormatStyle {
   // TODO(hzeller): some of these are plural, some singular. Come up with
   // a consistent scheme.
 
+  // Emit tabs for indentation and for padding in tab-stop alignment mode.
+  bool use_tabs = false;
+
+  int TabWidth() const { return use_tabs ? indentation_spaces : 0; }
+
+  bool AlignWithTabs() const {
+    return TabWidth() > 0 &&
+           alignment_column_mode == AlignmentColumnMode::kTabStop;
+  }
+
   AlignmentColumnMode alignment_column_mode = AlignmentColumnMode::kExactColumn;
 
   // Include internal subcolumns (e.g. inside dimensions) in tab-stop placement.

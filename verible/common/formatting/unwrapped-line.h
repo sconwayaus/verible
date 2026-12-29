@@ -148,6 +148,10 @@ class UnwrappedLine {
   // (exclusive).
   void SpanUpToToken(token_iterator iter) { tokens_.set_end(iter); }
 
+  // A preserved row uses inline partitions for original inter-token spacing.
+  void PreserveSpacing() { preserve_spacing_ = true; }
+  bool SpacingIsPreserved() const { return preserve_spacing_; }
+
   int IndentationSpaces() const { return indentation_spaces_; }
 
   void SetIndentationSpaces(int spaces);
@@ -197,6 +201,7 @@ class UnwrappedLine {
   // This determines under what conditions this UnwrappedLine should be
   // further partitioned for formatting.
   PartitionPolicyEnum partition_policy_ = PartitionPolicyEnum::kUninitialized;
+  bool preserve_spacing_ = false;
 
   // Hint about the origin of this partition, e.g. a particular syntax
   // tree node/leaf.
@@ -235,7 +240,8 @@ class FormattedExcerpt {
       const std::function<bool(const TokenInfo &)> &include_token_p =
           [](const TokenInfo &) { return true; },
       const std::function<std::string_view(const TokenInfo &)> &token_text =
-          [](const TokenInfo &token) { return token.text(); }) const;
+          [](const TokenInfo &token) { return token.text(); },
+      int tab_width = 0, bool align_with_tabs = false) const;
 
   // Returns formatted code as a string.
   std::string Render() const;
