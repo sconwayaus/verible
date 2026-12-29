@@ -86,6 +86,7 @@ BRANCHES_TO_MERGE=(
     "origin/format_block_comments"
     "origin/format_macro_indentation"
     "origin/format_trailing_whitespace"
+    "origin/format_tab_indentation"
 )
 
 # 1. Ensure no uncommitted changes exist on tracked files (ignores untracked files like this script)
