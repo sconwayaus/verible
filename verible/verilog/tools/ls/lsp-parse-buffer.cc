@@ -125,4 +125,12 @@ const BufferTracker *BufferTrackerContainer::FindBufferTrackerOrNull(
   if (found == buffers_.end()) return nullptr;
   return found->second.get();
 }
+
+const BufferTracker *BufferTrackerContainer::FindBufferTrackerForPath(
+    std::string_view path) const {
+  for (const auto &[uri, tracker] : buffers_) {
+    if (verible::lsp::LSPUriToPath(uri) == path) return tracker.get();
+  }
+  return nullptr;
+}
 }  // namespace verilog
