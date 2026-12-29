@@ -255,6 +255,7 @@ cc_library(
     deps = [
         ":format-token",
         "//verible/common/strings:display-utils",
+        "//verible/common/strings:position",
         "//verible/common/text:symbol",
         "//verible/common/text:token-info",
         "//verible/common/text:tree-utils",

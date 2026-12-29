@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/strings/match.h"
 #include "verible/common/strings/display-utils.h"
 #include "verible/common/strings/position.h"
@@ -161,8 +160,30 @@ std::string_view FormattedToken::OriginalLeadingSpaces() const {
                                     token->text().begin());
 }
 
-std::ostream &FormattedToken::FormattedLeadingWhitespace(
-    std::ostream &stream) const {
+void EmitPadding(std::ostream &stream, int column, int spaces, int tab_width) {
+  if (tab_width > 0) {
+    const int end = column + spaces;
+    const int tabs = end / tab_width - column / tab_width;
+    if (tabs > 0) {
+      stream << Spacer(tabs, '\t');
+      spaces = end % tab_width;
+    }
+  }
+  stream << Spacer(spaces);
+}
+
+int FormattedToken::ColumnAfterSpacing(int column, int tab_width) const {
+  if (before.action == SpacingDecision::kWrap) return before.spaces;
+  if (before.action == SpacingDecision::kPreserve &&
+      before.preserved_space_start != string_view_null_iterator()) {
+    return AdvancingTextNewColumnPosition(column, OriginalLeadingSpaces(),
+                                          tab_width);
+  }
+  return column + before.spaces;
+}
+
+std::ostream &FormattedToken::FormattedLeadingWhitespace(std::ostream &stream, int column,
+                                            int tab_width) const {
   switch (before.action) {
     case SpacingDecision::kPreserve: {
       if (before.preserved_space_start != string_view_null_iterator()) {
@@ -178,8 +199,11 @@ std::ostream &FormattedToken::FormattedLeadingWhitespace(
     case SpacingDecision::kWrap:
       // Never print spaces before a newline.
       stream << '\n';
-      ABSL_FALLTHROUGH_INTENDED;
+      EmitPadding(stream, 0, before.spaces, tab_width);
+      break;
     case SpacingDecision::kAlign:
+      EmitPadding(stream, column, before.spaces, tab_width);
+      break;
     case SpacingDecision::kAppend:
       stream << Spacer(before.spaces);
       break;
@@ -209,12 +233,13 @@ size_t PreFormatToken::LeadingSpacesLength() const {
   return before.spaces_required;
 }
 
-int PreFormatToken::ExcessSpaces() const {
+int PreFormatToken::ExcessSpaces(int column, int tab_width) const {
   if (before.preserved_space_start == string_view_null_iterator()) return 0;
   const std::string_view leading_spaces = OriginalLeadingSpaces();
   int delta = 0;
   if (!absl::StrContains(leading_spaces, "\n")) {
-    delta = static_cast<int>(leading_spaces.length()) - before.spaces_required;
+    delta = AdvancingTextNewColumnPosition(column, leading_spaces, tab_width) -
+            column - before.spaces_required;
   }
   return delta;
 }

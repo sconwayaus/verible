@@ -118,7 +118,7 @@ std::vector<const UnwrappedLine *> FindLargestPartitions(
 }
 
 std::vector<std::vector<int>> FlushLeftSpacingDifferences(
-    const TokenPartitionRange &partitions) {
+    const TokenPartitionRange &partitions, int tab_width) {
   // Compute per-token differences between original spacings and reference-value
   // spacings.
   std::vector<std::vector<int>> flush_left_spacing_deltas;
@@ -129,9 +129,22 @@ std::vector<std::vector<int>> FlushLeftSpacingDifferences(
     FormatTokenRange ftokens(partition.Value().TokensRange());
     if (ftokens.empty()) continue;
     // Skip the first token, because that represents indentation.
+    int column = 0;
+    if (tab_width > 1) {
+      column = AdvancingTextNewColumnPosition(
+          0, ftokens.front().OriginalLeadingSpaces(), tab_width);
+      column = AdvancingTextNewColumnPosition(column, ftokens.front().Text(),
+                                              tab_width);
+    }
     ftokens.pop_front();
     for (const auto &ftoken : ftokens) {
-      row.push_back(ftoken.ExcessSpaces());
+      row.push_back(ftoken.ExcessSpaces(column, tab_width));
+      if (tab_width > 1) {
+        column = AdvancingTextNewColumnPosition(
+            column, ftoken.OriginalLeadingSpaces(), tab_width);
+        column =
+            AdvancingTextNewColumnPosition(column, ftoken.Text(), tab_width);
+      }
     }
   }
   return flush_left_spacing_deltas;
@@ -307,7 +320,7 @@ void IndentButPreserveOtherSpacing(TokenPartitionRange partition_range,
 
 void ApplyAlreadyFormattedPartitionPropertiesToTokens(
     TokenPartitionTree *already_formatted_partition_node,
-    std::vector<PreFormatToken> *ftokens) {
+    std::vector<PreFormatToken> *ftokens, bool use_tabs) {
   CHECK_NOTNULL(already_formatted_partition_node);
   CHECK_NOTNULL(ftokens);
 
@@ -342,7 +355,12 @@ void ApplyAlreadyFormattedPartitionPropertiesToTokens(
                                                    ftokens->begin());
 
     token->before.spaces_required = slice.IndentationSpaces();
-    token->before.break_decision = verible::SpacingOptions::kAppendAligned;
+    // Preserve the original bytes inside preserved rows. Their inline slices
+    // represent input whitespace, which may itself contain tabs.
+    token->before.break_decision =
+        use_tabs && uwline.SpacingIsPreserved() && token != mutable_tokens_begin
+            ? SpacingOptions::kPreserve
+            : SpacingOptions::kAppendAligned;
   }
 
   auto mutable_tokens_end =

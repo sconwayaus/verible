@@ -185,6 +185,8 @@ To pipe from stdin, use '-' as <file>.
     --try_wrap_long_lines (If true, let the formatter attempt to optimize line
       wrapping decisions where wrapping is needed, else leave them unformatted.
       This is a short-term measure to reduce risk-of-harm.); default: false;
+    --use_tabs (Use tabs for indentation and wrapping, and for alignment
+      padding in tab-stop mode. Tab width is indentation_spaces.); default: false;
     --wrap_end_else_clauses (Split end and else keywords into separate lines);
       default: false;
     --alignment_group_boundary (Control what breaks alignment groups for module
@@ -238,6 +240,23 @@ primitive gates, calls, casts and event controls retain their existing spacing.
 Whitespace required after an escaped identifier is always preserved. For
 deferred immediate assertions using `#0`, the default assertion option retains
 the input spacing after `#0`, and `false` removes it.
+
+## Tab indentation
+
+Set `--use_tabs=true` to emit literal tabs for indentation, including wrapped
+lines. Set your editor's tab width to `--indentation_spaces`. With a width of
+four, six columns of indentation take one tab and two spaces.
+
+With `--alignment_column_mode=tab-stop`, the formatter also uses tabs for
+alignment padding. Each tab advances to the next stop measured from the start
+of the line. For example, padding from column 5 to column 10 takes one tab to
+column 8 and two spaces. Exact-column alignment and ordinary spacing between
+tokens use spaces.
+
+```shell
+verible-verilog-format --use_tabs --indentation_spaces=4 --wrap_spaces=8 \
+  --alignment_column_mode=tab-stop --assignment_statement_alignment=align design.sv
+```
 
 ## Exit status
 
@@ -488,7 +507,8 @@ original code as-is, preserving all pre-existing spaces.
 `--alignment_column_mode=exact-column` uses the earliest common column that
 satisfies the spacing constraints. With `--alignment_column_mode=tab-stop`,
 alignable columns are placed on a grid whose width is `--indentation_spaces`,
-measured from the start of the physical line. Padding consists of spaces.
+measured from the start of the physical line. Padding uses spaces by default.
+Enable `--use_tabs` to use tabs up to the last stop and spaces for the remainder.
 Right-aligned columns use their right edge. With
 `--alignment_tab_stop_subcolumns=true`, the individual subcolumns of composite
 fields (including dimensions) also use the grid, and determine the extent of
