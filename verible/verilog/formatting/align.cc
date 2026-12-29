@@ -1217,6 +1217,25 @@ class DeclarationColumnSchemaScanner : public VerilogColumnSchemaScanner {
 
   const SyntaxTreeLeaf *Identifier() const { return identifier_; }
 
+  // An inline attribute is part of the text preceding the identifier. In
+  // this group, measure that text as a single cell so the attribute on one
+  // row and the packed dimensions on another don't add to each other's width.
+  static void CompactPrefix(const TokenPartitionTree &row,
+                            verible::ColumnPositionTree *columns) {
+    auto &fields = columns->Children();
+    const auto name =
+        std::find_if(fields.begin(), fields.end(), [](const auto &field) {
+          return field.Value().path == SyntaxTreePath{kIdentifier};
+        });
+    if (name == fields.end()) return;
+    const auto &first = *row.Value().TokensRange().front().token;
+    fields.erase(fields.begin(), name);
+    if (fields.front().Value().starting_token != first) {
+      fields.emplace(fields.begin(),
+                     verible::ColumnPositionEntry{{kPrefix}, first, FlushLeft});
+    }
+  }
+
  private:
   enum Field {
     kPrefix,
@@ -1943,11 +1962,21 @@ static std::vector<AlignablePartitionGroup> ExtractAlignablePartitionGroups(
       inference_scanner =
           AlignmentColumnScannerSelector(inference_style, range.match_subtype);
     }
-    groups.emplace_back(
-        FilterAlignablePartitions(range.range, ignore_row),
-        AlignmentColumnScannerSelector(vstyle, range.match_subtype),
-        AlignmentPolicySelector(vstyle, range.match_subtype),
-        inference_scanner);
+    const auto rows = FilterAlignablePartitions(range.range, ignore_row);
+    auto scanner = AlignmentColumnScannerSelector(vstyle, range.match_subtype);
+    if (declaration_columns && vstyle.declaration_align_identifier &&
+        std::any_of(rows.begin(), rows.end(), [](const auto &row) {
+          return row->Value().TokensRange().front().TokenEnum() == TK_ATTRIBUTE;
+        })) {
+      scanner = [scan = std::move(scanner)](const TokenPartitionTree &row) {
+        auto columns = scan(row);
+        DeclarationColumnSchemaScanner::CompactPrefix(row, &columns);
+        return columns;
+      };
+    }
+    groups.emplace_back(rows, scanner,
+                        AlignmentPolicySelector(vstyle, range.match_subtype),
+                        inference_scanner);
     if (groups.back().IsEmpty()) groups.pop_back();
   }
   return groups;

@@ -771,6 +771,55 @@ endmodule
   RunFormatterTestCases(style, compact_prefix);
 }
 
+TEST(FormatterEndToEndTest, DeclarationColumnsWithInlineAttributes) {
+  constexpr std::string_view input = R"(module m;
+(* ramstyle = "M20K" *)word_t memory[0:WORDS-1];
+logic [32:0] offset;
+logic [ADDR_BITS-1:0] index;
+logic address_ok;
+logic request;
+endmodule
+)";
+  constexpr std::string_view exact = R"(module m;
+    (* ramstyle = "M20K" *)word_t memory[0:WORDS-1];
+    logic [32:0]                  offset;
+    logic [ADDR_BITS-1:0]         index;
+    logic                         address_ok;
+    logic                         request;
+endmodule
+)";
+  constexpr std::string_view tab = R"(module m;
+    (* ramstyle = "M20K" *)word_t   memory[0:WORDS-1];
+    logic [32:0]                    offset;
+    logic [ADDR_BITS-1:0]           index;
+    logic                           address_ok;
+    logic                           request;
+endmodule
+)";
+  constexpr FormatterTestCase exact_cases[] = {{input, exact}, {exact, exact}};
+  constexpr FormatterTestCase tab_cases[] = {{input, tab},
+                                             {tab, tab},
+                                             {R"(module m;
+int a=1;
+(* keep *) int b=2;
+int longer=3;
+endmodule
+)",
+                                              R"(module m;
+    int             a       = 1;
+    (* keep *) int  b       = 2;
+    int             longer  = 3;
+endmodule
+)"}};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.column_limit = 100;
+  style.declaration_column_alignment = true;
+  RunFormatterTestCases(style, exact_cases);
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab_cases);
+}
+
 TEST(FormatterEndToEndTest, DeclarationColumnsIndependentFields) {
   constexpr std::string_view input = R"(module m(
 input logic [7:0] a=0,
