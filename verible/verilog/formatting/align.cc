@@ -1852,18 +1852,23 @@ void PadSingletonNamedConnections(const FormatStyle &style,
   // Defer changes until the entire physical line (including comments) fits.
   const auto finish_line = [&] {
     if (column <= style.column_limit) {
-      for (const auto &[token, spaces] : padding) token->before.spaces = spaces;
+      for (const auto &[token, spaces] : padding) {
+        token->before.spaces = spaces;
+        if (style.AlignWithTabs())
+          token->before.action = SpacingDecision::kAlign;
+      }
     }
     padding.clear();
     column = 0;
   };
   const auto append_text = [&](std::string_view text) {
-    for (char c : text) {
-      if (c == '\n') {
-        finish_line();
-      } else {
-        ++column;
-      }
+    for (;;) {
+      const auto newline = text.find('\n');
+      column = verible::AdvancingTextNewColumnPosition(
+          column, text.substr(0, newline), style.TabWidth());
+      if (newline == std::string_view::npos) break;
+      finish_line();
+      text.remove_prefix(newline + 1);
     }
   };
   for (auto &token : tokens) {
@@ -1888,7 +1893,9 @@ void PadSingletonNamedConnections(const FormatStyle &style,
         if (tab_width > 1) {
           spaces += (tab_width - (column + spaces) % tab_width) % tab_width;
         }
-        if (spaces != token.before.spaces) padding.emplace_back(&token, spaces);
+        if (spaces != token.before.spaces || style.AlignWithTabs()) {
+          padding.emplace_back(&token, spaces);
+        }
       }
       column += spaces;
     }
@@ -1979,7 +1986,7 @@ void TabularAlignTokenPartitions(const FormatStyle &style,
       style.alignment_column_mode == AlignmentColumnMode::kTabStop
           ? style.indentation_spaces
           : 0,
-      style.alignment_tab_stop_subcolumns);
+      style.alignment_tab_stop_subcolumns, style.TabWidth());
 
   VLOG(1) << "end of " << __FUNCTION__;
 }

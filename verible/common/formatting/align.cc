@@ -936,24 +936,31 @@ static bool PaddedRowsFitUnderColumnLimit(
 // require the preceding spaces of every other token to match the new layout.
 static bool AlignedRowsMatchOriginalSpacing(
     const std::vector<TokenPartitionIterator> &rows,
-    const std::vector<std::vector<DeferredTokenAlignment>> &actions) {
+    const std::vector<std::vector<DeferredTokenAlignment>> &actions,
+    int tab_width) {
   if (actions.empty()) return false;
   auto row = rows.begin();
   for (const auto &row_actions : actions) {
     const auto tokens = (*row)->Value().TokensRange();
     auto action = row_actions.begin();
+    int column = (*row)->Value().IndentationSpaces();
     for (auto token = tokens.begin(); token != tokens.end(); ++token) {
-      size_t spaces = token->LeadingSpacesLength();
+      int spaces = token->LeadingSpacesLength();
       if (action != row_actions.end() && action->ftoken == token) {
         spaces = action->new_before_spacing;
         ++action;
       }
-      if (token == tokens.begin()) continue;
-      const auto original = token->OriginalLeadingSpaces();
-      if (original.size() != spaces ||
-          original.find_first_not_of(' ') != std::string_view::npos) {
-        return false;
+      if (token != tokens.begin()) {
+        const auto original = token->OriginalLeadingSpaces();
+        if (original.find_first_not_of(tab_width > 0 ? " \t" : " ") !=
+                std::string_view::npos ||
+            AdvancingTextNewColumnPosition(column, original, tab_width) !=
+                column + spaces) {
+          return false;
+        }
+        column += spaces;
       }
+      column = AdvancingTextNewColumnPosition(column, token->Text(), tab_width);
     }
     ++row;
   }
@@ -984,7 +991,7 @@ struct AlignablePartitionGroup::GroupAlignmentData {
   }
 
   AlignmentPolicy InferUserIntendedAlignmentPolicy(
-      const TokenPartitionRange &partitions) const;
+      const TokenPartitionRange &partitions, int tab_width) const;
 };
 
 AlignablePartitionGroup::GroupAlignmentData
@@ -1252,7 +1259,7 @@ static int MaxOfPositives2D(const std::vector<std::vector<int>> &values) {
 // Educated guess whether user wants alignment.
 AlignmentPolicy
 AlignablePartitionGroup::GroupAlignmentData::InferUserIntendedAlignmentPolicy(
-    const TokenPartitionRange &partitions) const {
+    const TokenPartitionRange &partitions, int tab_width) const {
   // Heuristics are implemented as a sequence of priority-ordered rules.
 
   {
@@ -1273,7 +1280,7 @@ AlignablePartitionGroup::GroupAlignmentData::InferUserIntendedAlignmentPolicy(
   // Compute spacing distances between the original and flush-left spacing.
   // This can be interpreted as "errors relative to flush-left spacing".
   const std::vector<std::vector<int>> flush_left_spacing_deltas(
-      FlushLeftSpacingDifferences(partitions));
+      FlushLeftSpacingDifferences(partitions, tab_width));
   const int max_excess_spaces = MaxOfPositives2D(flush_left_spacing_deltas);
   VLOG(2) << "max excess spaces = " << max_excess_spaces;
 
@@ -1327,6 +1334,7 @@ void FormatUsingOriginalSpacing(TokenPartitionRange partition_range) {
 
     auto line = UnwrappedLine(indentation, tokens.begin(),
                               PartitionPolicyEnum::kAlreadyFormatted);
+    line.PreserveSpacing();
     partition.Children().emplace_back(line);
 
     if (tokens.size() > 1) {
@@ -1360,8 +1368,8 @@ void FormatUsingOriginalSpacing(TokenPartitionRange partition_range) {
           // TODO(mglb): consider using correctly adjusted indentation to make
           // all lines indented correctly. Something like:
           // indentation + (this line orig. indent) - (1st line orig. indent)
-          const auto line =
-              UnwrappedLine(0, it, PartitionPolicyEnum::kAlreadyFormatted);
+          UnwrappedLine line(0, it, PartitionPolicyEnum::kAlreadyFormatted);
+          line.PreserveSpacing();
           partition.Children().emplace_back(line);
           // Count only spaces after the last '\n'.
           spacing -= last_newline_pos + 1;
@@ -1386,7 +1394,8 @@ void FormatUsingOriginalSpacing(TokenPartitionRange partition_range) {
 }
 
 void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
-                                    bool round_subcolumns) const {
+                                    bool round_subcolumns,
+                                    int tab_width) const {
   // Compute dry-run of alignment spacings if it is needed.
   AlignmentPolicy policy = alignment_policy_;
   VLOG(2) << "AlignmentPolicy: " << policy;
@@ -1406,7 +1415,8 @@ void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
   const TokenPartitionRange partition_range(Range());
   // If enabled, try to decide automatically based on heurstics.
   if (policy == AlignmentPolicy::kInferUserIntent) {
-    policy = align_data.InferUserIntendedAlignmentPolicy(partition_range);
+    policy =
+        align_data.InferUserIntendedAlignmentPolicy(partition_range, tab_width);
     VLOG(2) << "AlignmentPolicy (automatic): " << policy;
     if (inference_cell_scanner_) {
       auto optional_alignment = CalculateAlignmentSpacings(
@@ -1415,8 +1425,9 @@ void AlignablePartitionGroup::Align(int column_limit, int tab_stop_width,
       // aligned layout. Recognize that exact layout to make formatting
       // idempotent, while retaining the legacy inference for other inputs.
       if (policy == AlignmentPolicy::kAlign ||
-          AlignedRowsMatchOriginalSpacing(
-              alignable_rows_, optional_alignment.align_actions_2D)) {
+          AlignedRowsMatchOriginalSpacing(alignable_rows_,
+                                          optional_alignment.align_actions_2D,
+                                          tab_width)) {
         policy = AlignmentPolicy::kAlign;
         align_data = std::move(optional_alignment);
       }
@@ -1456,7 +1467,7 @@ void TabularAlignTokens(
     const ByteOffsetSet &disabled_byte_ranges,
     const ExtractAlignmentGroupsFunction &extract_alignment_groups,
     TokenPartitionTree *partition_ptr, int tab_stop_width,
-    bool round_subcolumns) {
+    bool round_subcolumns, int tab_width) {
   VLOG(1) << __FUNCTION__;
   // Each subpartition is presumed to correspond to a list element or
   // possibly some other ignored element like comments.
@@ -1491,7 +1502,8 @@ void TabularAlignTokens(
     }
 
     // Calculate alignment and possibly apply it depending on alignment policy.
-    alignment_group.Align(column_limit, tab_stop_width, round_subcolumns);
+    alignment_group.Align(column_limit, tab_stop_width, round_subcolumns,
+                          tab_width);
   }
   VLOG(1) << "end of " << __FUNCTION__;
 }

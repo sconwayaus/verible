@@ -31,6 +31,41 @@ namespace {
 
 using verible::AlignmentPolicy;
 
+TEST(FormatterEndToEndTest, TabsForAlignedColumnsOnlyInTabStopMode) {
+  constexpr std::string_view input =
+      "module m;\nassign a      = 1;\nassign long_name = 0;\nendmodule\n";
+  constexpr std::string_view tabbed =
+      "module m;\n"
+      "\tassign\ta\t\t\t= 1;\n"
+      "\tassign\tlong_name\t= 0;\n"
+      "endmodule\n";
+  constexpr FormatterTestCase tab_stop[] = {
+      {input, tabbed},
+      {tabbed, tabbed},
+      {"module m;\nchild u(.abc(x));\nendmodule\n",
+       "module m;\n\tchild u (.abc\t(x));\nendmodule\n"}};
+  constexpr FormatterTestCase exact[] = {{
+      input,
+      "module m;\n"
+      "\tassign a         = 1;\n"
+      "\tassign long_name = 0;\n"
+      "endmodule\n",
+  }};
+  constexpr FormatterTestCase preserved[] = {{
+      input,
+      "module m;\n\tassign a      = 1;\n\tassign long_name = 0;\nendmodule\n",
+  }};
+  FormatStyle style;
+  style.indentation_spaces = 4;
+  style.use_tabs = true;
+  style.assignment_statement_alignment = AlignmentPolicy::kInferUserIntent;
+  RunFormatterTestCases(style, exact);
+  style.alignment_column_mode = AlignmentColumnMode::kTabStop;
+  RunFormatterTestCases(style, tab_stop);
+  style.assignment_statement_alignment = AlignmentPolicy::kPreserve;
+  RunFormatterTestCases(style, preserved);
+}
+
 TEST(FormatterEndToEndTest, TabStopAlignmentAcrossContexts) {
   constexpr FormatterTestCase test_case = {
       "module m;\n"

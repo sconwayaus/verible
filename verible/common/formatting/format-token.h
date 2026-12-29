@@ -145,10 +145,10 @@ struct PreFormatToken {
   // Reconstructs the original spacing that preceded this token.
   std::string_view OriginalLeadingSpaces() const;
 
-  // Returns OriginalLeadingSpaces().length() - before.spaces_required.
+  // Returns the original spacing in columns minus before.spaces_required.
   // If there is no leading spaces text, return 0.
   // If the original leading text contains any newlines, return 0.
-  int ExcessSpaces() const;
+  int ExcessSpaces(int column = 0, int tab_width = 0) const;
 
   // Returns the number of leading spaces that this format token would occupy
   // when rendered, based on the formatting decision and before.required_spaces.
@@ -215,6 +215,10 @@ struct InterTokenDecision {
   explicit InterTokenDecision(const InterTokenInfo &);
 };
 
+// Emit padding of the given column width, using tabs up to the last full
+// stop and spaces for the remainder. A nonpositive tab width uses spaces.
+void EmitPadding(std::ostream &stream, int column, int spaces, int tab_width);
+
 // FormattedToken represents re-formatted text, whose spacing/line-break
 // decisions have been bound.  The information in this struct can be derived
 // entirely from a PreFormatToken.
@@ -229,8 +233,12 @@ struct FormattedToken {
   // Reconstructs the original spacing that preceded this token.
   std::string_view OriginalLeadingSpaces() const;
 
+  // Column at the start of this token after emitting its leading spacing.
+  int ColumnAfterSpacing(int column, int tab_width) const;
+
   // Print out formatted result after formatting decision optimization.
-  std::ostream &FormattedText(std::ostream &) const;
+  std::ostream &FormattedText(std::ostream &, int column = 0,
+                              int tab_width = 0) const;
 
   // The token this PreFormatToken holds. TokenInfo must outlive this object.
   const TokenInfo *token = nullptr;

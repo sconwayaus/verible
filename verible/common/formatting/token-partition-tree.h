@@ -68,7 +68,7 @@ std::vector<const UnwrappedLine *> FindLargestPartitions(
 // except the first token in each partition.
 // A perfectly formatted (flushed-left) original spacing will return all zeros.
 std::vector<std::vector<int>> FlushLeftSpacingDifferences(
-    const TokenPartitionRange &partitions);
+    const TokenPartitionRange &partitions, int tab_width = 0);
 
 // Custom printer, alternative to the default stream operator<<.
 // Modeled after VectorTree<>::PrintTree, but suppresses printing of the
@@ -136,7 +136,7 @@ void IndentButPreserveOtherSpacing(TokenPartitionRange partition_range,
 // subpartitions of the passed node are removed.
 void ApplyAlreadyFormattedPartitionPropertiesToTokens(
     TokenPartitionTree *already_formatted_partition_node,
-    std::vector<PreFormatToken> *ftokens);
+    std::vector<PreFormatToken> *ftokens, bool use_tabs = false);
 
 // Merges the two subpartitions of tree at index pos and pos+1.
 void MergeConsecutiveSiblings(TokenPartitionTree *tree, size_t pos);

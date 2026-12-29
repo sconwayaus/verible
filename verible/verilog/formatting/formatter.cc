@@ -660,8 +660,10 @@ class ContinuationCommentAligner {
 
  public:
   ContinuationCommentAligner(const verible::LineColumnMap &line_column_map,
-                             const std::string_view base_text)
-      : line_column_map_(line_column_map), base_text_(base_text) {}
+                             const std::string_view base_text, int tab_width)
+      : line_column_map_(line_column_map),
+        base_text_(base_text),
+        tab_width_(tab_width) {}
 
   // Takes the next line that has to be formatted and a vector of already
   // formatted lines.
@@ -734,47 +736,18 @@ class ContinuationCommentAligner {
  private:
   int GetTokenColumn(const verible::TokenInfo *token) {
     CHECK_NOTNULL(token);
-    const int column =
-        line_column_map_.GetLineColAtOffset(base_text_, token->left(base_text_))
-            .column;
-    CHECK_GE(column, 0);
-    return column;
+    const auto location = line_column_map_.GetLineColAtOffset(
+        base_text_, token->left(base_text_));
+    CHECK_GE(location.column, 0);
+    if (tab_width_ <= 1) return location.column;
+    const auto prefix = base_text_.substr(
+        line_column_map_.OffsetAtLine(location.line), location.column);
+    return verible::AdvancingTextNewColumnPosition(0, prefix, tab_width_);
   }
 
-  static void AdjustColumnUsingTokenSpacing(
-      const verible::FormattedToken &token, int *column) {
-    switch (token.before.action) {
-      case verible::SpacingDecision::kPreserve: {
-        if (token.before.preserved_space_start !=
-            verible::string_view_null_iterator()) {
-          const std::string_view leading = token.OriginalLeadingSpaces();
-          const auto last_nl = leading.find_last_of('\n');
-          if (last_nl == std::string_view::npos) {
-            *column += leading.length();
-          } else {
-            // Reset column after the last newline, same as FormattedToken
-            // emit (GitHub issue 2542).
-            *column = static_cast<int>(leading.length() - last_nl - 1);
-          }
-        } else {
-          *column += token.before.spaces;
-        }
-        break;
-      }
-      case verible::SpacingDecision::kWrap:
-        // Newline then only the wrap indent (same as FormattedToken emit).
-        *column = token.before.spaces;
-        break;
-      case verible::SpacingDecision::kAlign:
-      case verible::SpacingDecision::kAppend:
-        *column += token.before.spaces;
-        break;
-    }
-  }
-
-  static int CalculateEolCommentColumn(const verible::FormattedExcerpt &line) {
+  int CalculateEolCommentColumn(const verible::FormattedExcerpt &line) const {
     // Compute the starting column of the trailing EOL comment the same way
-    // FormattedExcerpt::FormattedText emits spaces, including:
+    // FormattedExcerpt::FormattedText emits whitespace, including:
     //   * wrap indents (SpacingDecision::kWrap), and
     //   * preserved leading whitespace that may contain newlines (common when
     //     an original line break is kept). Counting those newlines as width
@@ -796,7 +769,7 @@ class ContinuationCommentAligner {
     const auto &tokens = line.Tokens();
     for (size_t i = 1; i < tokens.size(); ++i) {
       const auto &ftoken = tokens[i];
-      AdjustColumnUsingTokenSpacing(ftoken, &column);
+      column = ftoken.ColumnAfterSpacing(column, tab_width_);
       // Do not add the last token's length: that is the EOL comment whose
       // starting column we want.
       if (i + 1 < tokens.size()) {
@@ -810,6 +783,7 @@ class ContinuationCommentAligner {
 
   const verible::LineColumnMap &line_column_map_;
   const std::string_view base_text_;
+  const int tab_width_;
 
   // Used when the most recenly handled line can't have a continuation comment.
   static constexpr int kInvalidColumn = -1;
@@ -928,7 +902,8 @@ Status Formatter::Format(const ExecutionControl &control) {
 
       if (partition_policy == PartitionPolicyEnum::kAlreadyFormatted) {
         verible::ApplyAlreadyFormattedPartitionPropertiesToTokens(
-            &(*node_iter), &unwrapper_data.preformatted_tokens);
+            &(*node_iter), &unwrapper_data.preformatted_tokens,
+            style_.use_tabs);
       } else if (partition_policy == PartitionPolicyEnum::kInline) {
         auto *parent = node_iter->Parent();
         CHECK_NOTNULL(parent);
@@ -937,7 +912,7 @@ Status Formatter::Format(const ExecutionControl &control) {
         // This removes the node pointed to by node_iter (and all other
         // siblings)
         verible::ApplyAlreadyFormattedPartitionPropertiesToTokens(
-            parent, &unwrapper_data.preformatted_tokens);
+            parent, &unwrapper_data.preformatted_tokens, style_.use_tabs);
         // Move to the parent which is now a leaf
         node_iter = verible::VectorTreeLeavesIterator(parent);
       }
@@ -955,7 +930,8 @@ Status Formatter::Format(const ExecutionControl &control) {
   std::vector<const UnwrappedLine *> partially_formatted_lines;
   formatted_lines_.reserve(unwrapped_lines.size());
   ContinuationCommentAligner continuation_comment_aligner(
-      text_structure_.GetLineColumnMap(), text_structure_.Contents());
+      text_structure_.GetLineColumnMap(), text_structure_.Contents(),
+      style_.TabWidth());
   for (const auto &uwline : unwrapped_lines) {
     // TODO(fangism): Use different formatting strategies depending on
     // uwline.PartitionPolicy().
@@ -1051,7 +1027,8 @@ void Formatter::Emit(bool include_disabled, std::ostream &stream) const {
     // being printed twice.
     if (!line.Tokens().empty()) {
       line.FormattedText(stream, !disabled_ranges_.Contains(front_offset),
-                         include_token_p);
+                         include_token_p, style_.TabWidth(),
+                         style_.AlignWithTabs());
       position = line.Tokens().back().token->right(full_text);
     }
   }

@@ -101,6 +101,10 @@ ABSL_FLAG(bool, try_wrap_long_lines, false,
 ABSL_FLAG(bool, expand_coverpoints, false,
           "If true, always expand coverpoints.");
 
+ABSL_FLAG(bool, use_tabs, false,
+          "Use tabs for indentation and wrapping, and for alignment padding "
+          "in tab-stop mode. Tab width is indentation_spaces.");
+
 ABSL_FLAG(AlignmentColumnMode, alignment_column_mode,
           AlignmentColumnMode::kExactColumn,
           "Place aligned columns: {exact-column,tab-stop}. Tab stops use "
@@ -225,6 +229,7 @@ void InitializeFromFlags(FormatStyle *style) {
 #define STYLE_FROM_FLAG(name) style->name = absl::GetFlag(FLAGS_##name)
 
   // In the same sequence as declared in struct FormatStyle
+  STYLE_FROM_FLAG(use_tabs);
   STYLE_FROM_FLAG(alignment_column_mode);
   STYLE_FROM_FLAG(alignment_tab_stop_subcolumns);
   STYLE_FROM_FLAG(named_connection_minimum_gap);

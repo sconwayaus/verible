@@ -3051,6 +3051,37 @@ static constexpr FormatterTestCase kModuleFormatterTestCases[] = {
 
 };
 
+TEST(FormatterEndToEndTest, TabIndentationAndWrappedLines) {
+  constexpr std::string_view expected =
+      "module m;\n"
+      "\tinitial begin\n"
+      "\t\tf(long_arg,\n"
+      "\t\t  next_arg,\n"
+      "\t\t  third_arg,\n"
+      "\t\t  fourth_arg);\n"
+      "\tend\n"
+      "endmodule\n";
+  constexpr FormatterTestCase cases[] = {
+      {"module m;\ninitial begin\n"
+       "f(long_arg, next_arg, third_arg, fourth_arg);\nend\nendmodule\n",
+       expected},
+      {expected, expected},
+      {"module m;\n    assign a = b; // note\n"
+       "                  // continuation\nendmodule\n",
+       "module m;\n\tassign a = b;  // note\n"
+       "\t\t\t\t   // continuation\nendmodule\n"},
+      {"module m;\n// verilog_format: off\n    assign x   =  y;\n"
+       "// verilog_format: on\nendmodule\n",
+       "module m;\n\t// verilog_format: off\n    assign x   =  y;\n"
+       "// verilog_format: on\nendmodule\n"}};
+  FormatStyle style;
+  style.use_tabs = true;
+  style.indentation_spaces = 4;
+  style.wrap_spaces = 6;
+  style.column_limit = 28;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, ModuleFormatterTestCases) {
   RunFormatterTestCases40(kModuleFormatterTestCases);
 }

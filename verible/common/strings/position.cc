@@ -19,15 +19,20 @@
 namespace verible {
 
 int AdvancingTextNewColumnPosition(int old_column_position,
-                                   std::string_view advancing_text) {
+                                   std::string_view advancing_text,
+                                   int tab_width) {
   const auto last_newline = advancing_text.find_last_of('\n');
-  if (last_newline == std::string_view::npos) {
-    // No newlines, so treat every character as one column position,
-    // even tabs.
-    return old_column_position + advancing_text.length();
+  if (last_newline != std::string_view::npos) {
+    old_column_position = 0;
+    advancing_text.remove_prefix(last_newline + 1);
   }
-  // Count characters after the last newline.
-  return advancing_text.length() - last_newline - 1;
+  if (tab_width <= 1) return old_column_position + advancing_text.length();
+
+  for (char c : advancing_text) {
+    old_column_position +=
+        c == '\t' ? tab_width - old_column_position % tab_width : 1;
+  }
+  return old_column_position;
 }
 
 }  // namespace verible

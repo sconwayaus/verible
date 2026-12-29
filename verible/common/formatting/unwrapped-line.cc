@@ -26,6 +26,7 @@
 #include "absl/strings/str_join.h"
 #include "verible/common/formatting/format-token.h"
 #include "verible/common/strings/display-utils.h"
+#include "verible/common/strings/position.h"
 #include "verible/common/text/symbol.h"
 #include "verible/common/text/token-info.h"
 #include "verible/common/text/tree-utils.h"
@@ -119,13 +120,14 @@ FormattedExcerpt::FormattedExcerpt(const UnwrappedLine &uwline)
 
 std::ostream &FormattedExcerpt::FormattedText(
     std::ostream &stream, bool indent,
-    const std::function<bool(const TokenInfo &)> &include_token_p) const {
+    const std::function<bool(const TokenInfo &)> &include_token_p,
+    int tab_width, bool align_with_tabs) const {
   if (tokens_.empty()) return stream;
   // Let caller print the preceding/trailing newline.
-  if (indent) {
-    if (tokens_.front().before.action != SpacingDecision::kPreserve) {
-      stream << Spacer(IndentationSpaces());
-    }
+  int column = 0;
+  if (indent && tokens_.front().before.action != SpacingDecision::kPreserve) {
+    column = IndentationSpaces();
+    EmitPadding(stream, 0, column, tab_width);
   }
   // We do not want the indentation before the first token, if it was
   // already handled separately.
@@ -134,14 +136,28 @@ std::ostream &FormattedExcerpt::FormattedText(
     VLOG(2) << "action: " << front.before.action;
     if (indent && front.before.action == SpacingDecision::kAlign) {
       // When aligning tokens, the first token might be further indented.
-      stream << Spacer(front.before.spaces) << front.token->text();
-    } else {
-      stream << front.token->text();
+      EmitPadding(stream, column, front.before.spaces,
+                  align_with_tabs ? tab_width : 0);
+      column += front.before.spaces;
+    }
+    stream << front.token->text();
+    if (align_with_tabs) {
+      column = AdvancingTextNewColumnPosition(column, front.token->text(),
+                                              tab_width);
     }
   }
   for (const auto &ftoken :
        verible::make_range(tokens_.begin() + 1, tokens_.end())) {
-    if (include_token_p(*ftoken.token)) stream << ftoken;
+    if (!include_token_p(*ftoken.token)) continue;
+    const auto action = ftoken.before.action;
+    ftoken.FormattedText(
+        stream, column,
+        action == SpacingDecision::kWrap || align_with_tabs ? tab_width : 0);
+    if (align_with_tabs) {
+      column = ftoken.ColumnAfterSpacing(column, tab_width);
+      column = AdvancingTextNewColumnPosition(column, ftoken.token->text(),
+                                              tab_width);
+    }
   }
   return stream;
 }
