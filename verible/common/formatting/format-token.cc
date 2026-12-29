@@ -182,8 +182,9 @@ int FormattedToken::ColumnAfterSpacing(int column, int tab_width) const {
   return column + before.spaces;
 }
 
-std::ostream &FormattedToken::FormattedLeadingWhitespace(std::ostream &stream, int column,
-                                            int tab_width) const {
+std::ostream &FormattedToken::FormattedLeadingWhitespace(std::ostream &stream,
+                                                         int column,
+                                                         int tab_width) const {
   switch (before.action) {
     case SpacingDecision::kPreserve: {
       if (before.preserved_space_start != string_view_null_iterator()) {
