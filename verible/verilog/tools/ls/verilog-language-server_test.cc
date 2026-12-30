@@ -3656,6 +3656,38 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameRechecksEditedBuffer) {
   EXPECT_EQ(json::parse(GetResponse())["result"]["changes"][uri].size(), 3);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameClassMethodFromCaller) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(root_dir, "m.sv\nc.sv\n", "verible.filelist");
+  const ScopedTestFile definitions(root_dir,
+                                   "class C; extern task send(); endclass\n"
+                                   "task C::send(); endtask : send\n",
+                                   "c.sv");
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const std::string source = "module m; C obj; initial obj.send(); endmodule\n";
+  const ScopedTestFile caller(root_dir, source, "m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  CheckNoSyntaxErrors(GetResponse());
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 29};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const auto range = json::parse(GetResponse())["result"];
+  EXPECT_EQ(range["start"]["character"], 29);
+  EXPECT_EQ(range["end"]["character"], 33);
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  rename.newName = "write";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto changes = json::parse(GetResponse())["result"]["changes"];
+  ASSERT_EQ(changes.size(), 2) << changes;
+  EXPECT_EQ(changes.at(PathToLSPUri(definitions.filename())).size(), 3);
+  ASSERT_EQ(changes.at(uri).size(), 1);
+  EXPECT_EQ(changes.at(uri)[0]["range"], range);
+  EXPECT_EQ(changes.at(uri)[0]["newText"], "write");
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameFromNamedCall) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(root_dir, "m.sv\np.sv\n", "verible.filelist");

@@ -407,6 +407,11 @@ struct SymbolInfo {
 
   ClassMemberVisibility class_visibility = ClassMemberVisibility::kPublic;
   bool is_static_class_member = false;
+  bool is_virtual_class_method = false;
+  bool is_pure_virtual_method = false;
+  // An extern method keeps the prototype as its declaration. The definition
+  // can be in another file and has its own formal names and end label.
+  const verible::SyntaxTreeNode *out_of_line_definition = nullptr;
 
   // A modport or clocking alias of a single signal in the enclosing scope.
   std::string_view aliased_signal;
@@ -577,6 +582,9 @@ bool IsHierarchicallyVisible(const SymbolTableNode &scope,
                              const SymbolTableNode &member);
 
 const SymbolTableNode *LookupDeclaredType(const SymbolTableNode &node);
+
+// Resolve a class extends clause, following typedefs.
+const SymbolTableNode *LookupBaseClass(const SymbolTableNode &scope);
 
 // SymbolTable maintains a named hierarchy of named symbols and scopes for
 // SystemVerilog.  This can be built up separately per translation unit,
