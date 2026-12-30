@@ -568,6 +568,112 @@ class RenameTest : public SymbolTableHandlerTest {
   BufferTrackerContainer buffers;
 };
 
+TEST_F(RenameTest, VerificationNames) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(module m(input logic clk, data);
+sequence seq(logic value);
+  value;
+endsequence : seq
+property prop(logic arg);
+  @(posedge clk) seq(.value(arg));
+endproperty : prop
+check_ok: assert property (prop(.arg(data)));
+covergroup cg @(posedge clk);
+  point_a: coverpoint data { bins high = {1}; }
+  point_b: coverpoint clk;
+  pair_ab: cross point_a, point_b { bins both = binsof(point_a.high); }
+endgroup : cg
+cg group_handle = new;
+endmodule
+module caller;
+  m dut();
+  initial begin
+    $assertoff(0, dut.check_ok);
+    $display(dut.group_handle.pair_ab.get_coverage());
+  end
+endmodule
+module unrelated;
+  logic seq, prop, value, arg, check_ok, cg, point_a, pair_ab, high;
+endmodule
+)");
+  struct Occurrence {
+    int line;
+    int column;
+  };
+  const auto check = [&](std::string_view name,
+                         std::vector<Occurrence> occurrences) {
+    SCOPED_TRACE(name);
+    std::vector<verible::lsp::TextEdit> expected;
+    for (const auto &[line, column] : occurrences) {
+      expected.push_back({{{line, column}, {line, column + int(name.size())}},
+                          "fresh"});
+    }
+    for (const auto &[line, column] : occurrences) {
+      SCOPED_TRACE(line);
+      const auto changes = Rename(line, column).changes;
+      EXPECT_EQ(changes, (nlohmann::json{{uri, expected}})) << reason;
+    }
+  };
+  check("seq", {{1, 9}, {3, 14}, {5, 17}});
+  check("prop", {{4, 9}, {6, 14}, {7, 27}});
+  check("value", {{1, 19}, {2, 2}, {5, 22}});
+  check("arg", {{4, 20}, {5, 28}, {7, 33}});
+  check("check_ok", {{7, 0}, {18, 22}});
+  check("cg", {{8, 11}, {12, 11}, {13, 0}});
+  check("point_a", {{9, 2}, {11, 17}, {11, 55}});
+  check("pair_ab", {{11, 2}, {19, 30}});
+  check("high", {{9, 34}, {11, 63}});
+  EXPECT_TRUE(Rename(9, 2, "point_b").changes.empty());
+  EXPECT_TRUE(Rename(1, 9, "prop").changes.empty());
+  EXPECT_TRUE(Rename(4, 20, "prop").changes.empty());
+}
+
+TEST_F(RenameTest, VerificationConstraints) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(class base;
+  rand int data;
+  constraint limits { data > 0; }
+endclass
+class child extends base;
+  function void disable_limit();
+    limits.constraint_mode(0);
+  endfunction
+endclass
+module m;
+  child obj;
+  initial obj.limits.constraint_mode(1);
+endmodule
+)");
+  for (const auto &[line, column] :
+       std::vector<std::pair<int, int>>{{2, 13}, {6, 4}, {11, 14}}) {
+    auto changes = Rename(line, column).changes;
+    EXPECT_EQ(changes[uri].size(), 3) << reason;
+    EXPECT_TRUE(Rename(line, column, "data").changes.empty());
+  }
+}
+
+TEST_F(RenameTest, VerificationRejectsUnresolvedUses) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(module m;
+  sequence seq(logic value); value; endsequence
+  assert property (seq(.value(1)));
+  assert property (missing(.value(0)));
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 21).changes.empty());
+  EXPECT_TRUE(Rename(2, 24).changes.empty());
+  Open(R"(module m;
+  property prop; 1; endproperty : wrong
+  assert property (prop);
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 11).changes.empty());
+  EXPECT_TRUE(Rename(2, 19).changes.empty());
+}
+
 TEST_F(RenameTest, ExplicitDeclarationAndPortLabel) {
   const verible::file::testing::ScopedTestFile list(
       sources_dir, "m.sv\ncaller.sv\n", "verible.filelist");
