@@ -380,6 +380,10 @@ class VerilogProject {
     include_paths_ = paths;
   }
 
+  const std::vector<std::string> &IncludePaths() const {
+    return include_paths_;
+  }
+
   // Adds include directory to the project
   void AddIncludePath(std::string_view includepath) {
     std::string path = {includepath.begin(), includepath.end()};
