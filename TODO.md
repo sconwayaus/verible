@@ -72,7 +72,10 @@
 
     Added characterization tests at `39c9d249`, implemented on `lsp_class_rename` at `5c70d9f1` and integrated into `my_master` at `d1ea0840`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-class-field-method-or-method-argument) requires a complete file list. It links forward declarations, extern methods, constructors, inherited members and typed callers. Virtual method names remain unsupported. Formal arguments can be renamed across a verified override family. UVM factory strings require separate review.
 
-  - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
+  - [x] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
+
+    Added characterization tests at `2ad7ceda`, implemented on `lsp_verification_rename` at `4265446e` and integrated into `my_master` at `dd9703d0`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-assertions-coverage-items-and-constraints) requires a complete project file list. It updates properties, sequences, formal arguments, concurrent assertion labels, explicit coverage names and `binsof` references. Inline constraints rename together across a verified override family. Implicit coverpoint names, generated names, immediate assertion labels and out-of-line constraints remain unsupported.
+
   - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
   - [ ] [Stage 14](doc/refactoring-guide.md#stage-14-optional-file-moves) — Optional file moves (`lsp_rename_files`)
   - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
