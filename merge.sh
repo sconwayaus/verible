@@ -75,6 +75,7 @@ BRANCHES_TO_MERGE=(
     "origin/lsp_package_rename"
     "origin/lsp_interface_rename"
     "origin/lsp_type_rename"
+    "origin/lsp_class_rename"
     "origin/fix_windows_parser_error_recovery"
     "origin/format_paren_spacing"
     "origin/format_tab_stops"

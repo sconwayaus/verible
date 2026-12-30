@@ -67,6 +67,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_package_rename lsp_project_rename"
     "lsp_interface_rename lsp_project_rename"
     "lsp_type_rename lsp_project_rename"
+    "lsp_class_rename lsp_callable_rename"
     "fix_windows_parser_error_recovery"
     "format_paren_spacing"
     "format_tab_stops"
