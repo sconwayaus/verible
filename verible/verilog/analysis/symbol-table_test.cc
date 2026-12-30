@@ -3853,6 +3853,38 @@ TEST_F(BuildSymbolTableTest, ClassDeclarationInLineConstructorDefinition) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, ClassReceiverAndConstructorBindings) {
+  TestVerilogSourceFile src(
+      "binding.sv",
+      "class Base; int value; endclass\n"
+      "class C extends Base; int value;\n"
+      "function new(int value); this.value = value; endfunction\n"
+      "function int read(); return super.value; endfunction\n"
+      "endclass\n");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  const auto &root = table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(base, root, "Base");
+  MUST_ASSIGN_LOOKUP_SYMBOL(derived, root, "C");
+  MUST_ASSIGN_LOOKUP_SYMBOL(base_field, base, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(field, derived, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(ctor, derived, "new");
+  MUST_ASSIGN_LOOKUP_SYMBOL(arg, ctor, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(read, derived, "read");
+  const auto ctor_refs = ctor_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(self, ctor_refs, "this");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(rhs, ctor_refs, "value");
+  EXPECT_EQ(self->LastLeaf()->Value().resolved_symbol, &field);
+  EXPECT_EQ(rhs->LastLeaf()->Value().resolved_symbol, &arg);
+  const auto read_refs = read_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(parent, read_refs, "super");
+  EXPECT_EQ(parent->LastLeaf()->Value().resolved_symbol, &base_field);
+}
+
 TEST_F(BuildSymbolTableTest, ClassDeclarationOutOfLineConstructorDefinition) {
   TestVerilogSourceFile src("ctor.sv",
                             "class C;\n"
