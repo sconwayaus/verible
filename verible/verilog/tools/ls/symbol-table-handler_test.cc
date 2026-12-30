@@ -1076,20 +1076,20 @@ TEST_F(RenameTest, ClassMethodsAndFormals) {
                             "verible.filelist");
   const ScopedTestFile disk(sources_dir, "class stale; endclass\n", "m.sv");
   const std::string caller =
-      "module caller; C obj; int count;\n"
+      "module caller; pkg::C obj; int count;\n"
       "initial obj.send(.count(count));\n"
       "int y = obj.get(.count(count)); endmodule\n";
   const ScopedTestFile closed(sources_dir, caller, "caller.sv");
   const auto other = verible::lsp::PathToLSPUri(closed.filename());
   const std::string source =
-      "class C; int value;\n"
+      "package pkg; class C; int value;\n"
       "extern function int get(int count);\n"
       "extern task send(int count);\n"
       "endclass : C\n"
       "function int C::get(int count);\n"
       "get = value + count; endfunction : get\n"
       "task C::send(int count);\n"
-      "value = count; endtask : send\n"
+      "value = count; endtask : send endpackage\n"
       "class D; function int get(int count); return count; endfunction "
       "endclass\n";
   Open(source);
@@ -1140,11 +1140,11 @@ TEST_F(RenameTest, ClassMethodsAndFormals) {
             source.substr(source.find("class D")));
   const auto revised = apply(caller, other);
   EXPECT_EQ(revised,
-            "module caller; C obj; int count;\n"
+            "module caller; pkg::C obj; int count;\n"
             "initial obj.send(.count(count));\n"
             "int y = obj.read(.count(count)); endmodule\n");
-  Open(updated);
   ASSERT_TRUE(verible::file::SetContents(closed.filename(), revised).ok());
+  Open(updated);
   EXPECT_TRUE(handler.BuildProjectSymbolTable().empty());
   EXPECT_EQ(Rename(5, 0, "get").changes[uri].size(), 4) << reason;
 }
@@ -1186,6 +1186,128 @@ TEST_F(RenameTest, ClassInheritanceAndConstructor) {
   EXPECT_EQ(Rename(5, 42).changes, Rename(2, 25).changes);
   EXPECT_EQ(Rename(3, 13).changes[uri].size(), 5) << reason;
   EXPECT_EQ(Rename(8, 13).changes, Rename(3, 13).changes);
+}
+
+TEST_F(RenameTest, VirtualFormalFamily) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string base =
+      "class Base; virtual function int f(int x); return x; endfunction "
+      "endclass\n";
+  const std::string derived =
+      "class D extends Base; function int f(int x); return x; endfunction "
+      "endclass\n";
+  const std::string caller =
+      "module m; D d; Base b; int y = d.f(.x(1)) + b.f(.x(2)); endmodule\n";
+  Open(base + derived + caller);
+  EXPECT_TRUE(Rename(0, base.find("f(")).changes.empty());
+  EXPECT_TRUE(Rename(1, derived.find("f(")).changes.empty());
+  const auto edits = Rename(0, base.find("x)")).changes;
+  ASSERT_EQ(edits.size(), 1) << reason;
+  EXPECT_EQ(edits.at(uri).size(), 6);
+  EXPECT_EQ(Rename(1, derived.find("x)")).changes, edits);
+  EXPECT_EQ(Rename(2, caller.find(".x") + 1).changes, edits);
+  Open(base +
+       "class D extends Base; function int f(int y); return y; endfunction "
+       "endclass\n");
+  EXPECT_TRUE(Rename(0, base.find("x)")).changes.empty());
+  Open(base + "class D extends Missing; endclass\n");
+  EXPECT_TRUE(Rename(0, base.find("x)")).changes.empty());
+}
+
+TEST_F(RenameTest, ClassForwardAndStaticAccess) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "package p; typedef class C;\n"
+      "class C; static function int read(); return 1; endfunction endclass : "
+      "C\n"
+      "endpackage\n"
+      "module m; import p::C; C obj; int y = p::C::read(); string tag = \"C\"; "
+      "endmodule\n");
+  const auto edits = Rename(0, 25).changes;
+  ASSERT_EQ(edits.size(), 1) << reason;
+  EXPECT_EQ(edits.at(uri).size(), 6);
+  EXPECT_EQ(Rename(3, 20).changes, edits);
+  EXPECT_EQ(Rename(3, 41).changes, edits);
+  EXPECT_EQ(Rename(3, 44).changes[uri].size(), 2) << reason;
+  EXPECT_TRUE(Rename(0, 25, "obj").changes.empty());
+}
+
+TEST_F(RenameTest, ClassMethodDefinitionInInclude) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile body(
+      sources_dir, "function int C::get(int x); return x; endfunction : get\n",
+      "body.svh");
+  Open(
+      "class C; extern function int get(int x = 1); endclass\n"
+      "`include \"body.svh\"\n"
+      "module m; C obj; int n = obj.get(.x(2)); endmodule\n");
+  const auto header = verible::lsp::PathToLSPUri(body.filename());
+  const auto method = Rename(0, 29).changes;
+  ASSERT_EQ(method.size(), 2) << reason;
+  EXPECT_EQ(method.at(uri).size(), 2);
+  EXPECT_EQ(method.at(header).size(), 2);
+  const auto formal = Rename(0, 37).changes;
+  ASSERT_EQ(formal.size(), 2) << reason;
+  EXPECT_EQ(formal.at(uri).size(), 2);
+  EXPECT_EQ(formal.at(header).size(), 2);
+}
+
+TEST_F(RenameTest, ClassMemberCapture) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "int fallback;\n"
+      "class Base; int value; endclass\n"
+      "class D extends Base;\n"
+      "function int read(); int local_value; return value + fallback; "
+      "endfunction\n"
+      "endclass\n");
+  EXPECT_TRUE(Rename(1, 16, "local_value").changes.empty());
+  EXPECT_TRUE(Rename(1, 16, "fallback").changes.empty());
+  EXPECT_EQ(Rename(1, 16).changes[uri].size(), 2) << reason;
+  Open("class C; int x; endclass : D\n");
+  EXPECT_TRUE(Rename(0, 6).changes.empty());
+  Open(
+      "class C; int x; endclass\n"
+      "module m; C obj; int y = unknown.x; endmodule\n");
+  EXPECT_TRUE(Rename(0, 13).changes.empty());
+}
+
+TEST_F(RenameTest, ClassMethodSharedHeader) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "int x = obj.read();\n", "call.svh");
+  const std::string classes =
+      "class A; function int read(); return 1; endfunction endclass\n"
+      "class B; function int read(); return 2; endfunction endclass\n"
+      "module a; A obj;\n`include \"call.svh\"\nendmodule\n";
+  Open(classes + "module b; B obj;\n`include \"call.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(0, 22).changes.empty());
+  EXPECT_EQ(reason, "Source has conflicting bindings");
+  Open(classes + "module b; A obj;\n`include \"call.svh\"\nendmodule\n");
+  const auto edits = Rename(0, 22).changes;
+  ASSERT_EQ(edits.size(), 2) << reason;
+  EXPECT_EQ(edits.at(verible::lsp::PathToLSPUri(header.filename())).size(), 1);
+}
+
+TEST_F(RenameTest, ClassConstructorNamedArgument) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "class C; int x;\n"
+      "function new(int x); this.x = x; endfunction\n"
+      "endclass\n"
+      "module m; int x; C a = new(.x(x)); C b;\n"
+      "initial b = new(.x(x)); endmodule\n");
+  const auto edits = Rename(1, 17).changes;
+  ASSERT_EQ(edits.size(), 1) << reason;
+  EXPECT_EQ(edits.at(uri).size(), 4);
+  EXPECT_EQ(Rename(3, 28).changes, edits);
+  EXPECT_EQ(Rename(4, 17).changes, edits);
+  EXPECT_EQ(Rename(0, 13).changes[uri].size(), 2) << reason;
 }
 
 TEST_F(RenameTest, UnsafeClassRenames) {

@@ -130,10 +130,35 @@ default expressions and other named calls follow the formal. The caller's
 variable, positional arguments and omitted defaults stay unchanged.
 Both header and non-ANSI argument declarations are supported.
 
-The server declines class methods, DPI imports and exports, incompatible
+The server declines DPI imports and exports, incompatible
 prototypes and renames that could change which declaration a name refers to.
 Missing files, unresolved occurrences, conflicting bindings in shared headers,
 macros and conditional compilation can also prevent a complete rename.
+
+### Renaming a class, field, method or method argument
+
+Configure [`verible.filelist`](#configuring-the-language-server-for-a-project)
+with the complete project, including callers and derived classes. Select a
+declaration or a resolved use. A class rename updates forward declarations,
+parameterized types, imports, `extends`, scope qualifiers and matching end
+labels. In `C::new` only `C` changes.
+
+A field or nonvirtual method rename follows typed handles, inherited uses,
+`this`, `super` and static qualifiers. The server links extern prototypes to
+out-of-line definitions and updates matching end labels. In a constructor,
+renaming the field in `this.value = value` preserves the shadowing argument.
+Renaming that argument updates named constructor calls such as
+`new(.value(value))` and leaves the caller's expression intact.
+
+The server declines virtual method names. It can rename a virtual method's
+argument when it verifies the entire override family and matching signatures
+in the project. Missing definitions, unresolved bases, incompatible signatures,
+name capture and conflicting bindings in shared headers can block the edit.
+
+Strings, including UVM factory names, stay unchanged. Review registrations
+and lookups by string separately. The server can only check listed sources,
+resolved includes and open buffers. Other build configurations and unlisted
+closed callers may still refer to the original name.
 
 ## Background project analysis
 

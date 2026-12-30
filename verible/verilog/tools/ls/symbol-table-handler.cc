@@ -56,12 +56,14 @@
 #include "verible/common/text/text-structure.h"
 #include "verible/common/text/token-info.h"
 #include "verible/common/text/token-stream-view.h"
+#include "verible/common/text/tree-compare.h"
 #include "verible/common/text/tree-utils.h"
 #include "verible/common/util/file-util.h"
 #include "verible/common/util/iterator-adaptors.h"
 #include "verible/common/util/logging.h"
 #include "verible/common/util/range.h"
 #include "verible/common/util/tree-operations.h"
+#include "verible/verilog/CST/class.h"
 #include "verible/verilog/CST/declaration.h"
 #include "verible/verilog/CST/functions.h"
 #include "verible/verilog/CST/port.h"
@@ -1965,7 +1967,8 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindDefinitionLocation(
   if (!location) return {};
   locations.push_back(*location);
   for (const auto &sdef : node->Value().supplement_definitions) {
-    const auto loc = GetLocationFromSymbolName(sdef, node->Value().file_origin);
+    const auto loc = GetLocationFromSymbolName(
+        sdef, snapshot->project().LookupFileOrigin(sdef));
     if (loc) locations.push_back(*loc);
   }
   return locations;
@@ -2272,15 +2275,180 @@ std::vector<std::string_view> FormalNames(const SymbolTableNode &routine) {
 }
 
 std::string_view EndLabel(const SymbolTableNode &node) {
+  const auto &info = node.Value();
+  const auto *decl = verible::MaybeNode(info.syntax_origin);
+  if (!decl) return {};
+  if (info.metatype == SymbolMetaType::kClass) {
+    const auto *label = GetClassEndLabel(*decl);
+    return label ? label->get().text() : std::string_view{};
+  }
   if (!IsSubroutine(node)) return {};
-  const auto *decl = verible::MaybeNode(node.Value().syntax_origin);
-  if (!decl ||
-      !decl->MatchesTagAnyOf(
+  if (info.out_of_line_definition) decl = info.out_of_line_definition;
+  if (!decl->MatchesTagAnyOf(
           {NodeEnum::kFunctionDeclaration, NodeEnum::kTaskDeclaration}) ||
       !decl->back())
     return {};
   const auto *label = verible::GetRightmostLeaf(*decl->back());
   return label ? label->get().text() : std::string_view{};
+}
+
+const verible::Symbol *MethodPorts(const verible::SyntaxTreeNode &decl) {
+  const verible::Symbol *group = nullptr;
+  if (decl.MatchesTag(NodeEnum::kClassConstructor)) {
+    return MethodPorts(verible::SymbolCastToNode(*decl[1]));
+  }
+  if (decl.MatchesTag(NodeEnum::kClassConstructorPrototype)) {
+    group = decl[2].get();
+  } else if (decl.MatchesTagAnyOf({NodeEnum::kFunctionDeclaration,
+                                   NodeEnum::kFunctionPrototype})) {
+    group = GetFunctionHeaderFormalPortsGroup(*decl.front());
+  } else {
+    group =
+        verible::GetSubtreeAsSymbol(*decl.front(), NodeEnum::kTaskHeader, 4);
+  }
+  return group ? verible::GetSubtreeAsSymbol(*group, NodeEnum::kParenGroup, 1)
+               : nullptr;
+}
+
+// An extern definition may omit defaults supplied in the prototype.
+bool MatchingMethodPorts(const verible::SyntaxTreeNode &prototype,
+                         const verible::SyntaxTreeNode &definition) {
+  const auto *decl = verible::MaybeNode(MethodPorts(prototype));
+  const auto *body = verible::MaybeNode(MethodPorts(definition));
+  if (!decl || !body) return decl == body;
+  if (decl->size() != body->size()) return false;
+  for (size_t i = 0; i < decl->size(); ++i) {
+    const auto *a = verible::MaybeNode((*decl)[i].get());
+    const auto *b = verible::MaybeNode((*body)[i].get());
+    if (!a || !b) {
+      if (!verible::EqualTreesByEnumString((*decl)[i].get(), (*body)[i].get()))
+        return false;
+      continue;
+    }
+    if (!a->MatchesTag(NodeEnum::kPortItem) ||
+        !b->MatchesTag(NodeEnum::kPortItem) ||
+        !verible::EqualTreesByEnumString((*a)[0].get(), (*b)[0].get()) ||
+        !verible::EqualTreesByEnumString((*a)[1].get(), (*b)[1].get()) ||
+        ((*b)[2] &&
+         !verible::EqualTreesByEnumString((*a)[2].get(), (*b)[2].get())))
+      return false;
+  }
+  return true;
+}
+
+bool CompleteMethod(const SymbolTableNode &method) {
+  const auto &info = method.Value();
+  const auto *decl = verible::MaybeNode(info.syntax_origin);
+  if (!decl || info.has_conflicting_declaration) return false;
+  const auto label = EndLabel(method);
+  if (!label.empty() && label != *method.Key()) return false;
+  const bool prototype = decl->MatchesTagAnyOf(
+      {NodeEnum::kFunctionPrototype, NodeEnum::kTaskPrototype,
+       NodeEnum::kClassConstructorPrototype});
+  if (!prototype) return !info.out_of_line_definition;
+  if (!info.out_of_line_definition) return info.is_pure_virtual_method;
+  const auto &body = *info.out_of_line_definition;
+  if (!MatchingMethodPorts(*decl, body)) return false;
+  if (decl->MatchesTag(NodeEnum::kFunctionPrototype)) {
+    return verible::EqualTreesByEnumString(
+        GetFunctionHeaderReturnType(*decl->front()),
+        GetFunctionHeaderReturnType(*body.front()));
+  }
+  return true;
+}
+
+// Find the highest declaration of a method in this inheritance chain.
+// A constructor belongs to its own class even when a base also has one.
+const SymbolTableNode *FamilyRoot(const SymbolTableNode &member) {
+  const auto *root = &member;
+  if (*member.Key() == "new") return root;
+  std::set<const SymbolTableNode *> seen;
+  for (auto *base = LookupBaseClass(*member.Parent());
+       base && seen.insert(base).second; base = LookupBaseClass(*base)) {
+    const auto entry = base->Find(*member.Key());
+    if (entry != base->end()) root = &entry->second;
+  }
+  return root;
+}
+
+absl::Status CheckClassRename(const SymbolTableNode &root,
+                              const SymbolTableNode &target,
+                              std::string_view name,
+                              std::set<const SymbolTableNode *> *targets) {
+  const bool formal = IsFormal(target);
+  const auto &member = formal ? *target.Parent() : target;
+  const auto &owner = *member.Parent();
+  const auto old = *member.Key();
+  const auto *family = FamilyRoot(member);
+  const bool virtual_method = family->Value().is_virtual_class_method;
+  if (!formal && virtual_method)
+    return absl::InvalidArgumentError("Cannot rename a virtual method");
+
+  absl::Status status;
+  root.ApplyPreOrder([&](const SymbolTableNode &scope) {
+    if (!status.ok() || scope.Value().metatype != SymbolMetaType::kClass)
+      return;
+    const auto *header = GetClassHeader(*scope.Value().syntax_origin);
+    if (!header || (*header)[6]) {
+      status = absl::FailedPreconditionError(
+          "Cannot verify interface class inheritance");
+      return;
+    }
+    std::set<const SymbolTableNode *> chain;
+    for (const auto *base = &scope; base; base = LookupBaseClass(*base)) {
+      if (base->Value().metatype != SymbolMetaType::kClass ||
+          !chain.insert(base).second ||
+          base->Value().has_conflicting_declaration ||
+          (base->Value().parent_type.user_defined_type &&
+           !LookupBaseClass(*base))) {
+        status = absl::FailedPreconditionError("Incomplete class hierarchy");
+        return;
+      }
+    }
+    if (!formal && chain.count(&owner)) {
+      for (const auto *base : chain) {
+        const auto existing = base->Find(old);
+        if ((existing != base->end() && &existing->second != &member) ||
+            (name != old && base->Find(name) != base->end())) {
+          status =
+              absl::InvalidArgumentError("Name conflicts in class hierarchy");
+          return;
+        }
+      }
+    }
+    const auto found = scope.Find(old);
+    if (found == scope.end() || !IsSubroutine(member)) return;
+    const auto &method = found->second;
+    if (FamilyRoot(method) != family) return;
+    if (!CompleteMethod(method) ||
+        (virtual_method && method.Value().is_static_class_member) ||
+        method.Value().metatype != member.Value().metatype ||
+        (method.Value().is_virtual_class_method && !virtual_method) ||
+        (!virtual_method && &method != &member)) {
+      status = absl::FailedPreconditionError(
+          "Incomplete or incompatible method family");
+      return;
+    }
+    if (!formal) return;
+    const auto &signature =
+        verible::SymbolCastToNode(*member.Value().syntax_origin);
+    const auto &override_decl =
+        verible::SymbolCastToNode(*method.Value().syntax_origin);
+    const auto arg = method.Find(*target.Key());
+    if (arg == method.end() || !IsFormal(arg->second) ||
+        arg->second.Value().has_conflicting_declaration ||
+        FormalNames(method) != FormalNames(member) ||
+        !verible::EqualTreesByEnumString(MethodPorts(signature),
+                                         MethodPorts(override_decl)) ||
+        (name != *target.Key() &&
+         (method.Find(name) != method.end() || name == old))) {
+      status = absl::InvalidArgumentError(
+          "Incompatible or conflicting method arguments");
+      return;
+    }
+    targets->insert(&arg->second);
+  });
+  return status;
 }
 
 struct RenameFile {
@@ -2462,18 +2630,39 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool formal = IsFormal(*target);
   const bool callable = IsSubroutine(*target);
   const bool subroutine_edit = callable || formal;
+  const bool class_type = info.metatype == SymbolMetaType::kClass;
+  const bool class_member =
+      owner.Value().metatype == SymbolMetaType::kClass &&
+      (callable || info.metatype == SymbolMetaType::kDataNetVariableInstance);
+  const bool class_edit =
+      class_type || class_member ||
+      (formal && owner.Parent()->Value().metatype == SymbolMetaType::kClass);
+  std::set<const SymbolTableNode *> targets{target};
+  if (class_edit) {
+    if (!snapshot->complete_filelist_ || snapshot->missing_files_)
+      return absl::FailedPreconditionError(
+          "Class rename requires a complete project file list");
+    if (class_type) {
+      const auto label = EndLabel(*target);
+      if (!label.empty() && label != old)
+        return absl::InvalidArgumentError("Mismatched class end label");
+    } else {
+      const auto check =
+          CheckClassRename(snapshot->table().Root(), *target, name, &targets);
+      if (!check.ok()) return check;
+    }
+  }
   if (subroutine_edit) {
     const auto &routine = formal ? owner : *target;
     const auto *decl = verible::MaybeNode(routine.Value().syntax_origin);
     if (snapshot->missing_files_ || (formal && !snapshot->complete_filelist_))
       return absl::FailedPreconditionError(
           "Subroutine rename requires a complete project file list");
-    if (routine.Parent()->Value().metatype == SymbolMetaType::kClass ||
-        routine.Value().has_conflicting_declaration || !decl ||
-        !decl->MatchesTagAnyOf(
-            {NodeEnum::kFunctionDeclaration, NodeEnum::kTaskDeclaration}))
+    if (!class_edit && (routine.Value().has_conflicting_declaration || !decl ||
+                        !decl->MatchesTagAnyOf({NodeEnum::kFunctionDeclaration,
+                                                NodeEnum::kTaskDeclaration})))
       return absl::InvalidArgumentError(
-          "Cannot rename class methods, DPI or incomplete subroutines");
+          "Cannot rename DPI or incomplete subroutines");
     const auto label = EndLabel(routine);
     if (!label.empty() && label != *routine.Key())
       return absl::InvalidArgumentError("Mismatched subroutine end label");
@@ -2504,6 +2693,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool project_edit = module_signal || subroutine_edit || class_edit;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2546,14 +2736,18 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const auto add = [&](std::string_view id, const VerilogSourceFile *file) {
     if (!special.count(id.data())) record(id, file, name);
   };
-  add(old, info.file_origin);
-  if (const auto label = EndLabel(*target); !label.empty())
-    add(label, info.file_origin);
-  for (auto id : info.supplement_definitions) add(id, info.file_origin);
+  for (const auto *declaration : targets) {
+    const auto &value = declaration->Value();
+    add(*declaration->Key(), value.file_origin);
+    if (const auto label = EndLabel(*declaration); !label.empty())
+      add(label, snapshot->project().LookupFileOrigin(label));
+    for (auto id : value.supplement_definitions)
+      add(id, snapshot->project().LookupFileOrigin(id));
+  }
 
   snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     if (!status.ok()) return;
-    if (&scope != target && scope.Key() && *scope.Key() == old) {
+    if (!targets.count(&scope) && scope.Key() && *scope.Key() == old) {
       if (RenameTarget(&scope) != target) {
         other.insert(scope.Key()->data());
         if (const auto label = EndLabel(scope); label == old)
@@ -2575,7 +2769,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         return;
       }
     }
-    if (callable && replacement &&
+    if ((callable || class_type) && replacement &&
         owner.Value().metatype == SymbolMetaType::kPackage &&
         !scope.Value().package_imports.empty() &&
         LookupImportedSymbol(scope, old).value_or(nullptr) == target) {
@@ -2586,14 +2780,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         return;
       }
     }
-    if ((module_signal || subroutine_edit) && &scope != &owner &&
+    if (project_edit && &scope != &owner &&
         scope.Value().metatype == SymbolMetaType::kModule) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
           if (port.name == old) other.insert(port.name.data());
       }
     }
-    if ((module_signal || subroutine_edit) && &scope != target) {
+    if (project_edit && !targets.count(&scope)) {
       for (auto id : scope.Value().supplement_definitions)
         if (id == old) other.insert(id.data());
     }
@@ -2606,8 +2800,29 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             const auto *resolved = RenameTarget(component.resolved_symbol);
             const bool lexical =
                 component.ref_type == ReferenceType::kUnqualified;
-            if (resolved == target) {
-              if (replacement && lexical &&
+            if (targets.count(resolved)) {
+              // The constructor's synthetic return type and implicit handles
+              // resolve to a class but have no editable class identifier.
+              if (class_type && (id == "this" || id == "super" || id == "new"))
+                return;
+              if (class_edit) {
+                for (const auto *part = &node; part; part = part->Parent()) {
+                  const auto *binding = part->Value().resolved_symbol;
+                  if (!binding ||
+                      binding->Value().has_conflicting_declaration) {
+                    status = absl::FailedPreconditionError(
+                        "Ambiguous class reference");
+                    return;
+                  }
+                }
+              }
+              if (replacement && lexical && class_edit &&
+                  LookupVisibleSymbol(scope, name, id)) {
+                status = absl::InvalidArgumentError(
+                    "A declaration would hide the new name");
+                return;
+              }
+              if (replacement && lexical && !class_edit &&
                   ((!ReachesScope(scope, owner, name) &&
                     ReachesScope(scope, owner, old)) ||
                    (callable && !ReachesScope(scope, owner, old) &&
@@ -2616,15 +2831,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id,
-                  subroutine_edit || module_signal || !scope.Value().file_origin
-                      ? snapshot->project().LookupFileOrigin(id)
-                      : scope.Value().file_origin);
+              add(id, project_edit || !scope.Value().file_origin
+                          ? snapshot->project().LookupFileOrigin(id)
+                          : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (subroutine_edit || hierarchical ||
+              if (!resolved && (class_edit || subroutine_edit || hierarchical ||
                                 (module_signal && !lexical) ||
                                 (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
@@ -2637,10 +2851,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               }
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, owner, name)) ||
-                        ((module_signal || subroutine_edit) && !resolved &&
-                         !lexical) ||
-                        (callable && lexical &&
-                         LookupVisibleSymbol(scope, old, id) == target))) {
+                        ((project_edit) && !resolved && !lexical) ||
+                        ((callable || class_edit) && lexical &&
+                         targets.count(LookupVisibleSymbol(scope, old, id))))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
             }
@@ -2680,7 +2893,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal || subroutine_edit) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that
