@@ -124,6 +124,9 @@ enum class ReferenceType {
   // These symbols are resolved by searching in the parent object's *type* scope
   // (or its imported/inherited namespaces).
   kMemberOfTypeOfParent,
+
+  // A named assignment-pattern key depends on the destination type.
+  kPatternKey,
 };
 
 std::ostream &operator<<(std::ostream &, ReferenceType);
@@ -187,6 +190,11 @@ struct ReferenceComponent {
 
   // Source provenance for imports, including imports in the shared root.
   const VerilogSourceFile *import_source = nullptr;
+
+  // The destination of a named pattern is either a declaration or a
+  // previously captured reference (assignment, explicit type or outer key).
+  const SymbolTableNode *pattern_declaration = nullptr;
+  const ReferenceComponent *pattern_receiver = nullptr;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
