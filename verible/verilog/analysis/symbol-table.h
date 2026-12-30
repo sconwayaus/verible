@@ -76,6 +76,8 @@ enum class SymbolMetaType {
   kAssertion,
   kCovergroup,
   kCoverageItem,
+  kCoverageBin,
+  kConstraint,
   kGenvar,
   kGenerateLoop,
 
@@ -182,7 +184,7 @@ struct ReferenceComponent {
   bool is_named_port = false;
   bool is_named_parameter = false;
 
-  // A simple cover cross operand prefers a coverpoint over a variable.
+  // Cross operands and binsof selectors prefer a coverpoint over a variable.
   bool is_cover_cross_item = false;
 
   // Number of single-element subscripts applied to this component.

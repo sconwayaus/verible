@@ -3964,6 +3964,49 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameAggregatePatternKey) {
   EXPECT_EQ(error["error"]["code"], -32803);
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameVerificationFormal) {
+  using verible::file::testing::ScopedTestFile;
+  const auto uri = PathToLSPUri(root_dir + "/defs.sv");
+  const auto caller = PathToLSPUri(root_dir + "/client.sv");
+  const ScopedTestFile list(root_dir, "defs.sv\nclient.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile defs(root_dir, "package defs; endpackage\n", "defs.sv");
+  const ScopedTestFile client(root_dir, R"(module client(input logic data);
+  assert property (defs::seq(.value(data)));
+endmodule
+module other; logic value; endmodule
+)",
+                              "client.sv");
+  const std::string source = R"(package defs;
+  sequence seq(logic value);
+    value;
+  endsequence : seq
+endpackage
+)";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {2, 4};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const auto prepared = json::parse(GetResponse());
+  const verible::lsp::Range use{{2, 4}, {2, 9}};
+  ASSERT_EQ(prepared["result"], json(use)) << prepared;
+  verible::lsp::RenameParams params;
+  params.textDocument.uri = uri;
+  params.position = prepare.position;
+  params.newName = "sampled";
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const json expected = {
+      {uri, std::vector<verible::lsp::TextEdit>{{{{1, 21}, {1, 26}}, "sampled"},
+                                                {use, "sampled"}}},
+      {caller,
+       std::vector<verible::lsp::TextEdit>{{{{1, 30}, {1, 35}}, "sampled"}}}};
+  EXPECT_EQ(response["result"]["changes"], expected);
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortWithAmbiguousInstance) {
   const auto uri = PathToLSPUri(root_dir + "/core.sv");
   const auto top_uri = PathToLSPUri(root_dir + "/top.sv");

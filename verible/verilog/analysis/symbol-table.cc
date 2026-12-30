@@ -106,6 +106,8 @@ static const verible::EnumNameMap<SymbolMetaType> &SymbolMetaTypeNames() {
       {"assertion", SymbolMetaType::kAssertion},
       {"covergroup", SymbolMetaType::kCovergroup},
       {"coverage item", SymbolMetaType::kCoverageItem},
+      {"coverage bin", SymbolMetaType::kCoverageBin},
+      {"constraint", SymbolMetaType::kConstraint},
       {"genvar", SymbolMetaType::kGenvar},
       {"generate loop", SymbolMetaType::kGenerateLoop},
       {"<unspecified>", SymbolMetaType::kUnspecified},
@@ -319,6 +321,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kClockingAssign:
         DeclareClockingSignal(node);
         break;
+      case NodeEnum::kConstraintPrototype:
+      case NodeEnum::kConstraintDeclaration:
+        if (current_scope_->Value().metatype == SymbolMetaType::kClass) {
+          if (const auto *name = verible::MaybeLeaf(node[2].get()))
+            EmplaceElementInCurrentScope(node, name->get().text(),
+                                         SymbolMetaType::kConstraint);
+        }
+        Descend(node);
+        break;
       case NodeEnum::kPropertyDeclaration:
         DeclareNamedScope(node, verible::MaybeLeaf(node[1].get()),
                           SymbolMetaType::kProperty);
@@ -340,6 +351,20 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kCoverPoint:
       case NodeEnum::kCoverCross:
         DeclareCoverageItem(node);
+        break;
+      case NodeEnum::kCoverageBin:
+      case NodeEnum::kBinsSelection:
+        if (coverage_item_) {
+          const auto *name = verible::MaybeLeaf(
+              node[node.MatchesTag(NodeEnum::kCoverageBin) ? 2 : 1].get());
+          if (name) {
+            const ValueSaver<SymbolTableNode *> scope(&current_scope_,
+                                                      coverage_item_);
+            EmplaceElementInCurrentScope(node, name->get().text(),
+                                         SymbolMetaType::kCoverageBin);
+          }
+        }
+        Descend(node);
         break;
       case NodeEnum::kFunctionPrototype:  // fall-through
       case NodeEnum::kFunctionDeclaration:
@@ -1231,10 +1256,20 @@ class SymbolTable::Builder : public TreeContextVisitor {
     DependentReferences &ref(reference_builders_.top());
 
     const bool is_type = IsDeclaredTypeReference();
+    // binsof(point.bin) selects a bin directly in the point's namespace.
+    const bool binsof = Context().DirectParentsAre(
+        {NodeEnum::kUnqualifiedId, NodeEnum::kLocalRoot, NodeEnum::kReference,
+         NodeEnum::kParenGroup, NodeEnum::kSelectCondition});
+    const bool bin = Context().DirectParentsAre(
+        {NodeEnum::kUnqualifiedId, NodeEnum::kHierarchyExtension,
+         NodeEnum::kReference, NodeEnum::kParenGroup,
+         NodeEnum::kSelectCondition});
     const ReferenceComponent new_ref{
         .identifier = text,
-        .ref_type = InferReferenceType(),
-        .required_metatype = InferMetaType(),
+        .ref_type = bin ? ReferenceType::kDirectMember : InferReferenceType(),
+        .required_metatype = binsof ? SymbolMetaType::kCoverageItem
+                             : bin  ? SymbolMetaType::kCoverageBin
+                                    : InferMetaType(),
         .is_call = Context().DirectParentsAre(
             {NodeEnum::kUnqualifiedId, NodeEnum::kMethodCallExtension}),
         .is_type_reference = is_type,
@@ -1243,6 +1278,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
         .is_named_port = Context().DirectParentIs(NodeEnum::kActualNamedPort),
         .is_named_parameter = Context().DirectParentsAre(
             {NodeEnum::kParamByName, NodeEnum::kActualParameterByNameList}),
+        .is_cover_cross_item = binsof,
     };
 
     // For instances' named ports, and types' named parameters,
@@ -1829,6 +1865,8 @@ class SymbolTable::Builder : public TreeContextVisitor {
                   case NodeEnum::kModulePortDeclaration:
                   case NodeEnum::kPortItem:
                   case NodeEnum::kTFPortDeclaration:
+                  case NodeEnum::kPropertyPortItem:
+                  case NodeEnum::kSequencePortItem:
                   case NodeEnum::kStructUnionMember:
                   case NodeEnum::kTypeDeclaration:
                     return true;
@@ -2272,10 +2310,15 @@ class SymbolTable::Builder : public TreeContextVisitor {
               ->TryEmplace(kCoverageItems,
                            SymbolInfo{SymbolMetaType::kCovergroup})
               .first;
-      const ValueSaver<SymbolTableNode *> scope(&current_scope_,
-                                                &items->second);
-      EmplaceElementInCurrentScope(node, label->get().text(),
-                                   SymbolMetaType::kCoverageItem);
+      const ValueSaver<SymbolTableNode *> save_item(&coverage_item_, nullptr);
+      {
+        const ValueSaver<SymbolTableNode *> scope(&current_scope_,
+                                                  &items->second);
+        coverage_item_ = EmplaceElementInCurrentScope(
+            node, label->get().text(), SymbolMetaType::kCoverageItem);
+      }
+      Descend(node);
+      return;
     }
     Descend(node);
   }
@@ -2828,6 +2871,10 @@ class SymbolTable::Builder : public TreeContextVisitor {
   // and nested expressions like "f(g(h))"
   std::stack<DependentReferences> reference_builders_;
 
+  // Bins belong to a point or cross, while sampled expressions remain in
+  // the enclosing covergroup's lexical scope.
+  SymbolTableNode *coverage_item_ = nullptr;
+
   // When creating branched references, like with instances' named ports,
   // set this to the nearest branch point.
   // This will signal to the reference builder that parallel children
@@ -3080,10 +3127,6 @@ static const SymbolTableNode *LookupSymbolThroughInheritedScopes(
     const auto found = current_context->Find(symbol);
     if (found != current_context->end()) {
       return &found->second;
-    }
-    if (const auto *items = GetCoverageItems(*current_context)) {
-      const auto item = items->Find(symbol);
-      if (item != items->end()) return &item->second;
     }
   }
   return nullptr;  // resolution failed
@@ -3677,6 +3720,7 @@ static void ResolveReferenceComponentNodeLocal(ReferenceComponentNode *node,
     component.resolved_symbol = point;
     return;
   }
+  if (component.required_metatype == SymbolMetaType::kCoverageItem) return;
   // Only try to resolve using the same scope in which the reference appeared,
   // local, without upward search.
   const auto found = context.Find(key);
@@ -3691,6 +3735,11 @@ static void ResolveUnqualifiedName(ReferenceComponent *component,
   VLOG(2) << __FUNCTION__ << ": " << component;
   if (const auto *point = LookupCrossCoverpoint(context, *component)) {
     component->resolved_symbol = point;
+    return;
+  }
+  if (component->required_metatype == SymbolMetaType::kCoverageItem) {
+    diagnostics->push_back(
+        DiagnoseMemberSymbolResolutionFailure(component->identifier, context));
     return;
   }
   const std::string_view key(component->identifier);
@@ -4135,6 +4184,10 @@ static BuiltinMembers GetBuiltinMembers(const ReferenceComponent &ref,
                                    receiver->Value().aliased_signal);
     if (receiver == nullptr) return {};
   }
+  if (receiver->Value().metatype == SymbolMetaType::kConstraint)
+    return {{"constraint_mode"}};
+  if (receiver->Value().metatype == SymbolMetaType::kCoverageItem)
+    return {{"get_coverage", "get_inst_coverage"}};
   if (receiver->Value().metatype == SymbolMetaType::kFunction &&
       !UsesFunctionResult(ref, context))
     return {};
@@ -4271,6 +4324,7 @@ std::vector<MemberCandidate> GetMemberCandidates(
         case SymbolMetaType::kSequence:
         case SymbolMetaType::kAssertion:
         case SymbolMetaType::kCovergroup:
+        case SymbolMetaType::kConstraint:
         case SymbolMetaType::kCoverageItem:
           if (!name.starts_with('%') && name != "new" &&
               !member.Value().has_conflicting_declaration &&

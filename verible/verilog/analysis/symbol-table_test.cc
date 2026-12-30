@@ -10194,6 +10194,71 @@ endmodule
   EXPECT_EQ(argument_ref->components->Value().resolved_symbol, &index);
 }
 
+TEST_F(BuildSymbolTableTest, VerificationBindings) {
+  TestVerilogSourceFile src("verify.sv", R"(
+module m(input logic clk, data);
+  sequence seq(logic value); value; endsequence
+  property prop(logic arg); @(posedge clk) seq(.value(arg)); endproperty
+  check_ok: assert property (prop(.arg(data)));
+  covergroup cg @(posedge clk);
+    point_a: coverpoint data { bins high = {1}; }
+    point_b: coverpoint clk;
+    pair_ab: cross point_a, point_b { bins both = binsof(point_a.high); }
+  endgroup
+endmodule
+class base;
+  rand int data;
+  constraint limits { data > 0; }
+endclass
+class child extends base;
+  function void disable_limit();
+    limits.constraint_mode(0);
+  endfunction
+endclass
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  const auto build = BuildSymbolTable(src, &table);
+  ASSERT_TRUE(build.empty()) << build.front();
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  for (const auto &error : diagnostics) ADD_FAILURE() << error;
+  MUST_ASSIGN_LOOKUP_SYMBOL(m, table.Root(), "m");
+  MUST_ASSIGN_LOOKUP_SYMBOL(seq, m, "seq");
+  MUST_ASSIGN_LOOKUP_SYMBOL(value, seq, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(prop, m, "prop");
+  MUST_ASSIGN_LOOKUP_SYMBOL(arg, prop, "arg");
+  MUST_ASSIGN_LOOKUP_SYMBOL(check, m, "check_ok");
+  MUST_ASSIGN_LOOKUP_SYMBOL(cg, m, "cg");
+  MUST_ASSIGN_LOOKUP_SYMBOL(items, cg, "%coverage-items");
+  MUST_ASSIGN_LOOKUP_SYMBOL(point, items, "point_a");
+  const auto property_refs = prop_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(seq_call, property_refs, "seq");
+  EXPECT_EQ(seq_call->components->Value().resolved_symbol, &seq);
+  ASSERT_FALSE(seq_call->components->Children().empty());
+  EXPECT_EQ(seq_call->components->Children().front().Value().resolved_symbol,
+            &value);
+  const auto assertion_refs = check_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(prop_call, assertion_refs, "prop");
+  EXPECT_EQ(prop_call->components->Value().resolved_symbol, &prop);
+  ASSERT_FALSE(prop_call->components->Children().empty());
+  EXPECT_EQ(prop_call->components->Children().front().Value().resolved_symbol,
+            &arg);
+  const auto coverage_refs = cg_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND(points, coverage_refs, "point_a");
+  EXPECT_EQ(points.size(), 2);
+  for (const auto *ref : points) {
+    EXPECT_EQ(ref->components->Value().resolved_symbol, &point);
+  }
+  MUST_ASSIGN_LOOKUP_SYMBOL(base, table.Root(), "base");
+  MUST_ASSIGN_LOOKUP_SYMBOL(limits, base, "limits");
+  MUST_ASSIGN_LOOKUP_SYMBOL(child, table.Root(), "child");
+  MUST_ASSIGN_LOOKUP_SYMBOL(method, child, "disable_limit");
+  const auto method_refs = method_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(use, method_refs, "limits");
+  EXPECT_EQ(use->components->Value().resolved_symbol, &limits);
+}
+
 TEST_F(BuildSymbolTableTest, InterfaceModportMemberReferences) {
   constexpr std::string_view source = R"(
 module aaa_consumer(bus_if #(.WIDTH(2)).reader restricted, next_port,
