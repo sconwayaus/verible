@@ -8400,9 +8400,11 @@ endmodule
   std::vector<const SymbolTableNode *> bindings;
   for (const auto &ref : module.Value().local_references_to_bind) {
     const auto &component = ref.components->Value();
-    if (component.identifier == "flag") bindings.push_back(component.resolved_symbol);
+    if (component.identifier == "flag")
+      bindings.push_back(component.resolved_symbol);
   }
-  EXPECT_THAT(bindings, testing::ElementsAre(&field, &variable, &field, &variable));
+  EXPECT_THAT(bindings,
+              testing::ElementsAre(&field, &variable, &field, &variable));
 }
 
 TEST_F(BuildSymbolTableTest, AccessStructMemberThroughTypedef) {

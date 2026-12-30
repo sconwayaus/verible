@@ -112,6 +112,26 @@ and the assigned identifier differs from both names. Other macro calls and
 conditional compilation can prevent verification. Check external top-level
 selections, constraint paths and UVM factory strings separately.
 
+### Renaming a typedef, enum literal or aggregate field
+
+Provide a complete `verible.filelist` and select a declaration or a use.
+Renaming a typedef updates its type references, including scoped names and
+casts. In `typedef word_t alias_t;`, renaming `word_t` leaves `alias_t` and
+its uses intact. Renaming an enum literal updates explicit imports,
+re-exports, qualified names and unqualified uses of the same declaration.
+
+For a struct or union field, the server follows the receiver type through
+typedefs. It updates matching selectors and named assignment-pattern keys
+in initializers, assignments, explicitly typed patterns and nested fields.
+In `item = '{flag:flag};`, the key on the left denotes the field and the
+expression on the right uses its own binding.
+
+The server declines the entire rename for ambiguous declarations, name
+capture, conflicting header bindings, or unresolved selectors or pattern
+keys that could refer to the selected name. Patterns whose destination
+depends on a call argument or an unsupported expression can require an
+explicit type. Review consumers outside the project file list separately.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

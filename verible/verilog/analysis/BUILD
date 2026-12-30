@@ -444,6 +444,7 @@ cc_library(
         "//verible/common/util:enum-flags",
         "//verible/common/util:logging",
         "//verible/common/util:map-tree",
+        "//verible/common/util:range",
         "//verible/common/util:spacer",
         "//verible/common/util:tree-operations",
         "//verible/common/util:value-saver",

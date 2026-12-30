@@ -2706,6 +2706,9 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameWithUnrelatedInstance) {
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameAggregatePatternKey) {
+  const auto init = json::parse(GetInitializeResponse());
+  EXPECT_EQ(init["result"]["capabilities"]["renameProvider"]["prepareProvider"],
+            true);
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
                                                     "verible.filelist");
@@ -2728,12 +2731,28 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameAggregatePatternKey) {
   params.newName = "valid";
   ASSERT_OK(SendRequest(RenameRequest(params)));
   const auto response = json::parse(GetResponse());
-  const json expected = {
-      {uri, std::vector<verible::lsp::TextEdit>{
-                {{{1, 29}, {1, 33}}, "valid"}, {key, "valid"},
-                {{{3, 11}, {3, 15}}, "valid"}}}};
+  const json expected = {{uri, std::vector<verible::lsp::TextEdit>{
+                                   {{{1, 29}, {1, 33}}, "valid"},
+                                   {key, "valid"},
+                                   {{{3, 11}, {3, 15}}, "valid"}}}};
   ASSERT_TRUE(response.contains("result")) << response;
   EXPECT_EQ(response["result"]["changes"], expected) << response;
+  const json change = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", uri}}},
+        {"contentChanges",
+         json::array(
+             {{{"text",
+                source +
+                    "module bad; unknown v = '{flag:0}; endmodule\n"}}})}}}};
+  ASSERT_OK(SendRequest(change.dump()));
+  CheckNoSyntaxErrors(GetResponse());
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto error = json::parse(GetResponse());
+  EXPECT_FALSE(error.contains("result"));
+  EXPECT_EQ(error["error"]["code"], -32803);
 }
 
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortWithAmbiguousInstance) {

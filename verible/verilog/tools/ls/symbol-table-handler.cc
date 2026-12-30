@@ -2396,6 +2396,38 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     return absl::InvalidArgumentError("Name already declared in this scope");
   }
 
+  const bool literal = info.metatype == SymbolMetaType::kEnumConstant;
+  const bool field = owner.Value().metatype == SymbolMetaType::kStruct ||
+                     owner.Value().metatype == SymbolMetaType::kUnion;
+  const bool type_edit =
+      info.metatype == SymbolMetaType::kTypeAlias || literal || field;
+  // Enum constants also have a visible alias in the enclosing lexical scope.
+  const auto &visible_owner = literal ? *owner.Parent() : owner;
+  if (type_edit) {
+    if (!snapshot->complete_filelist_)
+      return absl::FailedPreconditionError(
+          "Type rename requires a complete project file list");
+    for (const auto *scope = &owner; scope; scope = scope->Parent()) {
+      if (scope->Value().has_conflicting_declaration)
+        return absl::FailedPreconditionError(
+            "Ambiguous enclosing type or scope");
+    }
+    if (literal) {
+      const auto alias = visible_owner.Find(old);
+      if (alias == visible_owner.end() ||
+          alias->second.Value().has_conflicting_declaration ||
+          CanonicalReferenceTarget(&alias->second) != target)
+        return absl::FailedPreconditionError("Ambiguous enum literal alias");
+    }
+    if (replacement && !field) {
+      const auto imported = LookupImportedSymbol(visible_owner, name);
+      if (visible_owner.Find(name) != visible_owner.end() || !imported.ok() ||
+          *imported)
+        return absl::InvalidArgumentError(
+            "Name conflicts in the declaring scope");
+    }
+  }
+
   const bool local = ProceduralVariable(*target);
   const bool hierarchical =
       local && owner.Value().metatype != SymbolMetaType::kLoopScope &&
@@ -2421,6 +2453,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool module_signal =
       !instance && info.metatype == SymbolMetaType::kDataNetVariableInstance &&
       owner.Value().metatype == SymbolMetaType::kModule;
+  const bool project_edit = module_signal || type_edit;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2471,19 +2504,32 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     if (&scope != target && scope.Key() && *scope.Key() == old &&
         CanonicalReferenceTarget(&scope) != target)
       other.insert(scope.Key()->data());
-    if (module_signal && &scope != &owner &&
+    if (type_edit && !field && replacement &&
+        !scope.Value().package_imports.empty() &&
+        CanonicalReferenceTarget(
+            LookupImportedSymbol(scope, old).value_or(nullptr)) == target) {
+      const auto imported = LookupImportedSymbol(scope, name);
+      if (!imported.ok() || *imported || scope.Find(name) != scope.end()) {
+        status =
+            absl::InvalidArgumentError("Name conflicts in an importing scope");
+        return;
+      }
+    }
+    if (project_edit && &scope != &owner &&
         scope.Value().metatype == SymbolMetaType::kModule) {
       if (const auto ports = ResolveModulePorts(scope)) {
         for (const auto &port : *ports)
           if (port.name == old) other.insert(port.name.data());
       }
     }
-    if (module_signal && &scope != target) {
+    if (project_edit && &scope != target) {
       for (auto id : scope.Value().supplement_definitions)
         if (id == old) other.insert(id.data());
     }
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
+      bool uses_target = false;
+      bool incomplete = false;
       verible::ApplyPreOrder(
           *ref.components, [&](const ReferenceComponentNode &node) {
             const auto &component = node.Value();
@@ -2491,23 +2537,38 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             const auto *resolved =
                 CanonicalReferenceTarget(component.resolved_symbol);
             const bool lexical =
-                component.ref_type == ReferenceType::kUnqualified;
+                component.ref_type == ReferenceType::kUnqualified ||
+                (component.ref_type == ReferenceType::kPatternKey && resolved &&
+                 resolved->Parent() &&
+                 resolved->Parent()->Value().metatype !=
+                     SymbolMetaType::kStruct &&
+                 resolved->Parent()->Value().metatype !=
+                     SymbolMetaType::kUnion);
+            if (type_edit) {
+              uses_target |= resolved == target;
+              for (auto *part = resolved; part; part = part->Parent()) {
+                incomplete |= part->Value().has_conflicting_declaration;
+              }
+            }
             if (resolved == target) {
-              if (replacement && lexical && !ReachesScope(scope, owner, name) &&
-                  ReachesScope(scope, owner, old)) {
+              if (replacement && lexical &&
+                  ((type_edit && !IsNameAvailable(scope, name, id)) ||
+                   (!ReachesScope(scope, visible_owner, name) &&
+                    ReachesScope(scope, visible_owner, old)))) {
                 status = absl::InvalidArgumentError(
                     "A nested declaration would hide the new name");
                 return;
               }
-              add(id, module_signal || !scope.Value().file_origin
+              add(id, project_edit || !scope.Value().file_origin
                           ? snapshot->project().LookupFileOrigin(id)
                           : scope.Value().file_origin);
             } else if (id == old) {
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (hierarchical || (module_signal && !lexical) ||
-                                (lexical && ReachesScope(scope, owner, old)))) {
+              if (!resolved &&
+                  (type_edit || hierarchical || (module_signal && !lexical) ||
+                   (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               } else if (!resolved && module_signal) {
@@ -2517,12 +2578,17 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 other.insert(id.data());
               }
             } else if (replacement && id == name &&
-                       ((lexical && ReachesScope(scope, owner, name)) ||
-                        (module_signal && !resolved && !lexical))) {
+                       ((lexical && ReachesScope(scope, visible_owner, name)) ||
+                        (project_edit && !resolved && !lexical) ||
+                        (type_edit && !field && lexical &&
+                         CanonicalReferenceTarget(
+                             LookupVisibleSymbol(scope, old, id)) == target))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
             }
           });
+      if (type_edit && uses_target && incomplete)
+        status = absl::FailedPreconditionError("Ambiguous type reference");
     }
   });
   if (!status.ok()) return status;
@@ -2558,7 +2624,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     }
   }
 
-  if (module_signal) {
+  if (project_edit) {
     if (snapshot->project().HasUnresolvedIncludes())
       return absl::FailedPreconditionError("Missing project include");
     // Account for source omitted by the resolver, including callers that

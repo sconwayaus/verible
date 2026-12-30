@@ -124,6 +124,9 @@ enum class ReferenceType {
   // These symbols are resolved by searching in the parent object's *type* scope
   // (or its imported/inherited namespaces).
   kMemberOfTypeOfParent,
+
+  // A named assignment-pattern key depends on the destination type.
+  kPatternKey,
 };
 
 std::ostream &operator<<(std::ostream &, ReferenceType);
@@ -184,6 +187,11 @@ struct ReferenceComponent {
 
   // Source provenance for imports, including imports in the shared root.
   const VerilogSourceFile *import_source = nullptr;
+
+  // The destination of a named pattern is either a declaration or a
+  // previously captured reference (assignment, explicit type or outer key).
+  const SymbolTableNode *pattern_declaration = nullptr;
+  const ReferenceComponent *pattern_receiver = nullptr;
 
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
@@ -677,6 +685,15 @@ class SymbolTable {
   // All macro definitions/references interact through this global namespace.
   MacroSymbolMap macro_symbols_;
 };
+
+// Look only at imports in this scope, including re-exports. A missing name
+// returns nullptr. Ambiguous wildcard imports return an error.
+absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
+    const SymbolTableNode &scope, std::string_view name);
+
+// True only if lexical lookup finds neither a declaration nor an ambiguity.
+bool IsNameAvailable(const SymbolTableNode &context, std::string_view name,
+                     std::string_view use_location);
 
 // Look up a name with the same lexical scoping as an unqualified reference.
 // Use location identifies the source where the lookup takes place.
