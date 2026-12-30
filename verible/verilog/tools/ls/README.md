@@ -135,6 +135,31 @@ prototypes and renames that could change which declaration a name refers to.
 Missing files, unresolved occurrences, conflicting bindings in shared headers,
 macros and conditional compilation can also prevent a complete rename.
 
+### Renaming assertions, coverage items and constraints
+
+Configure a complete [project file list](#configuring-the-language-server-for-a-project)
+before renaming a verification name. Select a declaration or a resolved use.
+Properties and sequences include matching end labels, imports and calls.
+Renaming a formal in `seq(.value(data))` updates the declaration, body and
+named argument label. The caller's expression stays intact. Concurrent
+assertion labels include resolved hierarchical references.
+
+The server also supports covergroups, explicitly named coverpoints, crosses
+and bins. For example, renaming `high` in `binsof(point_a.high)` updates the
+bin in `point_a` and its selectors. A bin with the same name in a different
+coverpoint keeps its name. A coverpoint rename also updates cross operands.
+
+Renaming an inline class constraint updates inherited references, including
+`constraint_mode` calls. A derived constraint with the same name overrides
+the base constraint. The server renames the entire verified override family
+together and declines the request if inheritance is incomplete or the new
+name conflicts anywhere in that family.
+
+Implicit coverpoint names, generated names, immediate assertion labels and
+out-of-line constraint definitions are unsupported. Ambiguous references,
+mismatched end labels, unresolved uses and conflicting bindings in shared
+headers can prevent a complete rename.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

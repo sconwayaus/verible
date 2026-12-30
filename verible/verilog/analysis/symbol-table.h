@@ -76,6 +76,8 @@ enum class SymbolMetaType {
   kAssertion,
   kCovergroup,
   kCoverageItem,
+  kCoverageBin,
+  kConstraint,
   kGenvar,
   kGenerateLoop,
 
@@ -176,7 +178,7 @@ struct ReferenceComponent {
   bool is_named_port = false;
   bool is_named_parameter = false;
 
-  // A simple cover cross operand prefers a coverpoint over a variable.
+  // Cross operands and binsof selectors prefer a coverpoint over a variable.
   bool is_cover_cross_item = false;
 
   // Number of single-element subscripts applied to this component.
@@ -677,6 +679,9 @@ class SymbolTable {
   // All macro definitions/references interact through this global namespace.
   MacroSymbolMap macro_symbols_;
 };
+
+// Return the resolved base of a class, if any.
+const SymbolTableNode *LookupBaseClass(const SymbolTableNode &scope);
 
 // Look only at imports in this scope, including re-exports. A missing name
 // returns nullptr. Ambiguous wildcard imports return an error.

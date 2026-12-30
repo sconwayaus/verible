@@ -562,6 +562,24 @@ class RenameTest : public SymbolTableHandlerTest {
     return handler.FindRenameLocationsAndCreateEdits(params, buffers, &reason);
   }
 
+  void ApplyAndReopen(std::string_view source, const nlohmann::json &changes) {
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    std::string edited(source);
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      size_t offset = 0;
+      for (int line = 0; line < it->range.start.line; ++line)
+        offset = edited.find('\n', offset) + 1;
+      offset += it->range.start.character;
+      ASSERT_EQ(it->range.start.line, it->range.end.line);
+      edited.replace(offset,
+                     it->range.end.character - it->range.start.character,
+                     it->newText);
+    }
+    Open(edited);
+    ASSERT_NE(handler.GetSnapshot(), nullptr);
+  }
+
   std::string reason;
   std::string uri;
   SymbolTableHandler handler;
@@ -571,7 +589,7 @@ class RenameTest : public SymbolTableHandlerTest {
 TEST_F(RenameTest, VerificationNames) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
-  Open(R"(module m(input logic clk, data);
+  constexpr std::string_view source = R"(module m(input logic clk, data);
 sequence seq(logic value);
   value;
 endsequence : seq
@@ -596,7 +614,7 @@ endmodule
 module unrelated;
   logic seq, prop, value, arg, check_ok, cg, point_a, pair_ab, high;
 endmodule
-)");
+)";
   struct Occurrence {
     int line;
     int column;
@@ -604,15 +622,24 @@ endmodule
   const auto check = [&](std::string_view name,
                          std::vector<Occurrence> occurrences) {
     SCOPED_TRACE(name);
+    Open(source);
     std::vector<verible::lsp::TextEdit> expected;
     for (const auto &[line, column] : occurrences) {
-      expected.push_back({{{line, column}, {line, column + int(name.size())}},
-                          "fresh"});
+      expected.push_back(
+          {{{line, column}, {line, column + int(name.size())}}, "fresh"});
     }
     for (const auto &[line, column] : occurrences) {
       SCOPED_TRACE(line);
       const auto changes = Rename(line, column).changes;
-      EXPECT_EQ(changes, (nlohmann::json{{uri, expected}})) << reason;
+      ASSERT_EQ(changes, (nlohmann::json{{uri, expected}})) << reason;
+    }
+    ApplyAndReopen(
+        source,
+        Rename(occurrences.front().line, occurrences.front().column).changes);
+    for (const auto &[line, column] : occurrences) {
+      const auto changes = Rename(line, column, name).changes;
+      ASSERT_EQ(changes.size(), 1) << reason;
+      EXPECT_EQ(changes.at(uri).size(), occurrences.size());
     }
   };
   check("seq", {{1, 9}, {3, 14}, {5, 17}});
@@ -624,9 +651,14 @@ endmodule
   check("point_a", {{9, 2}, {11, 17}, {11, 55}});
   check("pair_ab", {{11, 2}, {19, 30}});
   check("high", {{9, 34}, {11, 63}});
+  Open(source);
   EXPECT_TRUE(Rename(9, 2, "point_b").changes.empty());
   EXPECT_TRUE(Rename(1, 9, "prop").changes.empty());
   EXPECT_TRUE(Rename(4, 20, "prop").changes.empty());
+  EXPECT_TRUE(Rename(1, 19, "seq").changes.empty());
+  EXPECT_TRUE(Rename(7, 0, "cg").changes.empty());
+  EXPECT_TRUE(Rename(8, 11, "check_ok").changes.empty());
+  EXPECT_TRUE(Rename(11, 2, "point_b").changes.empty());
 }
 
 TEST_F(RenameTest, VerificationConstraints) {
@@ -652,6 +684,243 @@ endmodule
     EXPECT_EQ(changes[uri].size(), 3) << reason;
     EXPECT_TRUE(Rename(line, column, "data").changes.empty());
   }
+}
+
+TEST_F(RenameTest, VerificationConstraintFamily) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  constexpr std::string_view source = R"(class base;
+  rand int data;
+  constraint limits { data > 0; }
+endclass
+class child extends base;
+  constraint limits { data < 10; }
+  function void configure();
+    super.limits.constraint_mode(0);
+    limits.constraint_mode(1);
+  endfunction
+endclass
+class sibling extends base;
+  constraint reserved_name { data > 1; }
+endclass
+class unrelated;
+  constraint limits { 1; }
+endclass
+)";
+  Open(source);
+  for (const auto &[line, column] :
+       std::vector<std::pair<int, int>>{{2, 13}, {5, 13}, {7, 10}, {8, 4}}) {
+    auto changes = Rename(line, column).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    ASSERT_EQ(changes[uri].size(), 4);
+    EXPECT_EQ(changes[uri][0]["range"]["start"]["line"], 2);
+    EXPECT_EQ(changes[uri][1]["range"]["start"]["line"], 5);
+    EXPECT_EQ(changes[uri][2]["range"]["start"]["line"], 7);
+    EXPECT_EQ(changes[uri][3]["range"]["start"]["line"], 8);
+    EXPECT_TRUE(Rename(line, column, "reserved_name").changes.empty());
+    ApplyAndReopen(source, changes);
+    EXPECT_EQ(Rename(line, column, "limits").changes[uri].size(), 4) << reason;
+    Open(source);
+  }
+  Open(R"(class base;
+  constraint limits { 1; }
+endclass
+class child extends missing;
+  constraint limits { 0; }
+endclass
+)");
+  EXPECT_TRUE(Rename(1, 13).changes.empty());
+  EXPECT_TRUE(Rename(4, 13).changes.empty());
+}
+
+TEST_F(RenameTest, VerificationExplicitCoverageOnly) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(module m(input logic clk, data);
+  covergroup cg @(posedge clk);
+    coverpoint data;
+    point_a: coverpoint clk { bins high = {1}; bins low = {0}; }
+    pair_ab: cross data, point_a { bins both = binsof(point_a.high); }
+  endgroup
+endmodule
+)");
+  EXPECT_TRUE(Rename(4, 19).changes.empty());
+  EXPECT_TRUE(Rename(3, 4, "data").changes.empty());
+  EXPECT_TRUE(Rename(3, 36, "low").changes.empty());
+  EXPECT_TRUE(Rename(3, 4, "sample").changes.empty());
+  EXPECT_TRUE(Rename(0, 26).changes.empty()) << reason;
+}
+
+TEST_F(RenameTest, VerificationSharedHeader) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(
+      sources_dir, "property sampled; prop; endproperty\n", "use.svh");
+  Open(R"(module m;
+  property prop; 1; endproperty
+  `include "use.svh"
+endmodule
+module n;
+  property prop; 1; endproperty
+  `include "use.svh"
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 11).changes.empty());
+  EXPECT_TRUE(Rename(5, 11).changes.empty());
+  Open(R"(module m;
+  property prop; 1; endproperty
+  `include "use.svh"
+endmodule
+)");
+  const auto changes = Rename(1, 11).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(header.filename())).size(),
+            1);
+}
+
+TEST_F(RenameTest, VerificationCoverageNamespaces) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(class monitor;
+  int data;
+  covergroup cg;
+    first: coverpoint data { bins active = {1}; }
+    second: coverpoint data { bins active = {2}; }
+    pair_ab: cross first, second {
+      bins hit = binsof(first.active) && binsof(second);
+    }
+  endgroup : cg
+  function void read();
+    $display(cg.first.get_coverage());
+  endfunction
+endclass
+)");
+  EXPECT_EQ(Rename(2, 13).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(3, 4).changes[uri].size(), 4) << reason;
+  EXPECT_EQ(Rename(4, 4).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(6, 30).changes[uri].size(), 2) << reason;
+  EXPECT_EQ(Rename(4, 35).changes[uri].size(), 1) << reason;
+  EXPECT_EQ(Rename(6, 11).changes[uri].size(), 1) << reason;
+  EXPECT_TRUE(Rename(3, 4, "second").changes.empty());
+}
+
+TEST_F(RenameTest, VerificationPackageImports) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(package defs;
+  sequence seq(logic value); value; endsequence : seq
+endpackage
+module caller(input logic value);
+  import defs::seq;
+  assert property (seq(.value(value)));
+endmodule
+module other;
+  import defs::*;
+  assert property (seq(1));
+  logic taken;
+endmodule
+)");
+  EXPECT_EQ(Rename(4, 15).changes[uri].size(), 5) << reason;
+  EXPECT_EQ(Rename(5, 24).changes[uri].size(), 3) << reason;
+  EXPECT_EQ(Rename(5, 30).changes[uri].size(), 2) << reason;
+  EXPECT_TRUE(Rename(1, 11, "taken").changes.empty());
+}
+
+TEST_F(RenameTest, VerificationAmbiguousReferences) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const auto reject = [&](int line, int column) {
+    verible::lsp::PrepareRenameParams prepare;
+    prepare.textDocument.uri = uri;
+    prepare.position = {line, column};
+    EXPECT_FALSE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+    EXPECT_TRUE(Rename(line, column).changes.empty());
+  };
+  Open(R"(module m;
+  sequence seq(logic value); value; endsequence
+  property prop(logic arg); seq(.value(arg)); endproperty
+  check_ok: assert property (prop(.arg(1)));
+endmodule
+module caller;
+  initial $assertoff(0, missing.check_ok);
+  assert property (missing.prop(.arg(1)));
+  assert property (missing.seq(.value(1)));
+endmodule
+)");
+  reject(1, 11);
+  reject(1, 21);
+  reject(2, 11);
+  reject(2, 22);
+  reject(3, 2);
+  Open(R"(module m(input logic clk, data);
+  covergroup cg;
+    point_a: coverpoint data { bins high = {1}; }
+    point_b: coverpoint clk;
+    pair_ab: cross point_a, point_b { bins both = binsof(missing.high); }
+  endgroup
+  missing::cg handle;
+  initial $display(handle.pair_ab.get_coverage(), handle.point_a.get_coverage());
+endmodule
+)");
+  reject(1, 13);
+  reject(2, 4);
+  reject(2, 36);
+  reject(4, 4);
+  Open(R"(class base;
+  constraint limits { 1; }
+endclass
+module m;
+  missing obj;
+  initial obj.limits.constraint_mode(0);
+endmodule
+)");
+  reject(1, 13);
+  Open(R"(class base;
+  extern constraint limits;
+endclass
+constraint base::limits { 1; }
+)");
+  reject(1, 20);
+  reject(3, 17);
+}
+
+TEST_F(RenameTest, VerificationRequiresCompleteProject) {
+  Open(R"(module m;
+  property prop; 1; endproperty
+  check_ok: assert property (prop);
+endmodule
+)");
+  EXPECT_TRUE(Rename(1, 11).changes.empty());
+  EXPECT_TRUE(Rename(2, 2).changes.empty());
+  const verible::file::testing::ScopedTestFile list(
+      sources_dir, "m.sv\nmissing.sv\n", "verible.filelist");
+  EXPECT_TRUE(Rename(1, 11).changes.empty());
+  EXPECT_TRUE(Rename(2, 2).changes.empty());
+}
+
+TEST_F(RenameTest, VerificationRenameRechecksCaller) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\nclient.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile client(sources_dir, R"(module client;
+  assert property (defs::seq(.value(1)));
+endmodule
+)",
+                              "client.sv");
+  Open(R"(package defs;
+  sequence seq(logic value); value; endsequence
+endpackage
+)");
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 21};
+  ASSERT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  ASSERT_TRUE(verible::file::SetContents(client.filename(), R"(module client;
+  assert property (missing::seq(.value(1)));
+endmodule
+)")
+                  .ok());
+  EXPECT_TRUE(Rename(1, 21).changes.empty());
 }
 
 TEST_F(RenameTest, VerificationRejectsUnresolvedUses) {

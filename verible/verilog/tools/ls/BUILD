@@ -192,6 +192,7 @@ cc_library(
         "//verible/common/util:logging",
         "//verible/common/util:range",
         "//verible/common/util:tree-operations",
+        "//verible/verilog/CST:class",
         "//verible/verilog/CST:declaration",
         "//verible/verilog/CST:functions",
         "//verible/verilog/CST:port",

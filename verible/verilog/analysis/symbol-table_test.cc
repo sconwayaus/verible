@@ -10104,12 +10104,14 @@ endclass
   ASSIGN_MUST_FIND_EXACTLY_ONE_REF(seq_call, property_refs, "seq");
   EXPECT_EQ(seq_call->components->Value().resolved_symbol, &seq);
   ASSERT_FALSE(seq_call->components->Children().empty());
-  EXPECT_EQ(seq_call->components->Children().front().Value().resolved_symbol, &value);
+  EXPECT_EQ(seq_call->components->Children().front().Value().resolved_symbol,
+            &value);
   const auto assertion_refs = check_info.LocalReferencesMapViewForTesting();
   ASSIGN_MUST_FIND_EXACTLY_ONE_REF(prop_call, assertion_refs, "prop");
   EXPECT_EQ(prop_call->components->Value().resolved_symbol, &prop);
   ASSERT_FALSE(prop_call->components->Children().empty());
-  EXPECT_EQ(prop_call->components->Children().front().Value().resolved_symbol, &arg);
+  EXPECT_EQ(prop_call->components->Children().front().Value().resolved_symbol,
+            &arg);
   const auto coverage_refs = cg_info.LocalReferencesMapViewForTesting();
   ASSIGN_MUST_FIND(points, coverage_refs, "point_a");
   EXPECT_EQ(points.size(), 2);
