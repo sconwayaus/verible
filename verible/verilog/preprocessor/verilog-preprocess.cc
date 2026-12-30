@@ -488,8 +488,11 @@ absl::Status VerilogPreprocess::HandleDefine(
     return absl::InvalidArgumentError("Error parsing macro definition.");
   }
 
-  // Parsing showed that things are syntatically correct.
-  // But let's only emit things if we're in an active preprocessing branch.
+  if (config_.collect_macro_bindings) {
+    preprocess_data_.macro_declarations.push_back(macro_definition.NameToken());
+  }
+
+  // Only register and forward definitions in the selected branch.
   if (conditional_block_.top().InSelectedBranch()) {
     RegisterMacroDefinition(macro_definition);
 
@@ -510,10 +513,8 @@ absl::Status VerilogPreprocess::HandleUndef(
     return macro_name_extract.status();
   }
   const auto &macro_name = *macro_name_extract.value();
-  preprocess_data_.macro_definitions.erase(macro_name->text());
-
-  // For now, forward all `undef tokens.
   if (conditional_block_.top().InSelectedBranch()) {
+    preprocess_data_.macro_definitions.erase(macro_name->text());
     preprocess_data_.preprocessed_token_stream.push_back(*undef_it);
     preprocess_data_.preprocessed_token_stream.push_back(macro_name);
   }
@@ -700,6 +701,35 @@ absl::Status VerilogPreprocess::HandleInclude(
   return absl::OkStatus();
 }
 
+void VerilogPreprocess::RecordMacroInvocations(
+    const verible::TokenInfo &token) {
+  switch (token.token_enum()) {
+    case MacroIdentifier:
+    case MacroIdItem:
+    case MacroCallId:
+    case MacroNumericWidth: {
+      const auto *definition =
+          conditional_block_.top().InSelectedBranch()
+              ? FindOrNull(preprocess_data_.macro_definitions,
+                           token.text().substr(1))
+              : nullptr;
+      preprocess_data_.macro_invocations.push_back(
+          {token, definition ? std::make_optional(definition->NameToken())
+                             : std::nullopt});
+      break;
+    }
+    case MacroArg:
+      // The outer lexer leaves macro arguments opaque. Re-lex arguments
+      // without expanding anything or interpreting directives within them.
+      RecursiveLexText(token.text(), [this](const verible::TokenInfo &nested) {
+        RecordMacroInvocations(nested);
+      });
+      break;
+    default:
+      break;
+  }
+}
+
 // Interprets preprocessor tokens as directives that act on this preprocessor
 // object and possibly transform the input token stream.
 absl::Status VerilogPreprocess::HandleTokenIterator(
@@ -722,6 +752,10 @@ absl::Status VerilogPreprocess::HandleTokenIterator(
     default:
       break;  // not interested in anything else
   }
+  if (config_.collect_macro_bindings) {
+    RecordMacroInvocations(**iter);
+  }
+
   if (config_.expand_macros && ((*iter)->token_enum() == MacroIdentifier ||
                                 (*iter)->token_enum() == MacroIdItem ||
                                 (*iter)->token_enum() == MacroCallId)) {
@@ -768,7 +802,7 @@ VerilogPreprocessData VerilogPreprocess::ScanStream(
   // Token-pulling loop.
   for (auto iter = iter_generator(); iter != end; iter = iter_generator()) {
     const auto status = HandleTokenIterator(iter, iter_generator);
-    if (!status.ok()) {
+    if (!status.ok() && !config_.collect_macro_bindings) {
       // Detailed errors are already in preprocessor_data_.errors.
       break;  // For now, stop after first error.
     }

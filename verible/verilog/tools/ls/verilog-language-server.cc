@@ -296,13 +296,15 @@ void VerilogLanguageServer::SetRequestHandlers() {
   dispatcher_.AddRequestHandler(  // go-to definition
       "textDocument/definition",
       [this](const verible::lsp::DefinitionParams &p) {
+        auto definitions =
+            ScanMacroNavigation(p.textDocument.uri).DefinitionsAt(p);
+        if (definitions) return *definitions;
         return symbol_table_handler_.FindDefinitionLocation(p, parsed_buffers_);
       });
   dispatcher_.AddRequestHandler(  // go-to references
       "textDocument/references",
       [this](const verible::lsp::ReferenceParams &p) {
-        return symbol_table_handler_.FindReferencesLocations(p,
-                                                             parsed_buffers_);
+        return FindReferences(p);
       });
   dispatcher_.AddRequestHandler(
       "textDocument/prepareRename",
