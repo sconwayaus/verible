@@ -2624,6 +2624,38 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     return absl::FailedPreconditionError(
         "Parameter rename requires a complete project and unique scope");
   }
+  const bool literal = info.metatype == SymbolMetaType::kEnumConstant;
+  const bool field = owner.Value().metatype == SymbolMetaType::kStruct ||
+                     owner.Value().metatype == SymbolMetaType::kUnion;
+  const bool type_edit =
+      info.metatype == SymbolMetaType::kTypeAlias || literal || field;
+  // Enum constants also have a visible alias in the enclosing lexical scope.
+  const auto &visible_owner = literal ? *owner.Parent() : owner;
+  if (type_edit) {
+    if (!snapshot->complete_filelist_)
+      return absl::FailedPreconditionError(
+          "Type rename requires a complete project file list");
+    for (const auto *scope = &owner; scope; scope = scope->Parent()) {
+      if (scope->Value().has_conflicting_declaration)
+        return absl::FailedPreconditionError(
+            "Ambiguous enclosing type or scope");
+    }
+    if (literal) {
+      const auto alias = visible_owner.Find(old);
+      if (alias == visible_owner.end() ||
+          alias->second.Value().has_conflicting_declaration ||
+          CanonicalReferenceTarget(&alias->second) != target)
+        return absl::FailedPreconditionError("Ambiguous enum literal alias");
+    }
+    if (replacement && !field) {
+      const auto imported = LookupImportedSymbol(visible_owner, name);
+      if (visible_owner.Find(name) != visible_owner.end() || !imported.ok() ||
+          *imported)
+        return absl::InvalidArgumentError(
+            "Name conflicts in the declaring scope");
+    }
+  }
+
   const bool local = ProceduralVariable(*target);
   const bool hierarchical =
       local && owner.Value().metatype != SymbolMetaType::kLoopScope &&
@@ -2713,7 +2745,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         "Package rename requires a complete project file list");
   }
   const bool project_edit = module || module_signal || subroutine_edit ||
-                            parameter || hierarchy || package || interface_edit;
+                            parameter || hierarchy || package ||
+                            interface_edit || type_edit;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2795,10 +2828,12 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
         return;
       }
     }
-    if ((callable || parameter) && replacement &&
-        owner.Value().metatype == SymbolMetaType::kPackage &&
-        !scope.Value().package_imports.empty() &&
-        LookupImportedSymbol(scope, old).value_or(nullptr) == target) {
+    if (((type_edit && !field) ||
+         ((callable || parameter) &&
+          owner.Value().metatype == SymbolMetaType::kPackage)) &&
+        replacement && !scope.Value().package_imports.empty() &&
+        RenameTarget(LookupImportedSymbol(scope, old).value_or(nullptr)) ==
+            target) {
       const auto imported = LookupImportedSymbol(scope, name);
       if (!imported.ok() || *imported || scope.Find(name) != scope.end()) {
         status =
@@ -2842,7 +2877,13 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             const auto id = component.identifier;
             const auto *resolved = RenameTarget(component.resolved_symbol);
             const bool lexical =
-                component.ref_type == ReferenceType::kUnqualified;
+                component.ref_type == ReferenceType::kUnqualified ||
+                (component.ref_type == ReferenceType::kPatternKey && resolved &&
+                 resolved->Parent() &&
+                 resolved->Parent()->Value().metatype !=
+                     SymbolMetaType::kStruct &&
+                 resolved->Parent()->Value().metatype !=
+                     SymbolMetaType::kUnion);
             if (parameter && component.is_named_parameter &&
                 (!resolved ||
                  (resolved == target && !IsValidParameterOverride(node)))) {
@@ -2863,6 +2904,10 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             }
             incomplete |=
                 !resolved || resolved->Value().has_conflicting_declaration;
+            if (type_edit) {
+              for (auto *part = resolved; part; part = part->Parent())
+                incomplete |= part->Value().has_conflicting_declaration;
+            }
             if (interface_edit && resolved &&
                 (info.metatype == SymbolMetaType::kInterface ||
                  info.metatype == SymbolMetaType::kModport)) {
@@ -2875,12 +2920,12 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             if (resolved == target) {
               uses_target = true;
               if (replacement && lexical &&
-                  ((!ReachesScope(scope, owner, name) &&
-                    ReachesScope(scope, owner, old)) ||
-                   ((package || interface_edit) &&
+                  ((!ReachesScope(scope, visible_owner, name) &&
+                    ReachesScope(scope, visible_owner, old)) ||
+                   ((package || interface_edit || type_edit) &&
                     !IsNameAvailable(scope, name, id)) ||
                    ((callable || parameter) &&
-                    !ReachesScope(scope, owner, old) &&
+                    !ReachesScope(scope, visible_owner, old) &&
                     LookupVisibleSymbol(scope, name, id)))) {
                 status = absl::InvalidArgumentError(
                     "A nested declaration would hide the new name");
@@ -2893,10 +2938,11 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               if (resolved &&
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
-              if (!resolved && (interface_edit || module || subroutine_edit ||
-                                parameter || hierarchy || package ||
-                                hierarchical || (module_signal && !lexical) ||
-                                (lexical && ReachesScope(scope, owner, old)))) {
+              if (!resolved &&
+                  (type_edit || interface_edit || module || subroutine_edit ||
+                   parameter || hierarchy || package || hierarchical ||
+                   (module_signal && !lexical) ||
+                   (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
               } else if (!resolved && module_signal) {
@@ -2906,10 +2952,12 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                 other.insert(id.data());
               }
             } else if (replacement && id == name &&
-                       ((lexical && ReachesScope(scope, owner, name)) ||
+                       ((lexical && ReachesScope(scope, visible_owner, name)) ||
                         (project_edit && !resolved && !lexical) ||
-                        ((callable || parameter) && lexical &&
-                         LookupVisibleSymbol(scope, old, id) == target))) {
+                        ((callable || parameter || (type_edit && !field)) &&
+                         lexical &&
+                         RenameTarget(LookupVisibleSymbol(scope, old, id)) ==
+                             target))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
             } else if ((hierarchy || package || interface_edit) && id == name &&
@@ -2926,6 +2974,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       if (interface_edit && uses_target && incomplete)
         status =
             absl::FailedPreconditionError("Incomplete interface reference");
+      if (type_edit && uses_target && incomplete)
+        status = absl::FailedPreconditionError("Ambiguous type reference");
     }
   });
   if (!status.ok()) return status;

@@ -8465,6 +8465,37 @@ TEST_F(BuildSymbolTableTest, AccessClassMemberThroughTypedef) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, PatternKeysUseAggregateMembers) {
+  TestVerilogSourceFile src("patterns.sv", R"(
+module m;
+  typedef struct packed {logic flag;} item_t;
+  typedef item_t alias_t;
+  logic flag;
+  alias_t item = '{flag:flag};
+  initial item = alias_t'{flag:flag};
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  const auto &module = table.Root().Find("m")->second;
+  const auto *type = LookupDeclaredType(module.Find("item_t")->second);
+  ASSERT_NE(type, nullptr);
+  const auto &field = type->Find("flag")->second;
+  const auto &variable = module.Find("flag")->second;
+  std::vector<const SymbolTableNode *> bindings;
+  for (const auto &ref : module.Value().local_references_to_bind) {
+    const auto &component = ref.components->Value();
+    if (component.identifier == "flag")
+      bindings.push_back(component.resolved_symbol);
+  }
+  EXPECT_THAT(bindings,
+              testing::ElementsAre(&field, &variable, &field, &variable));
+}
+
 TEST_F(BuildSymbolTableTest, AccessStructMemberThroughTypedef) {
   TestVerilogSourceFile src("typedef.sv",
                             "typedef struct {\n"

@@ -47,6 +47,7 @@
 #include "verible/common/util/casts.h"
 #include "verible/common/util/enum-flags.h"
 #include "verible/common/util/logging.h"
+#include "verible/common/util/range.h"
 #include "verible/common/util/spacer.h"
 #include "verible/common/util/tree-operations.h"
 #include "verible/common/util/value-saver.h"
@@ -386,6 +387,20 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kInterfaceType:
         DescendInterfaceType(node);
         break;
+      case NodeEnum::kAssignmentPatternExpression: {
+        // An explicit pattern type must not overwrite the enclosing
+        // declaration.
+        const ValueSaver<DeclarationTypeInfo *> save(&declaration_type_info_,
+                                                     nullptr);
+        Descend(node);
+        break;
+      }
+      case NodeEnum::kAssignmentPattern:
+        DescendAssignmentPattern(node);
+        break;
+      case NodeEnum::kPatternExpression:
+        DescendPatternEntry(node);
+        break;
       case NodeEnum::kReference:
       case NodeEnum::kReferenceCallBase:
         DescendReferenceExpression(node);
@@ -565,6 +580,93 @@ class SymbolTable::Builder : public TreeContextVisitor {
       });
     }
     if (!is_export) current_scope_->Value().package_imports.push_back(root);
+  }
+
+  void DescendAssignmentPattern(const SyntaxTreeNode &pattern) {
+    const auto &refs = current_scope_->Value().local_references_to_bind;
+    const ReferenceComponent *receiver = nullptr;
+    const SymbolTableNode *declaration = nullptr;
+    const auto &parents = Context();
+    const SyntaxTreeNode *operand = nullptr;
+    if (parents.DirectParentIs(NodeEnum::kAssignmentPatternExpression)) {
+      operand = &parents.top();
+    } else if (parents.DirectParentsAre({NodeEnum::kExpression,
+                                         NodeEnum::kParenGroup,
+                                         NodeEnum::kCast})) {
+      operand = parents.rbegin()[2];
+    } else if (parents.DirectParentIs(NodeEnum::kExpression) &&
+               parents.size() >= 2) {
+      const auto *parent = parents.rbegin()[1];
+      if (parent->MatchesTagAnyOf({NodeEnum::kNetVariableAssignment,
+                                   NodeEnum::kNonblockingAssignmentStatement,
+                                   NodeEnum::kBlockingAssignmentStatement})) {
+        operand = parent;
+      } else if (parent->MatchesTag(NodeEnum::kPatternExpression)) {
+        receiver = pattern_receiver_;
+      } else {
+        // Only an initializer directly attached to a declaration supplies
+        // a type. An argument inside a call in that initializer may differ.
+        if (parent->MatchesTag(NodeEnum::kTrailingAssign) &&
+            parents.size() >= 3)
+          parent = parents.rbegin()[2];
+        const TokenInfo *id = nullptr;
+        if (parent->MatchesTag(NodeEnum::kParamDeclaration)) {
+          id = GetParameterNameToken(*parent);
+        } else if (parent->MatchesTagAnyOf(
+                       {NodeEnum::kRegisterVariable,
+                        NodeEnum::kVariableDeclarationAssignment,
+                        NodeEnum::kNetDeclarationAssignment,
+                        NodeEnum::kParameterAssign})) {
+          if (const auto *leaf = GetSingleIdentifier(parent->front().get()))
+            id = &leaf->get();
+        }
+        if (id) {
+          const auto found = current_scope_->Find(id->text());
+          if (found != current_scope_->end() &&
+              found->first.data() == id->text().data())
+            declaration = &found->second;
+        }
+      }
+    }
+    // The type or left-hand reference has already been visited. Require
+    // the reference to originate in that operand, even for malformed code.
+    if (operand && operand->front() && !refs.empty()) {
+      const auto &last = refs.back().LastTypeComponent()->Value();
+      if (verible::IsSubRange(last.identifier,
+                              StringSpanOfSymbol(*operand->front())))
+        receiver = &last;
+    }
+    const ValueSaver<const SymbolTableNode *> save_decl(&pattern_declaration_,
+                                                        declaration);
+    const ValueSaver<const ReferenceComponent *> save_receiver(
+        &pattern_receiver_, receiver);
+    Descend(pattern);
+  }
+
+  void DescendPatternEntry(const SyntaxTreeNode &entry) {
+    const auto *key = GetSingleIdentifier(entry.front().get());
+    if (!key) {
+      Descend(entry);
+      return;
+    }
+    // Resolve this key before any nested pattern in its value.
+    const ReferenceComponent *field;
+    {
+      const CaptureDependentReference capture(this);
+      field = &capture.Ref()
+                   .PushReferenceComponent({
+                       .identifier = key->get().text(),
+                       .ref_type = ReferenceType::kPatternKey,
+                       .pattern_declaration = pattern_declaration_,
+                       .pattern_receiver = pattern_receiver_,
+                   })
+                   ->Value();
+    }
+    const ValueSaver<const ReferenceComponent *> save(&pattern_receiver_,
+                                                      field);
+    const verible::SyntaxTreeContext::AutoPop context(&current_context_,
+                                                      &entry);
+    if (entry.back()) entry.back()->Accept(this);
   }
 
   void DescendReferenceExpression(const SyntaxTreeNode &reference) {
@@ -2671,6 +2773,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
   // are to be added, as opposed to deeper descendants.
   ReferenceComponentNode *reference_branch_point_ = nullptr;
 
+  const SymbolTableNode *pattern_declaration_ = nullptr;
+  const ReferenceComponent *pattern_receiver_ = nullptr;
+
   // For a data/instance/variable declaration statement, this is the declared
   // type (could be primitive or named-user-defined).
   // For functions, this is the return type.
@@ -3502,7 +3607,9 @@ static void ResolveReferenceComponentNodeLocal(ReferenceComponentNode *node,
   const std::string_view key(component.identifier);
   CHECK(node->Parent() == nullptr);  // is root
   // root node: lookup this symbol from its context upward
-  if (component.ref_type == ReferenceType::kEnclosingScopeMember) return;
+  if (component.ref_type == ReferenceType::kEnclosingScopeMember ||
+      component.ref_type == ReferenceType::kPatternKey)
+    return;
   CHECK_EQ(component.ref_type, ReferenceType::kUnqualified);
 
   if (const auto *point = LookupCrossCoverpoint(context, component)) {
@@ -4175,6 +4282,39 @@ static void ResolveReferenceComponentNode(
       }
       break;
     }
+    case ReferenceType::kPatternKey: {
+      const auto *receiver = component.pattern_receiver;
+      const auto *decl = component.pattern_declaration;
+      if (!decl && receiver) decl = receiver->resolved_symbol;
+      if (!decl || IsAmbiguous(*decl)) return;
+      // A named array index is a lexical expression. Only a proven
+      // aggregate receiver can introduce a field name.
+      const ReferenceComponent destination{
+          .identifier = *decl->Key(),
+          .ref_type = ReferenceType::kImmediate,
+          .resolved_symbol = decl,
+          .selected_dimensions = receiver ? receiver->selected_dimensions : 0,
+      };
+      if (GetBuiltinMembers(destination, context).is_array) {
+        ResolveUnqualifiedName(&component, context, diagnostics);
+        return;
+      }
+      const auto *type = decl;
+      if (decl->Value().metatype == SymbolMetaType::kDataNetVariableInstance ||
+          decl->Value().metatype == SymbolMetaType::kParameter) {
+        if (!SelectsAggregateMemberScope(*decl,
+                                         destination.selected_dimensions))
+          return;
+        type = LookupDeclaredType(*decl);
+      }
+      if (!type) return;
+      type = CanonicalizeTypeForMemberLookup(*type, true);
+      if (type && (type->Value().metatype == SymbolMetaType::kStruct ||
+                   type->Value().metatype == SymbolMetaType::kUnion)) {
+        ResolveDirectMember(&component, *type, diagnostics);
+      }
+      break;
+    }
     case ReferenceType::kEnclosingScopeMember: {
       const auto *member = FindEnclosingMember(context, component.identifier);
       if (member == nullptr) {
@@ -4312,6 +4452,7 @@ std::ostream &operator<<(std::ostream &stream, ReferenceType ref_type) {
       {"::", ReferenceType::kDirectMember},
       {"(enclosing scope)", ReferenceType::kEnclosingScopeMember},
       {".", ReferenceType::kMemberOfTypeOfParent},
+      {"(pattern key)", ReferenceType::kPatternKey},
   });
   return kReferenceTypeNames.Unparse(ref_type, stream);
 }
