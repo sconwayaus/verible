@@ -348,8 +348,18 @@ class SymbolTable::Builder : public TreeContextVisitor {
       case NodeEnum::kFunctionHeader:
         SetupFunctionHeader(node);
         break;
-      case NodeEnum::kClassConstructorPrototype:
+      case NodeEnum::kClassNew:
+        DescendClassNew(node);
+        break;
+      case NodeEnum::kClassConstructor:
         DeclareConstructor(node);
+        break;
+      case NodeEnum::kClassConstructorPrototype:
+        if (Context().DirectParentIs(NodeEnum::kClassConstructor)) {
+          Descend(node);
+        } else {
+          DeclareConstructor(node);
+        }
         break;
       case NodeEnum::kTaskPrototype:  // fall-through
       case NodeEnum::kTaskDeclaration:
@@ -1103,10 +1113,11 @@ class SymbolTable::Builder : public TreeContextVisitor {
     }
 
     if (Context().DirectParentIs(NodeEnum::kClassConstructorPrototype)) {
-      // This is a constructor or its prototype.
-      // From verilog.y, the "new" token is directly under this prototype node,
-      // and the full constructor definition also contains its prototype.
-      const SyntaxTreeNode *decl_syntax = &Context().top();
+      // Keep the enclosing definition for an inline constructor and the
+      // prototype alone for an extern constructor.
+      const auto *decl_syntax =
+          Context().NearestParentWithTag(NodeEnum::kClassConstructor);
+      if (!decl_syntax) decl_syntax = &Context().top();
       SymbolTableNode *declared_function = &EmplaceTypedElementInCurrentScope(
           *decl_syntax, text, SymbolMetaType::kFunction);
       current_scope_ = declared_function;
@@ -1186,6 +1197,22 @@ class SymbolTable::Builder : public TreeContextVisitor {
     if (Context().DirectParentIs(NodeEnum::kGateInstance)) return;
 
     if (Context().DirectParentIs(NodeEnum::kTypeDeclaration)) {
+      const auto *forward =
+          verible::GetSubtreeAsNode(Context().top(), NodeEnum::kTypeDeclaration,
+                                    1, NodeEnum::kForwardTypeDeclaration);
+      const auto *kind =
+          forward ? verible::MaybeLeaf(forward->front().get()) : nullptr;
+      if (kind && kind->get().token_enum() == TK_class) {
+        // typedef class C; declares the same class, not a separate alias.
+        const CaptureDependentReference capture(this);
+        capture.Ref().PushReferenceComponent({
+            .identifier = text,
+            .ref_type = ReferenceType::kUnqualified,
+            .required_metatype = SymbolMetaType::kClass,
+            .is_type_reference = true,
+        });
+        return;
+      }
       // This identifier declares a type alias (typedef).
       EmplaceTypedElementInCurrentScope(leaf, text, SymbolMetaType::kTypeAlias);
       return;
@@ -1524,6 +1551,12 @@ class SymbolTable::Builder : public TreeContextVisitor {
           break;
         case TK_protected:
           info.class_visibility = ClassMemberVisibility::kProtected;
+          break;
+        case TK_pure:
+          info.is_pure_virtual_method = true;
+          break;
+        case TK_virtual:
+          info.is_virtual_class_method = true;
           break;
         case TK_static:
           info.is_static_class_member = true;
@@ -2263,6 +2296,41 @@ class SymbolTable::Builder : public TreeContextVisitor {
     Descend(function_node);
   }
 
+  // A named constructor argument is a member of the destination's new
+  // method. Use the same receiver chain as a call through a typed handle.
+  void DescendClassNew(const SyntaxTreeNode &node) {
+    if (FindAllNamedParams(node).empty()) {
+      Descend(node);
+      return;
+    }
+    const SyntaxTreeLeaf *handle = nullptr;
+    if (const auto *assignment = Context().NearestParentWithTag(
+            NodeEnum::kBlockingAssignmentStatement)) {
+      handle = GetSingleIdentifier(assignment->front().get());
+    } else if (const auto *variable = Context().NearestParentWithTag(
+                   NodeEnum::kVariableDeclarationAssignment)) {
+      handle = GetUnqualifiedIdFromVariableDeclarationAssignment(*variable);
+    } else if (const auto *variable = Context().NearestParentWithTag(
+                   NodeEnum::kRegisterVariable)) {
+      handle = GetNameLeafOfRegisterVariable(*variable);
+    }
+    const CaptureDependentReference capture(this);
+    if (handle) {
+      capture.Ref().PushReferenceComponent({
+          .identifier = handle->get().text(),
+          .ref_type = ReferenceType::kUnqualified,
+      });
+    }
+    reference_branch_point_ = capture.Ref().PushReferenceComponent({
+        .identifier = verible::GetLeftmostLeaf(node)->get().text(),
+        .ref_type = handle ? ReferenceType::kMemberOfTypeOfParent
+                           : ReferenceType::kUnqualified,
+        .required_metatype = SymbolMetaType::kFunction,
+        .is_call = true,
+    });
+    node[1]->Accept(this);
+  }
+
   void DeclareConstructor(const SyntaxTreeNode &constructor_node) {
     // Reserve a slot for the constructor's scope on the stack, but do not set
     // it until we add it in HandleIdentifier(). The effective return type of
@@ -2270,8 +2338,12 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const ValueSaver<SymbolTableNode *> reserve_for_function_decl(
         &current_scope_);  // no scope change yet
 
+    const auto &prototype =
+        constructor_node.MatchesTag(NodeEnum::kClassConstructor)
+            ? verible::SymbolCastToNode(*constructor_node[1])
+            : constructor_node;
     const SyntaxTreeLeaf *new_keyword =
-        GetConstructorPrototypeNewKeyword(constructor_node);
+        GetConstructorPrototypeNewKeyword(prototype);
     // Create a self-reference to this class.
     const ReferenceComponent class_type_ref{
         .identifier = new_keyword->get().text(),  // "new"
@@ -2305,37 +2377,23 @@ class SymbolTable::Builder : public TreeContextVisitor {
     // named parameter assignments, unlike C++ function calls).
     // LRM 8.24: "The out-of-block method declaration shall match the prototype
     // declaration exactly, with the following exceptions..."
-    {
-      const SyntaxTreeNode *function_header =
-          Context().NearestParentMatching([](const SyntaxTreeNode &node) {
-            return node.MatchesTag(NodeEnum::kFunctionHeader);
-          });
-      if (function_header != nullptr) {
-        const SyntaxTreeNode &id = verible::SymbolCastToNode(
-            *ABSL_DIE_IF_NULL(GetFunctionHeaderId(*function_header)));
-        if (id.MatchesTag(NodeEnum::kQualifiedId)) {
-          // For now, ignore the out-of-line port declarations.
-          // TODO: Diagnose port type/name mismatches between prototypes' and
-          // out-of-line headers' ports.
-          return;
+    if (current_scope_->Value().out_of_line_definition &&
+        Context().NearestParentMatching([](const SyntaxTreeNode &node) {
+          return node.MatchesTagAnyOf(
+              {NodeEnum::kFunctionHeader, NodeEnum::kTaskHeader});
+        })) {
+      for (const auto &child : port_list.children()) {
+        const auto *item = verible::MaybeNode(child.get());
+        if (!item || !item->MatchesTag(NodeEnum::kPortItem)) continue;
+        const auto *name = GetIdentifierFromTaskFunctionPortItem(*item);
+        if (!name) continue;
+        const auto formal = current_scope_->Find(name->get().text());
+        if (formal != current_scope_->end()) {
+          formal->second.Value().supplement_definitions.push_back(
+              name->get().text());
         }
       }
-    }
-    {
-      const SyntaxTreeNode *task_header =
-          Context().NearestParentMatching([](const SyntaxTreeNode &node) {
-            return node.MatchesTag(NodeEnum::kTaskHeader);
-          });
-      if (task_header != nullptr) {
-        const SyntaxTreeNode &id = verible::SymbolCastToNode(
-            *ABSL_DIE_IF_NULL(GetTaskHeaderId(*task_header)));
-        if (id.MatchesTag(NodeEnum::kQualifiedId)) {
-          // For now, ignore the out-of-line port declarations.
-          // TODO: Diagnose port type/name mismatches between prototypes' and
-          // out-of-line headers' ports.
-          return;
-        }
-      }
+      return;
     }
     // In all other cases, declare ports normally at the declaration site.
     Descend(port_list);
@@ -2606,6 +2664,9 @@ class SymbolTable::Builder : public TreeContextVisitor {
                          SymbolMetaTypeAsString(metatype)));
       }
     }
+    auto &info = inner_symbol->Value();
+    if (info.out_of_line_definition) info.has_conflicting_declaration = true;
+    info.out_of_line_definition = definition_syntax;
     // Resolve this self-reference immediately.
     inner_ref.resolved_symbol = inner_symbol;
     return inner_symbol;  // mutable for purpose of constructing definition
@@ -2956,7 +3017,7 @@ static const SymbolTableNode *FindEnclosingMember(const SymbolTableNode &scope,
   return member == enclosing_scope->end() ? nullptr : &member->second;
 }
 
-static const SymbolTableNode *LookupBaseClass(const SymbolTableNode &scope) {
+const SymbolTableNode *LookupBaseClass(const SymbolTableNode &scope) {
   const auto *type = scope.Value().parent_type.user_defined_type;
   if (type == nullptr || scope.Parent() == nullptr) return nullptr;
   // On-demand resolution can reenter inherited lookup through a malformed
