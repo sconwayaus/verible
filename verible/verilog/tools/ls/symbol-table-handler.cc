@@ -1025,6 +1025,8 @@ static CompletionItemKind GetCompletionKind(const MemberCandidate &member) {
     case SymbolMetaType::kModport:
       return CompletionItemKind::kInterface;
     case SymbolMetaType::kProperty:
+    case SymbolMetaType::kConstraint:
+    case SymbolMetaType::kCoverageBin:
     case SymbolMetaType::kCoverageItem:
       return CompletionItemKind::kProperty;
     case SymbolMetaType::kSequence:
@@ -2361,13 +2363,22 @@ bool IsSubroutine(const SymbolTableNode &node) {
          node.Value().metatype == SymbolMetaType::kTask;
 }
 
+bool IsAssertionDeclaration(const SymbolTableNode &node) {
+  return node.Value().metatype == SymbolMetaType::kProperty ||
+         node.Value().metatype == SymbolMetaType::kSequence;
+}
+
 bool IsFormal(const SymbolTableNode &node) {
   const auto *decl = node.Value().declaration_syntax;
-  return node.Value().metatype == SymbolMetaType::kDataNetVariableInstance &&
-         decl &&
+  if (node.Value().metatype != SymbolMetaType::kDataNetVariableInstance ||
+      !decl || !node.Parent())
+    return false;
+  if (IsAssertionDeclaration(*node.Parent()))
+    return decl->MatchesTagAnyOf(
+        {NodeEnum::kPropertyPortItem, NodeEnum::kSequencePortItem});
+  return IsSubroutine(*node.Parent()) &&
          decl->MatchesTagAnyOf(
-             {NodeEnum::kPortItem, NodeEnum::kTFPortDeclaration}) &&
-         node.Parent() && IsSubroutine(*node.Parent());
+             {NodeEnum::kPortItem, NodeEnum::kTFPortDeclaration});
 }
 
 // A modport prototype has its own declaration tree. Its forwarding reference
@@ -2416,14 +2427,131 @@ std::string_view EndLabel(const SymbolTableNode &node) {
     const auto *label = GetClassEndLabel(*decl);
     return label ? label->get().text() : std::string_view{};
   }
-  if (!IsSubroutine(node)) return {};
   if (info.out_of_line_definition) decl = info.out_of_line_definition;
+  if (!decl->back()) return {};
   if (!decl->MatchesTagAnyOf(
-          {NodeEnum::kFunctionDeclaration, NodeEnum::kTaskDeclaration}) ||
-      !decl->back())
+          {NodeEnum::kFunctionDeclaration, NodeEnum::kTaskDeclaration}) &&
+      !decl->MatchesTagAnyOf({NodeEnum::kPropertyDeclaration,
+                              NodeEnum::kSequenceDeclaration,
+                              NodeEnum::kCovergroupDeclaration}))
     return {};
   const auto *label = verible::GetRightmostLeaf(*decl->back());
   return label ? label->get().text() : std::string_view{};
+}
+
+bool IsImplicitCoverpoint(const SymbolTableNode &node) {
+  if (node.Value().metatype != SymbolMetaType::kCoverageItem) return false;
+  const auto *decl = verible::MaybeNode(node.Value().syntax_origin);
+  return decl && decl->MatchesTag(NodeEnum::kCoverPoint) && !(*decl)[1];
+}
+
+bool IsVerificationName(const SymbolTableNode &node) {
+  switch (node.Value().metatype) {
+    case SymbolMetaType::kProperty:
+    case SymbolMetaType::kSequence:
+    case SymbolMetaType::kAssertion:
+    case SymbolMetaType::kCovergroup:
+    case SymbolMetaType::kCoverageItem:
+    case SymbolMetaType::kCoverageBin:
+    case SymbolMetaType::kConstraint:
+      return true;
+    default:
+      return IsFormal(node) && IsAssertionDeclaration(*node.Parent());
+  }
+}
+
+// A derived constraint with the same name replaces the inherited constraint.
+// Include every override, even when the selected occurrence belongs to a leaf.
+absl::Status CheckVerificationHierarchy(
+    const SymbolTableNode &root, const SymbolTableNode &target,
+    std::string_view name, std::set<const SymbolTableNode *> *targets) {
+  const auto old = *target.Key();
+  const bool constraint =
+      target.Value().metatype == SymbolMetaType::kConstraint;
+  const auto *owner = target.Parent();
+  const auto *family = owner;
+  std::set<const SymbolTableNode *> seen;
+  for (auto *base = owner; base && seen.insert(base).second;
+       base = LookupBaseClass(*base)) {
+    if (base->Find(old) != base->end()) family = base;
+  }
+  absl::Status status;
+  root.ApplyPreOrder([&](const SymbolTableNode &scope) {
+    if (!status.ok() || scope.Value().metatype != SymbolMetaType::kClass)
+      return;
+    std::set<const SymbolTableNode *> chain;
+    for (auto *base = &scope; base; base = LookupBaseClass(*base)) {
+      const auto *syntax = base->Value().syntax_origin;
+      const auto *header = syntax ? GetClassHeader(*syntax) : nullptr;
+      if (!header || (*header)[6] ||
+          base->Value().has_conflicting_declaration ||
+          !chain.insert(base).second ||
+          ((*header)[5] && !LookupBaseClass(*base))) {
+        status = absl::FailedPreconditionError("Incomplete class hierarchy");
+        return;
+      }
+    }
+    if (!chain.count(family)) return;
+    for (const auto *base : chain) {
+      const auto entry = base->Find(old);
+      if (name != old && base->Find(name) != base->end()) {
+        status =
+            absl::InvalidArgumentError("Name conflicts in class hierarchy");
+        return;
+      }
+      if (entry == base->end() || &entry->second == &target) continue;
+      const auto &member = entry->second;
+      const auto *decl = verible::MaybeNode(member.Value().syntax_origin);
+      if (!constraint ||
+          member.Value().metatype != SymbolMetaType::kConstraint ||
+          member.Value().has_conflicting_declaration || !decl ||
+          !decl->MatchesTag(NodeEnum::kConstraintDeclaration)) {
+        status =
+            absl::FailedPreconditionError("Incompatible inherited declaration");
+        return;
+      }
+      targets->insert(&member);
+    }
+  });
+  return status;
+}
+
+absl::Status CheckVerificationRename(
+    const SymbolTableNode &root, const SymbolTableNode &target,
+    std::string_view name, std::set<const SymbolTableNode *> *targets) {
+  const auto &owner = *target.Parent();
+  const auto &info = target.Value();
+  for (const auto *scope = &owner; scope; scope = scope->Parent()) {
+    if (scope->Value().has_conflicting_declaration ||
+        (scope->Key() && scope->Key()->starts_with("%") &&
+         scope->Value().metatype != SymbolMetaType::kCovergroup))
+      return absl::FailedPreconditionError("Ambiguous or generated scope");
+  }
+  const auto *decl = IsFormal(target) ? info.declaration_syntax
+                                      : verible::MaybeNode(info.syntax_origin);
+  if (!decl || (info.metatype == SymbolMetaType::kConstraint &&
+                !decl->MatchesTag(NodeEnum::kConstraintDeclaration)))
+    return absl::InvalidArgumentError("Incomplete verification declaration");
+  if (info.metatype == SymbolMetaType::kCoverageItem) {
+    if (IsImplicitCoverpoint(target))
+      return absl::InvalidArgumentError("Select an explicit coverage label");
+    const auto &group = *owner.Parent();
+    if (name != *target.Key() &&
+        (group.Find(name) != group.end() || name == "sample" ||
+         name == "get_coverage" || name == "get_inst_coverage" ||
+         name == "set_inst_name" || name == "start" || name == "stop"))
+      return absl::InvalidArgumentError("Name conflicts in covergroup");
+  }
+  const auto &routine = IsFormal(target) ? owner : target;
+  const auto label = EndLabel(routine);
+  if (!label.empty() && label != *routine.Key())
+    return absl::InvalidArgumentError("Mismatched verification end label");
+  if (name != *target.Key() && (target.Find(name) != target.end() ||
+                                (IsFormal(target) && name == *owner.Key())))
+    return absl::InvalidArgumentError("Name conflicts with verification scope");
+  if (owner.Value().metatype == SymbolMetaType::kClass)
+    return CheckVerificationHierarchy(root, target, name, targets);
+  return absl::OkStatus();
 }
 
 const verible::Symbol *MethodPorts(const verible::SyntaxTreeNode &decl) {
@@ -2763,9 +2891,20 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     return absl::InvalidArgumentError("Name already declared in this scope");
   }
 
+  const bool verification = IsVerificationName(*target);
+  if (verification &&
+      (!snapshot->complete_filelist_ || snapshot->missing_files_))
+    return absl::FailedPreconditionError(
+        "Verification rename requires a complete project file list");
+  std::set<const SymbolTableNode *> targets{target};
+  if (verification) {
+    const auto check = CheckVerificationRename(snapshot->table().Root(),
+                                               *target, name, &targets);
+    if (!check.ok()) return check;
+  }
   const bool formal = IsFormal(*target);
   const bool callable = IsSubroutine(*target);
-  const bool subroutine_edit = callable || formal;
+  const bool subroutine_edit = callable || (formal && !verification);
   const bool class_type = info.metatype == SymbolMetaType::kClass;
   const bool class_member =
       owner.Value().metatype == SymbolMetaType::kClass &&
@@ -2773,7 +2912,6 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const bool class_edit =
       class_type || class_member ||
       (formal && owner.Parent()->Value().metatype == SymbolMetaType::kClass);
-  std::set<const SymbolTableNode *> targets{target};
   if (class_edit) {
     if (!snapshot->complete_filelist_ || snapshot->missing_files_)
       return absl::FailedPreconditionError(
@@ -2933,9 +3071,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
     return absl::FailedPreconditionError(
         "Package rename requires a complete project file list");
   }
-  const bool project_edit = module || module_signal || subroutine_edit ||
-                            parameter || hierarchy || package ||
-                            interface_edit || type_edit || class_edit;
+  const bool project_edit =
+      module || module_signal || subroutine_edit || parameter || hierarchy ||
+      package || interface_edit || type_edit || class_edit || verification;
   RenamePlan plan;
   std::map<std::string, RenameFile> edits;
   std::set<const char *> bound, other;
@@ -2999,6 +3137,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
 
   snapshot->table().Root().ApplyPreOrder([&](const SymbolTableNode &scope) {
     if (!status.ok()) return;
+    if (info.metatype == SymbolMetaType::kDataNetVariableInstance &&
+        IsImplicitCoverpoint(scope) && *scope.Key() == old &&
+        LookupVisibleSymbol(*scope.Parent()->Parent(), old, *scope.Key()) ==
+            target) {
+      status = absl::FailedPreconditionError(
+          "Cannot verify a rename involving an implicit coverpoint");
+      return;
+    }
     if (!targets.count(&scope) && scope.Key() && audit(*scope.Key())) {
       if (RenameTarget(&scope) != target) {
         other.insert(scope.Key()->data());
@@ -3022,7 +3168,7 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       }
     }
     if (((type_edit && !field) ||
-         ((callable || parameter || class_type) &&
+         ((callable || parameter || class_type || verification) &&
           owner.Value().metatype == SymbolMetaType::kPackage)) &&
         replacement && !scope.Value().package_imports.empty() &&
         RenameTarget(LookupImportedSymbol(scope, old).value_or(nullptr)) ==
@@ -3113,21 +3259,22 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
               // resolve to a class but have no editable class identifier.
               if (class_type && (id == "this" || id == "super" || id == "new"))
                 return;
-              if (class_edit) {
+              if (class_edit || verification) {
                 for (const auto *part = &node; part; part = part->Parent()) {
                   const auto *binding = part->Value().resolved_symbol;
                   if (!binding || binding->Value().has_conflicting_declaration) {
-                    status =
-                        absl::FailedPreconditionError("Ambiguous class reference");
+                    status = absl::FailedPreconditionError(
+                        "Ambiguous member reference");
                     return;
                   }
                 }
               }
               uses_target = true;
-              if (replacement && lexical &&
+              if (replacement && lexical && !component.is_cover_cross_item &&
                   ((!ReachesScope(scope, visible_owner, name) &&
                     ReachesScope(scope, visible_owner, old)) ||
-                   ((package || interface_edit || type_edit || class_edit) &&
+                   ((package || interface_edit || type_edit || class_edit ||
+                     verification) &&
                     !IsNameAvailable(scope, name, id)) ||
                    (!class_edit && (callable || parameter) &&
                     !ReachesScope(scope, visible_owner, old) &&
@@ -3144,9 +3291,9 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
                   !(component.is_named_port && special.count(id.data())))
                 other.insert(id.data());
               if (!resolved &&
-                  (class_edit || type_edit || interface_edit || module ||
-                   subroutine_edit || parameter || hierarchy || package ||
-                   hierarchical || (module_signal && !lexical) ||
+                  (verification || class_edit || type_edit || interface_edit ||
+                   module || subroutine_edit || parameter || hierarchy ||
+                   package || hierarchical || (module_signal && !lexical) ||
                    (lexical && ReachesScope(scope, owner, old)))) {
                 status = absl::FailedPreconditionError(
                     "An occurrence cannot be resolved");
@@ -3159,11 +3306,14 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
             } else if (replacement && id == name &&
                        ((lexical && ReachesScope(scope, visible_owner, name)) ||
                         (project_edit && !resolved && !lexical) ||
-                        ((callable || class_edit || parameter ||
+                        ((callable || class_edit || verification || parameter ||
                           (type_edit && !field)) &&
                          lexical &&
-                         targets.count(
-                             RenameTarget(LookupVisibleSymbol(scope, old, id)))))) {
+                         targets.count(RenameTarget(
+                             LookupVisibleSymbol(scope, old, id)))) ||
+                        (component.is_cover_cross_item &&
+                         info.metatype == SymbolMetaType::kCoverageItem &&
+                         owner.Parent() == &scope))) {
               status = absl::InvalidArgumentError(
                   "The new name would capture an existing reference");
             } else if ((hierarchy || package || interface_edit) && id == name &&
