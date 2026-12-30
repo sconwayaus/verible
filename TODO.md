@@ -64,7 +64,10 @@
 
     Integrated at `930d87dd` on `my_master`. All 85 local, 86 per project feature and 95 integrated test targets passed on Linux. Clang-format 19.1.7 and the JSON comparison checker passed. The integrated server returned the expected edits for 18 RV32I targets with unsaved buffers and alternate URI escaping. Each edited file parsed successfully. The three RAM parameters returned 3, 6 and 4 edits respectively from either the declaration or the override label, leaving ROM overrides intact.
 
-  - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
+  - [x] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
+
+    Added characterization tests at `c0706b84`, implemented on `lsp_type_rename` at `ccb016a9` and integrated into `my_master` at `0656c4d3`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-typedef-enum-literal-or-aggregate-field) requires a complete file list. It updates typedef references and casts, enum imports and re-exports, and typed field selectors and assignment-pattern keys. Ambiguous bindings and unresolved pattern destinations block affected renames. An explicit type can identify the destination in a call argument.
+
   - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
   - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
   - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
