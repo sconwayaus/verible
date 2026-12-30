@@ -969,6 +969,122 @@ TEST_F(RenameTest, UnsavedBuffersWithEquivalentUris) {
   EXPECT_TRUE(Rename(0, 21).changes.empty());
 }
 
+TEST_F(RenameTest, EnumLiteralAndTypedefAliases) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\nclient.sv\n", "verible.filelist");
+  const ScopedTestFile client(sources_dir,
+                              "module client; import p::IDLE;\n"
+                              "p::state_t x = IDLE;\n"
+                              "p::alias_t y = p::IDLE; endmodule\n",
+                              "client.sv");
+  const auto disk = verible::lsp::PathToLSPUri(client.filename());
+  Open(R"(package p;
+typedef enum {IDLE, BUSY} state_t;
+typedef state_t alias_t;
+endpackage
+module m; import p::*;
+alias_t a = IDLE;
+state_t b = state_t'(p::IDLE);
+endmodule
+module other; typedef enum {IDLE} state_t; state_t c = IDLE; endmodule
+)");
+  const auto literal = Rename(1, 14).changes;
+  ASSERT_EQ(literal.size(), 2u) << reason;
+  EXPECT_EQ(literal.at(uri).size(), 3u);
+  EXPECT_EQ(literal.at(disk).size(), 3u);
+  EXPECT_EQ(Rename(5, 12).changes, literal) << reason;
+  EXPECT_EQ(Rename(6, 24).changes, literal) << reason;
+  EXPECT_TRUE(Rename(1, 14, "BUSY").changes.empty());
+  EXPECT_TRUE(Rename(1, 14, "alias_t").changes.empty());
+
+  const auto type = Rename(1, 26).changes;
+  ASSERT_EQ(type.size(), 2u) << reason;
+  EXPECT_EQ(type.at(uri).size(), 4u);
+  EXPECT_EQ(type.at(disk).size(), 1u);
+  EXPECT_EQ(Rename(6, 12).changes, type) << reason;
+  const auto alias = Rename(2, 16).changes;
+  ASSERT_EQ(alias.size(), 2u) << reason;
+  EXPECT_EQ(alias.at(uri).size(), 2u);
+  EXPECT_EQ(alias.at(disk).size(), 1u);
+  EXPECT_EQ(Rename(5, 0).changes, alias) << reason;
+}
+
+TEST_F(RenameTest, AggregateSelectorsAndPatternKeys) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(module m;
+typedef struct packed {logic bit_a, bit_b;} first_t;
+typedef union packed {logic bit_a, bit_b;} second_t;
+typedef first_t alias_t;
+alias_t a = '{bit_a:1, bit_b:0};
+second_t b = '{bit_a:0};
+logic bit_a;
+initial begin
+  a.bit_a = b.bit_a;
+  a = '{bit_a:bit_a, default:0};
+end
+endmodule
+)");
+  const auto changes = Rename(1, 29).changes;
+  ASSERT_EQ(changes.size(), 1u) << reason;
+  const std::vector<verible::lsp::TextEdit> expected{
+      {{{1, 29}, {1, 34}}, "fresh"},
+      {{{4, 14}, {4, 19}}, "fresh"},
+      {{{8, 4}, {8, 9}}, "fresh"},
+      {{{9, 8}, {9, 13}}, "fresh"}};
+  EXPECT_EQ(changes.at(uri), nlohmann::json(expected));
+  EXPECT_EQ(Rename(8, 4).changes, changes) << reason;
+  EXPECT_EQ(Rename(9, 8).changes, changes) << reason;
+  EXPECT_TRUE(Rename(1, 29, "bit_b").changes.empty());
+  EXPECT_EQ(Rename(8, 14).changes[uri].size(), 3u) << reason;
+  EXPECT_EQ(Rename(9, 14).changes[uri].size(), 2u) << reason;
+}
+
+TEST_F(RenameTest, NestedPatternsAndUnknownReceivers) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string source = R"(package p;
+typedef struct packed {logic flag;} item_t;
+typedef struct packed {item_t item; logic flag;} outer_t;
+endpackage
+module m;
+p::outer_t x = '{item:'{flag:0}, flag:1};
+initial x.item = p::item_t'{flag:1};
+endmodule
+)";
+  Open(source);
+  const auto changes = Rename(1, 29).changes;
+  ASSERT_EQ(changes.size(), 1u) << reason;
+  EXPECT_EQ(changes.at(uri).size(), 3u);
+  EXPECT_EQ(Rename(5, 24).changes, changes) << reason;
+  EXPECT_EQ(Rename(6, 28).changes, changes) << reason;
+  EXPECT_EQ(Rename(2, 42).changes[uri].size(), 2u) << reason;
+  EXPECT_EQ(Rename(2, 31).changes[uri].size(), 3u) << reason;
+  EXPECT_EQ(Rename(6, 20).changes[uri].size(), 3u) << reason;
+  Open(source + "module bad; missing v = '{flag:0}; endmodule\n");
+  EXPECT_TRUE(Rename(1, 29).changes.empty());
+  EXPECT_TRUE(Rename(8, 26).changes.empty());
+  Open(source + "module bad; missing v; wire y = v.flag; endmodule\n");
+  EXPECT_TRUE(Rename(1, 29).changes.empty());
+}
+
+TEST_F(RenameTest, TypeRenameRequiresProjectAndRespectsImportCapture) {
+  const std::string source = R"(package p; typedef enum {RED} color_t; endpackage
+module m; import p::*; color_t c = RED; endmodule
+)";
+  Open(source);
+  EXPECT_TRUE(Rename(0, 25).changes.empty());
+  EXPECT_TRUE(Rename(0, 30).changes.empty());
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(source + "module n; import p::*; int taken; endmodule\n");
+  EXPECT_TRUE(Rename(0, 25, "taken").changes.empty());
+  Open(source + "module n; import p::*; int value = next_color; endmodule\n");
+  EXPECT_TRUE(Rename(0, 25, "next_color").changes.empty());
+  Open(source + "module n; import p::*; int taken; color_t t = RED; endmodule\n");
+  EXPECT_TRUE(Rename(0, 30, "taken").changes.empty());
+}
+
 TEST_F(RenameTest, StandaloneShadowing) {
   std::string source(
       "module m; initial begin\n"

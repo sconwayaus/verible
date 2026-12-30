@@ -2705,6 +2705,37 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameWithUnrelatedInstance) {
   for (const auto &edit : edits) EXPECT_EQ(edit["newText"], "stopped");
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameAggregatePatternKey) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string source =
+      "module m;\n"
+      "typedef struct packed {logic flag;} item_t;\n"
+      "item_t a = '{flag:1};\n"
+      "wire x = a.flag; endmodule\n";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri, source)));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {2, 13};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const verible::lsp::Range key{{2, 13}, {2, 17}};
+  EXPECT_EQ(json::parse(GetResponse())["result"], json(key));
+  verible::lsp::RenameParams params;
+  params.textDocument.uri = uri;
+  params.position = prepare.position;
+  params.newName = "valid";
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto response = json::parse(GetResponse());
+  const json expected = {
+      {uri, std::vector<verible::lsp::TextEdit>{
+                {{{1, 29}, {1, 33}}, "valid"}, {key, "valid"},
+                {{{3, 11}, {3, 15}}, "valid"}}}};
+  ASSERT_TRUE(response.contains("result")) << response;
+  EXPECT_EQ(response["result"]["changes"], expected) << response;
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortWithAmbiguousInstance) {
   const auto uri = PathToLSPUri(root_dir + "/core.sv");
   const auto top_uri = PathToLSPUri(root_dir + "/top.sv");
