@@ -76,7 +76,10 @@
 
     Added characterization tests at `2ad7ceda`, implemented on `lsp_verification_rename` at `4265446e` and integrated into `my_master` at `dd9703d0`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-assertions-coverage-items-and-constraints) requires a complete project file list. It updates properties, sequences, formal arguments, concurrent assertion labels, explicit coverage names and `binsof` references. Inline constraints rename together across a verified override family. Implicit coverpoint names, generated names, immediate assertion labels and out-of-line constraints remain unsupported.
 
-  - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+  - [x] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+
+    Added characterization tests at `239203d6`, implemented on `lsp_macro_rename` at `e563ceb2` and integrated into `my_master` at `1281ce62`. All 87 feature and 96 integrated test targets passed on Linux, including the preprocessor tests, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-macros-and-macro-arguments) processes the file list in order as one compilation unit and follows includes and unsaved buffers. Standalone rename uses open sources and resolved includes. Macro edits follow active definitions through conditional tests and `undef`. Formal parameters are scoped to one definition. Ambiguous bindings, token pasting, stringification and generated declarations can prevent rename.
+
   - [ ] [Stage 14](doc/refactoring-guide.md#stage-14-optional-file-moves) — Optional file moves (`lsp_rename_files`)
   - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
 
