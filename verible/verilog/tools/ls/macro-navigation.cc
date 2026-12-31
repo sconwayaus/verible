@@ -144,7 +144,7 @@ MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
   const std::string path = verible::lsp::LSPUriToPath(uri);
   const auto open = MacroIncludeOpener(
       symbol_table_handler_.ProjectForNavigation(), parsed_buffers_);
-  const std::string root = AbsoluteMacroPath(path).string();
+  const std::string root = AbsoluteMacroPath(path);
   if (const auto *tracker = parsed_buffers_.FindBufferTrackerOrNull(uri)) {
     if (const auto buffer = tracker->current()) {
       return ScanSource(uri, root, buffer->parser().Data(), open);

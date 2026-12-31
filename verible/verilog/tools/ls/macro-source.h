@@ -16,7 +16,7 @@
 #define VERIBLE_VERILOG_TOOLS_LS_MACRO_SOURCE_H_
 
 #include <filesystem>
-#include <string_view>
+#include <string>
 
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
 
@@ -25,7 +25,7 @@ namespace verilog {
 class BufferTrackerContainer;
 class VerilogProject;
 
-std::filesystem::path AbsoluteMacroPath(const std::filesystem::path &path);
+std::string AbsoluteMacroPath(const std::filesystem::path &path);
 VerilogPreprocess::MacroIncludeOpener MacroIncludeOpener(
     const VerilogProject *project, const BufferTrackerContainer &buffers);
 
