@@ -86,6 +86,8 @@
 
   - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
 
+    **Deferred.** Revisit after Stage 3 provides the shared code action filtering for naming suggestions.
+
 - [ ] Investigate Windows GitHub Actions compiler and linker warnings observed in the 18 December 2026 [CI run](https://github.com/sconwayaus/verible/actions/runs/50231530441).
 
   - Trace the MSVC C++ standard options in `.bazelrc` and the Bazel Windows toolchain. Resolve D9025, D9002, D9024 and D9027 by eliminating redundant or malformed `/std:c++20` arguments while verifying that both host tools and target code compile in C++20 mode.
