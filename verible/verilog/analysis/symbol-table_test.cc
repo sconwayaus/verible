@@ -523,6 +523,30 @@ TEST_F(BuildSymbolTableTest, ModuleDeclarationSingleEmpty) {
   }
 }
 
+TEST_F(BuildSymbolTableTest, MacroAndSignalHaveIndependentNames) {
+  for (const auto *source : {"`define WIDTH 8\nmodule m; logic WIDTH; assign "
+                             "WIDTH = `WIDTH; endmodule\n",
+                             "`define SIZE 8\nmodule m; logic WIDTH; assign "
+                             "WIDTH = `SIZE; endmodule\n"}) {
+    TestVerilogSourceFile src("m.sv", source);
+    ASSERT_TRUE(src.Parse().ok());
+    SymbolTable table(nullptr);
+    EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+    std::vector<absl::Status> diagnostics;
+    table.Resolve(&diagnostics);
+    EXPECT_EMPTY_STATUSES(diagnostics);
+    MUST_ASSIGN_LOOKUP_SYMBOL(module_node, table.Root(), "m");
+    MUST_ASSIGN_LOOKUP_SYMBOL(signal_node, module_node, "WIDTH");
+    EXPECT_EQ(signal_node_info.metatype,
+              SymbolMetaType::kDataNetVariableInstance);
+    ASSERT_EQ(module_node_info.local_references_to_bind.size(), 1);
+    EXPECT_EQ(module_node_info.local_references_to_bind.front()
+                  .components->Value()
+                  .resolved_symbol,
+              &signal_node);
+  }
+}
+
 TEST_F(BuildSymbolTableTest, ModuleDeclarationLocalNetsVariables) {
   TestVerilogSourceFile src("foobar.sv",
                             "module m;\n"

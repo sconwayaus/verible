@@ -568,6 +568,147 @@ class RenameTest : public SymbolTableHandlerTest {
   BufferTrackerContainer buffers;
 };
 
+TEST_F(RenameTest, MacroDefinitionLifetime) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  Open(
+      "`define WIDTH 8\n"
+      "module m; logic WIDTH;\n"
+      "localparam A = `WIDTH;\n"
+      "`ifdef WIDTH\n"
+      "localparam B = `WIDTH;\n"
+      "`endif\n"
+      "`undef WIDTH\n"
+      "`define WIDTH 16\n"
+      "localparam C = `WIDTH;\n"
+      "endmodule\n");
+  for (const int line : {0, 2, 3, 6}) {
+    const auto changes = Rename(line, line == 2 ? 16 : 8).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 5);
+    const int lines[] = {0, 2, 3, 4, 6};
+    const int columns[] = {8, 16, 7, 16, 7};
+    for (size_t i = 0; i < edits.size(); ++i) {
+      EXPECT_EQ(edits[i].range.start.line, lines[i]);
+      EXPECT_EQ(edits[i].range.start.character, columns[i]);
+      EXPECT_EQ(edits[i].range.end.character, columns[i] + 5);
+      EXPECT_EQ(edits[i].newText, "fresh");
+    }
+  }
+  const auto second = Rename(8, 16).changes;
+  ASSERT_EQ(second.size(), 1) << reason;
+  ASSERT_EQ(second.at(uri).size(), 2);
+  EXPECT_EQ(second.at(uri)[0]["range"]["start"]["line"], 7);
+  EXPECT_EQ(second.at(uri)[1]["range"]["start"]["line"], 8);
+}
+
+TEST_F(RenameTest, MacroArgumentScope) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  Open(
+      "`define SUM(x,y=1) ((x) + y + x) /* x */\n"
+      "`define OTHER(x) x\n"
+      "module m; logic x; assign x = `SUM(x,2); endmodule\n");
+  for (int column : {12, 21}) {
+    const auto changes = Rename(0, column).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 3);
+    const int columns[] = {12, 21, 30};
+    for (size_t i = 0; i < edits.size(); ++i) {
+      EXPECT_EQ(edits[i].range.start.line, 0);
+      EXPECT_EQ(edits[i].range.start.character, columns[i]);
+      EXPECT_EQ(edits[i].range.end.character, columns[i] + 1);
+      EXPECT_EQ(edits[i].newText, "fresh");
+    }
+  }
+  EXPECT_TRUE(Rename(0, 12, "y").changes.empty());
+}
+
+TEST_F(RenameTest, MacroHeaderAndClosedConsumer) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile header(sources_dir, "`define WIDTH 8\n", "defs.svh");
+  const ScopedTestFile caller(
+      sources_dir,
+      "`include \"defs.svh\"\n"
+      "module caller; localparam B = `WIDTH; endmodule\n",
+      "caller.sv");
+  Open("`include \"defs.svh\"\nmodule m; localparam A = `WIDTH; endmodule\n");
+  const auto changes = Rename(1, 26).changes;
+  ASSERT_EQ(changes.size(), 3) << reason;
+  for (const auto &[path, column] : std::map<std::string, int>{
+           {uri, 26},
+           {verible::lsp::PathToLSPUri(header.filename()), 8},
+           {verible::lsp::PathToLSPUri(caller.filename()), 31}}) {
+    ASSERT_EQ(changes.at(path).size(), 1);
+    const auto edit = changes.at(path).front().get<verible::lsp::TextEdit>();
+    EXPECT_EQ(edit.range.start.line, column == 8 ? 0 : 1);
+    EXPECT_EQ(edit.range.start.character, column);
+    EXPECT_EQ(edit.range.end.character, column + 5);
+    EXPECT_EQ(edit.newText, "fresh");
+  }
+}
+
+TEST_F(RenameTest, RejectUnsafeMacroRenames) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  for (const auto *body : {"x``_suffix", "`\"x`\"", "x + fresh"}) {
+    Open(std::string("`define F(x) ") + body + "\nmodule m; endmodule\n");
+    EXPECT_TRUE(Rename(0, 10).changes.empty());
+    EXPECT_FALSE(reason.empty());
+  }
+  Open("`define F 1\n`define G 2\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8, "G").changes.empty());
+}
+
+TEST_F(RenameTest, MacroFileListOrderAndRecheck) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "z.sv\nm.sv\n", "verible.filelist");
+  const ScopedTestFile first(sources_dir, "`define WIDTH 8\n", "z.sv");
+  Open("module m; localparam A = `WIDTH; endmodule\n");
+  const auto changes = Rename(0, 26).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(first.filename())).size(), 1);
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 26};
+  ASSERT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  ASSERT_TRUE(
+      verible::file::SetContents(first.filename(), "`undef WIDTH\n").ok());
+  EXPECT_TRUE(Rename(0, 26).changes.empty());
+  EXPECT_FALSE(reason.empty());
+}
+
+TEST_F(RenameTest, MacroSharedHeaderRequiresOneBinding) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "localparam A = `WIDTH;\n",
+                              "use.svh");
+  Open(
+      "`define WIDTH 8\n"
+      "module m;\n`include \"use.svh\"\nendmodule\n"
+      "`undef WIDTH\n`define WIDTH 16\n"
+      "module n;\n`include \"use.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+  EXPECT_FALSE(reason.empty());
+  EXPECT_TRUE(Rename(5, 8).changes.empty());
+}
+
+TEST_F(RenameTest, MacroStandaloneAndCapture) {
+  Open("`define F(x) x + 1\nmodule m; localparam A = `F(2); endmodule\n");
+  ASSERT_EQ(Rename(1, 26).changes.at(uri).size(), 2);
+  ASSERT_EQ(Rename(0, 13).changes.at(uri).size(), 2);
+  Open("`define F 1\n`ifdef fresh\n`define G 3\n`endif\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+  Open("`define F 1\n`include \"missing.svh\"\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+}
+
 TEST_F(RenameTest, ExplicitDeclarationAndPortLabel) {
   const verible::file::testing::ScopedTestFile list(
       sources_dir, "m.sv\ncaller.sv\n", "verible.filelist");
