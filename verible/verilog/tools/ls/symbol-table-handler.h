@@ -16,6 +16,7 @@
 #ifndef VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 #define VERILOG_TOOLS_LS_SYMBOL_TABLE_HANDLER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -35,6 +36,7 @@
 #include "verible/common/text/token-info.h"
 #include "verible/verilog/analysis/symbol-table.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
+#include "verible/verilog/analysis/verilog-filelist.h"
 #include "verible/verilog/analysis/verilog-project.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
 
@@ -79,6 +81,11 @@ class ProjectSnapshot {
   const std::unique_ptr<VerilogProject> project_;
   bool complete_filelist_ = false;
   bool missing_files_ = false;
+  // The project map is sorted by path, but macro bindings depend on list order.
+  std::vector<std::string> compilation_order_;
+  FileList::PreprocessingInfo preprocessing_;
+  std::string filelist_path_;
+  std::optional<std::string> filelist_content_;
   SymbolTable table_;
 };
 
@@ -212,6 +219,14 @@ class SymbolTableHandler {
     verible::lsp::Range range;
     verible::lsp::WorkspaceEdit edit;
   };
+  static verible::lsp::Position PositionAtOffset(
+      const verible::TextStructureView &text, size_t offset);
+  absl::StatusOr<RenamePlan> PlanMacroRename(
+      const ProjectSnapshot &snapshot,
+      const verible::lsp::TextDocumentPositionParams &params,
+      const BufferTrackerContainer &buffers,
+      std::optional<std::string_view> replacement);
+
   // Preparation and execution independently validate the current selection.
   absl::StatusOr<RenamePlan> PlanRename(
       const verible::lsp::TextDocumentPositionParams &params,
@@ -252,6 +267,8 @@ class SymbolTableHandler {
   // Recheck search-path fallbacks even when the file list itself is unchanged.
   bool filelist_needs_recheck_ = false;
   bool filelist_has_missing_entries_ = false;
+  std::vector<std::string> compilation_order_;
+  FileList::PreprocessingInfo preprocessing_;
   std::set<std::string> listed_files_;
   std::set<std::string> open_files_;
   uint64_t project_revision_ = 0;

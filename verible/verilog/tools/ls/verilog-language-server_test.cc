@@ -3510,6 +3510,37 @@ std::string PrepareRenameRequest(
                   {"params", params}};
   return request.dump();
 }
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameMacroAtInvocation) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(uri,
+                     "`define WIDTH 8\n"
+                     "module m; localparam A = `WIDTH; endmodule\n")));
+  GetResponse();
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 27};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  const auto range = json::parse(GetResponse())["result"];
+  ASSERT_TRUE(range.is_object()) << range;
+  EXPECT_EQ(range["start"]["character"], 26);
+  EXPECT_EQ(range["end"]["character"], 31);
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  rename.newName = "SIZE";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const auto edits = response["result"]["changes"][uri];
+  ASSERT_EQ(edits.size(), 2);
+  EXPECT_EQ(edits[0]["range"]["start"]["character"], 8);
+  EXPECT_EQ(edits[1]["range"], range);
+  EXPECT_EQ(edits[1]["newText"], "SIZE");
+}
+
 // Runs tests for textDocument/rangeFormatting requests
 TEST_F(VerilogLanguageServerSymbolTableTest,
        PrepareRenameReturnsRangeOfEditableSymbol) {
