@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -201,7 +202,8 @@ SymbolTableHandler::PlanMacroRename(
                      std::string(file->GetContent())});
   }
   const auto open = MacroIncludeOpener(&project, buffers);
-  std::vector<VerilogPreprocessData> scans;
+  // Appending a scan must not copy earlier results that own included text.
+  std::deque<VerilogPreprocessData> scans;
   MacroEdits edits;
   const auto scan =
       [&](const std::vector<VerilogPreprocess::MacroInclude> &files) {
