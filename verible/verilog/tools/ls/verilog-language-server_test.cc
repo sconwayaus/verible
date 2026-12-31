@@ -2731,6 +2731,10 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenameMacroAtInvocation) {
   verible::lsp::RenameParams rename;
   rename.textDocument.uri = uri;
   rename.position = prepare.position;
+  rename.newName = "ifdef";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto rejected = json::parse(GetResponse());
+  EXPECT_TRUE(rejected.contains("error")) << rejected;
   rename.newName = "SIZE";
   ASSERT_OK(SendRequest(RenameRequest(rename)));
   const auto response = json::parse(GetResponse());
