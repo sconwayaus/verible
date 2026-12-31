@@ -2,15 +2,17 @@
 
 ## Review findings from `my_master` at `87297b0c`
 
-- [ ] **High** — Fix adjacent format specifiers in `numeric-format-string-style`. Add a regression test that leaves `$display("0x%0h%0d", a, b);` unchanged. The current autofix removes `0h` from the first specifier and produces `"0x%%0d"`. Only look for radix prefixes in literal text between specifiers.
+- [x] **High** — `numeric-format-string-style` checks radix prefixes only in literal text between specifiers. The regression covers `$display("0x%0h%0d", a, b);` and preserves both specifiers. Fixed on `numeric_format_string_autofix` at `426257d8`.
 
-- [ ] **High** — Prevent partial local variable renames involving escaped identifiers. In `initial begin int abc; \abc  = 1; end`, renaming `abc` to `renamed` leaves the escaped use unresolved. Apply the project rename checks to local scopes and test escaped spellings of both the old and proposed names.
+- [x] **High** — Local variable rename rejects escaped spellings of the old or proposed name in scope. Both `prepareRename` and `rename` reject the declaration in `initial begin int abc; \abc  = 1; end`. Fixed on `lsp_local_rename` at `53f0a8cb`.
 
-- [ ] **High** — Handle macro parameters that share a spelling with SystemVerilog keywords. Renaming `type` to `xyz` in `` `define DOUBLE(type) ((type)+(type)) `` currently changes only the header. Test that all three occurrences change together or the server declines the rename.
+- [x] **High** — Renaming `type` to `xyz` in `` `define DOUBLE(type) ((type)+(type)) `` changes all three occurrences from any of the three positions. Fixed on `lsp_macro_rename` at `bc63935b`.
 
-- [ ] **High** — Reject macro names reserved for compiler directives. Add rename tests that reject replacing `WIDTH` with `ifdef`, `timescale`, `undef` or `default_nettype` and accept an ordinary name such as `SIZE`.
+- [x] **High** — Macro rename rejects compiler directive names. Tests reject replacing `WIDTH` with `ifdef`, `timescale`, `undef` or `default_nettype` and accept `SIZE`. Fixed on `lsp_macro_rename` at `bc63935b`.
 
-- [ ] **Medium** — Make `default-nettype` check the effective value before the first module, class or interface. Require the exact spelling `none`. Test that `` `default_nettype none `` followed by `` `default_nettype wire `` triggers a diagnostic and that the reverse order passes.
+- [x] **Medium** — `default-nettype` requires the exact spelling `none` at the first module, class or interface. Tests cover both directive orders and the effect of `` `resetall ``. Fixed on `default_nettype` at `e1ffb8fb`.
+
+The four feature branches were merged into `my_master` at `a2c3c762`. All 487 integrated Bazel test targets passed across analysis, lint, language server, LSP and preprocessing. The JSON comparison check passed and both generated lint descriptions were verified.
 
 ## Project backlog
 
