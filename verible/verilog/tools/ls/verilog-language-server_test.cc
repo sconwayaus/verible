@@ -4171,6 +4171,27 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   }
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, RejectsEscapedLocalUse) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  ASSERT_OK(SendRequest(DidOpenRequest(
+      uri, "module m; initial begin\nint abc; \\abc  = 1; end endmodule\n")));
+  CheckNoSyntaxErrors(GetResponse());
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 4};
+  ASSERT_OK(SendRequest(PrepareRenameRequest(prepare)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].is_null());
+
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = prepare.position;
+  rename.newName = "renamed";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto response = json::parse(GetResponse());
+  EXPECT_FALSE(response.contains("result"));
+  EXPECT_EQ(response["error"]["code"], -32803);
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
   // Create sample file and make sure diagnostics do not have errors
   std::string file_uri =

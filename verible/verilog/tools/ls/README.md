@@ -68,9 +68,10 @@ them, particularly for implicit port connections.
 
 Choose a different ordinary identifier. Keywords, conflicting declarations,
 changes that would hide or capture a reference, and incomplete local bindings
-can cause the server to refuse the rename. Escaped names and
-locals whose scope contains macro calls or conditional compilation are
-unsupported. Comments, strings and paths stay unchanged. If a file changes
+can cause the server to refuse the rename. The server rejects escaped
+spellings of either the old or proposed name in the local scope. Locals
+whose scope contains macro calls or conditional compilation are unsupported.
+Comments, strings and paths stay unchanged. If a file changes
 while the server prepares edits, retry the command on the current buffer.
 
 ### Renaming an instance, named block or genvar
