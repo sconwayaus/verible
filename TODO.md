@@ -1,5 +1,19 @@
 # Project tasks
 
+## Review findings from `my_master` at `87297b0c`
+
+- [ ] **High** — Fix adjacent format specifiers in `numeric-format-string-style`. Add a regression test that leaves `$display("0x%0h%0d", a, b);` unchanged. The current autofix removes `0h` from the first specifier and produces `"0x%%0d"`. Only look for radix prefixes in literal text between specifiers.
+
+- [ ] **High** — Prevent partial local variable renames involving escaped identifiers. In `initial begin int abc; \abc  = 1; end`, renaming `abc` to `renamed` leaves the escaped use unresolved. Apply the project rename checks to local scopes and test escaped spellings of both the old and proposed names.
+
+- [ ] **High** — Handle macro parameters that share a spelling with SystemVerilog keywords. Renaming `type` to `xyz` in `` `define DOUBLE(type) ((type)+(type)) `` currently changes only the header. Test that all three occurrences change together or the server declines the rename.
+
+- [ ] **High** — Reject macro names reserved for compiler directives. Add rename tests that reject replacing `WIDTH` with `ifdef`, `timescale`, `undef` or `default_nettype` and accept an ordinary name such as `SIZE`.
+
+- [ ] **Medium** — Make `default-nettype` check the effective value before the first module, class or interface. Require the exact spelling `none`. Test that `` `default_nettype none `` followed by `` `default_nettype wire `` triggers a diagnostic and that the reverse order passes.
+
+## Project backlog
+
 - [ ] Implement [SystemVerilog rename refactoring](doc/refactoring-guide.md) in the language server. Follow the guide’s branch dependencies and verification steps.
 
   - [x] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
