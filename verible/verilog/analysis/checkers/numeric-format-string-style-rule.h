@@ -41,7 +41,8 @@ class NumericFormatStringStyleRule : public verible::TokenStreamLintRule {
   verible::LintRuleStatus Report() const final;
 
  private:
-  void CheckAndReportViolation(const verible::TokenInfo &token, size_t position,
+  void CheckAndReportViolation(const verible::TokenInfo &token,
+                               size_t literal_start, size_t position,
                                size_t length, char radix);
 
   std::set<verible::LintViolation> violations_;
