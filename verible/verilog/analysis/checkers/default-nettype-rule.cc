@@ -36,7 +36,7 @@ using verible::TokenInfo;
 VERILOG_REGISTER_LINT_RULE(DefaultNetTypeRule);
 
 static constexpr std::string_view kMessage =
-    "`default_nettype none should be present before the first module, class or "
+    "`default_nettype none should be in effect at the first module, class or "
     "interface.";
 
 static constexpr std::string_view kAutofixMessage = "Add `default_nettype none";
@@ -46,14 +46,16 @@ const LintRuleDescriptor &DefaultNetTypeRule::GetDescriptor() {
       .name = "default-nettype",
       .topic = "default-nettype",
       .desc =
-          "Checks that '`default_nettype none' directive is present before the "
-          "first module, class or interface.",
+          "Checks that the effective default net type is 'none' at the first "
+          "module, class or interface. The last `default_nettype directive "
+          "before it takes precedence, and `resetall restores the default.",
   };
   return d;
 }
 
 void DefaultNetTypeRule::HandleToken(const TokenInfo &token) {
-  // Ignore all white space and comments
+  if (complete_) return;
+
   switch (token.token_enum()) {
     case TK_NEWLINE:
     case TK_SPACE:
@@ -64,62 +66,47 @@ void DefaultNetTypeRule::HandleToken(const TokenInfo &token) {
       break;
   }
 
-  // Responds to a token by updating the state of the analysis.
-  switch (state_) {
-    case State::kComplete: {
-      // Do nothing
+  if (first_token_ == nullptr) first_token_ = &token;
+
+  switch (token.token_enum()) {
+    case DR_default_nettype:
+      expecting_value_ = true;
       return;
-    }
-    case State::kStart: {
-      // Record the first token to be used to insert an autofix
-      first_token_ = &token;
-
-      state_ = State::kSearch;
-      // fall-through to State::kSearch
-    }
-    case State::kSearch: {
-      switch (token.token_enum()) {
-        case DR_default_nettype: {
-          default_nettype_token_ = &token;
-          state_ = State::kSearchDefaultNettypeValue;
-          break;
-        }
-        case TK_module:
-        case TK_class:
-        case TK_interface: {
-          if (!found_default_nettype_) {
-            std::vector<AutoFix> autofixes{
-                AutoFix(kAutofixMessage,
-                        {*first_token_, absl::StrCat("`default_nettype none\n",
-                                                     first_token_->text())})};
-
-            violations_.insert(LintViolation(token, kMessage, autofixes));
-          }
-          state_ = State::kComplete;
-          break;
-        }
-        default: {
-          break;
-        }
-      }
+    case DR_resetall:
+      // An inserted directive must follow the reset to take effect.
+      first_token_ = nullptr;
+      nettype_value_ = nullptr;
+      expecting_value_ = false;
+      return;
+    case TK_module:
+    case TK_class:
+    case TK_interface:
+      complete_ = true;
       break;
-    }
-    case State::kSearchDefaultNettypeValue: {
-      found_default_nettype_ = true;
-      if (token.token_enum() != SymbolIdentifier) {
-        std::vector<AutoFix> autofixes{
-            AutoFix(kAutofixMessage, {
-                                         {token, absl::StrCat("none")},
-                                     })};
-
-        violations_.insert(LintViolation(token, kMessage, autofixes));
+    default:
+      if (expecting_value_) {
+        nettype_value_ = &token;
+        expecting_value_ = false;
       }
-      state_ = State::kComplete;
-      break;
-    }
-    default: {
-    }
-  }  // switch (state_)
+      return;
+  }
+
+  if (expecting_value_) {
+    // A missing argument must never cause the declaration to be replaced.
+    violations_.insert(LintViolation(token, kMessage));
+  } else if (nettype_value_ == nullptr) {
+    violations_.insert(LintViolation(
+        token, kMessage,
+        std::vector<AutoFix>{AutoFix(
+            kAutofixMessage,
+            {*first_token_,
+             absl::StrCat("`default_nettype none\n", first_token_->text())})}));
+  } else if (nettype_value_->text() != "none") {
+    violations_.insert(LintViolation(
+        *nettype_value_, kMessage,
+        std::vector<AutoFix>{AutoFix("Replace default net type with none",
+                                     {*nettype_value_, "none"})}));
+  }
 }
 
 LintRuleStatus DefaultNetTypeRule::Report() const {
