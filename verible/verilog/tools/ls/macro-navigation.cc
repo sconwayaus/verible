@@ -142,8 +142,7 @@ VerilogPreprocessData VerilogLanguageServer::ScanMacros(
 
   VerilogPreprocess scanner(
       {.filter_branches = true, .collect_macro_bindings = true});
-  return scanner.ScanMacroBindings(stream, AbsoluteMacroPath(path).string(),
-                                   open);
+  return scanner.ScanMacroBindings(stream, AbsoluteMacroPath(path), open);
 }
 
 MacroNavigation VerilogLanguageServer::ScanMacroNavigation(

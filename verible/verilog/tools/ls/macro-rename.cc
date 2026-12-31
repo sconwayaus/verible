@@ -45,13 +45,13 @@
 
 namespace verilog {
 
-std::filesystem::path AbsoluteMacroPath(
-    const std::filesystem::path &candidate) {
+std::string AbsoluteMacroPath(const std::filesystem::path &candidate) {
   namespace fs = std::filesystem;
-  if (candidate.empty()) return fs::path();
+  if (candidate.empty()) return {};
   std::error_code error;
   auto absolute = fs::absolute(candidate, error);
-  return error ? fs::path() : absolute.lexically_normal();
+  // Match the forward slashes in paths decoded from editor file URIs.
+  return error ? std::string() : absolute.lexically_normal().generic_string();
 }
 
 VerilogPreprocess::MacroIncludeOpener MacroIncludeOpener(
@@ -61,7 +61,7 @@ VerilogPreprocess::MacroIncludeOpener MacroIncludeOpener(
              -> std::optional<VerilogPreprocess::MacroInclude> {
     const auto read = [&](const fs::path &candidate)
         -> std::optional<VerilogPreprocess::MacroInclude> {
-      const std::string resolved = AbsoluteMacroPath(candidate).string();
+      const std::string resolved = AbsoluteMacroPath(candidate);
       if (resolved.empty()) return std::nullopt;
       if (const auto *tracker = buffers.FindBufferTrackerForPath(resolved)) {
         if (const auto buffer = tracker->current()) {
@@ -177,8 +177,7 @@ SymbolTableHandler::PlanMacroRename(
   using verible::lsp::LSPUriToPath;
   using verible::lsp::PathToLSPUri;
   const auto &project = snapshot.project();
-  const auto path =
-      AbsoluteMacroPath(LSPUriToPath(params.textDocument.uri)).string();
+  const auto path = AbsoluteMacroPath(LSPUriToPath(params.textDocument.uri));
   if (path.empty() ||
       (!snapshot.filelist_path_.empty() && !snapshot.complete_filelist_)) {
     return absl::FailedPreconditionError(
@@ -198,7 +197,7 @@ SymbolTableHandler::PlanMacroRename(
     const auto *file = project.LookupRegisteredFile(key);
     if (!file || !file->GetTextStructure())
       return absl::FailedPreconditionError("Cannot read a listed macro source");
-    roots.push_back({AbsoluteMacroPath(file->ResolvedPath()).string(),
+    roots.push_back({AbsoluteMacroPath(file->ResolvedPath()),
                      std::string(file->GetContent())});
   }
   const auto open = MacroIncludeOpener(&project, buffers);
@@ -227,7 +226,7 @@ SymbolTableHandler::PlanMacroRename(
   bool complete = true;
   buffers.ForEachOpenBuffer([&](const std::string &uri,
                                 const BufferTracker *tracker) {
-    const auto root = AbsoluteMacroPath(LSPUriToPath(uri)).string();
+    const auto root = AbsoluteMacroPath(LSPUriToPath(uri));
     if (!complete || edits.contents.count(root)) return;
     const auto buffer = tracker->current();
     complete = buffer && !root.empty() &&
