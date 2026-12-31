@@ -9,7 +9,8 @@ Extend the existing `textDocument/prepareRename` and `textDocument/rename` handl
 
 ## Working on one stage
 
-1. Pick the first ready, unchecked stage in the recommended order. Work on one feature
+1. Pick the first ready, unchecked stage in the recommended order. Skip stages marked
+   deferred in [TODO.md](../TODO.md). Work on one feature
    branch per session. Use the listed base and additional merges for each stage. For example, stage 4 can proceed after stage 2 without stage 3.
 2. Check that the prerequisite commits are available and that planned prerequisite
    stages have passed their completion checks. Create the branch from its listed
@@ -229,6 +230,9 @@ Show filename-rule implications separately. Offer a reviewed file move only with
 Preview the move and all path edits together. Test successful application in a temporary project. Cancellation, unresolved build references and unsupported clients must leave files in place.
 
 ### Stage 15 Additional naming suggestions
+
+**Deferred.** Stage 15 depends on the code action filtering planned for Stage 3,
+which is also deferred.
 
 Create `lsp_symbol_suggestions` from `lsp_rename_suggestions`. Also merge `lsp_parameter_rename`, `lsp_interface_rename`, `lsp_type_rename`, `interface_name_style_regex`, `parameter_type_name_style_regex`, `enum_name_declaration_style`, `struct_union_name_style_regex`.
 

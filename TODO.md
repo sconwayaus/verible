@@ -1,5 +1,21 @@
 # Project tasks
 
+## Review findings from `my_master` at `87297b0c`
+
+- [x] **High** — `numeric-format-string-style` checks radix prefixes only in literal text between specifiers. The regression covers `$display("0x%0h%0d", a, b);` and preserves both specifiers. Fixed on `numeric_format_string_autofix` at `426257d8`.
+
+- [x] **High** — Local variable rename rejects escaped spellings of the old or proposed name in scope. Both `prepareRename` and `rename` reject the declaration in `initial begin int abc; \abc  = 1; end`. Fixed on `lsp_local_rename` at `53f0a8cb`.
+
+- [x] **High** — Renaming `type` to `xyz` in `` `define DOUBLE(type) ((type)+(type)) `` changes all three occurrences from any of the three positions. Fixed on `lsp_macro_rename` at `bc63935b`.
+
+- [x] **High** — Macro rename rejects compiler directive names. Tests reject replacing `WIDTH` with `ifdef`, `timescale`, `undef` or `default_nettype` and accept `SIZE`. Fixed on `lsp_macro_rename` at `bc63935b`.
+
+- [x] **Medium** — `default-nettype` requires the exact spelling `none` at the first module, class or interface. Tests cover both directive orders and the effect of `` `resetall ``. Fixed on `default_nettype` at `e1ffb8fb`.
+
+The four feature branches were merged into `my_master` at `a2c3c762`. All 487 integrated Bazel test targets passed across analysis, lint, language server, LSP and preprocessing. The JSON comparison check passed and both generated lint descriptions were verified.
+
+## Project backlog
+
 - [ ] Implement [SystemVerilog rename refactoring](doc/refactoring-guide.md) in the language server. Follow the guide’s branch dependencies and verification steps.
 
   - [x] [Stage 1](doc/refactoring-guide.md#stage-1-local-variables-and-shared-rename-planning) — Local variables and shared rename planning (`lsp_local_rename`)
@@ -64,12 +80,29 @@
 
     Integrated at `930d87dd` on `my_master`. All 85 local, 86 per project feature and 95 integrated test targets passed on Linux. Clang-format 19.1.7 and the JSON comparison checker passed. The integrated server returned the expected edits for 18 RV32I targets with unsaved buffers and alternate URI escaping. Each edited file parsed successfully. The three RAM parameters returned 3, 6 and 4 edits respectively from either the declaration or the override label, leaving ROM overrides intact.
 
-  - [ ] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
-  - [ ] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
-  - [ ] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
-  - [ ] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+  - [x] [Stage 10](doc/refactoring-guide.md#stage-10-typedefs-enums-and-aggregate-members) — Typedefs, enums and aggregate members (`lsp_type_rename`)
+
+    Added characterization tests at `c0706b84`, implemented on `lsp_type_rename` at `ccb016a9` and integrated into `my_master` at `0656c4d3`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-typedef-enum-literal-or-aggregate-field) requires a complete file list. It updates typedef references and casts, enum imports and re-exports, and typed field selectors and assignment-pattern keys. Ambiguous bindings and unresolved pattern destinations block affected renames. An explicit type can identify the destination in a call argument.
+
+  - [x] [Stage 11](doc/refactoring-guide.md#stage-11-classes-fields-and-methods) — Classes, fields and methods (`lsp_class_rename`)
+
+    Added characterization tests at `39c9d249`, implemented on `lsp_class_rename` at `5c70d9f1` and integrated into `my_master` at `d1ea0840`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-a-class-field-method-or-method-argument) requires a complete file list. It links forward declarations, extern methods, constructors, inherited members and typed callers. Virtual method names remain unsupported. Formal arguments can be renamed across a verified override family. UVM factory strings require separate review.
+
+  - [x] [Stage 12](doc/refactoring-guide.md#stage-12-assertions-coverage-and-constraints) — Assertions, coverage and constraints (`lsp_verification_rename`)
+
+    Added characterization tests at `2ad7ceda`, implemented on `lsp_verification_rename` at `4265446e` and integrated into `my_master` at `dd9703d0`. All 86 feature and 95 integrated test targets passed on Linux, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-assertions-coverage-items-and-constraints) requires a complete project file list. It updates properties, sequences, formal arguments, concurrent assertion labels, explicit coverage names and `binsof` references. Inline constraints rename together across a verified override family. Implicit coverpoint names, generated names, immediate assertion labels and out-of-line constraints remain unsupported.
+
+  - [x] [Stage 13](doc/refactoring-guide.md#stage-13-macros-and-macro-arguments) — Macros and macro arguments (`lsp_macro_rename`)
+
+    Added characterization tests at `239203d6`, implemented on `lsp_macro_rename` at `e563ceb2` and integrated into `my_master` at `1281ce62`. All 87 feature and 96 integrated test targets passed on Linux, including the preprocessor tests, along with the JSON comparison check. The [language server](verible/verilog/tools/ls/README.md#renaming-macros-and-macro-arguments) processes the file list in order as one compilation unit and follows includes and unsaved buffers. Standalone rename uses open sources and resolved includes. Macro edits follow active definitions through conditional tests and `undef`. Formal parameters are scoped to one definition. Ambiguous bindings, token pasting, stringification and generated declarations can prevent rename.
+
   - [ ] [Stage 14](doc/refactoring-guide.md#stage-14-optional-file-moves) — Optional file moves (`lsp_rename_files`)
+
+    Deferred. The worktree at `/tmp/verible-rename-files` contains the prerequisite merge `f03675f3` and an uncommitted fix for a duplicate declaration. The filtered rename tests passed in both LS test targets. File moves remain unimplemented. Confirm the editor workflow, supported build references and filename conventions before resuming.
+
   - [ ] [Stage 15](doc/refactoring-guide.md#stage-15-additional-naming-suggestions) — Additional naming suggestions (`lsp_symbol_suggestions`)
+
+    **Deferred.** Revisit after Stage 3 provides the shared code action filtering for naming suggestions.
 
 - [ ] Investigate Windows GitHub Actions compiler and linker warnings observed in the 18 December 2026 [CI run](https://github.com/sconwayaus/verible/actions/runs/50231530441).
 
@@ -332,6 +365,7 @@
 
   - [x] `format_paren_spacing`: implement the five independent parenthesis spacing flags. All 25 requested Bazel test targets passed, and all 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with the new settings.
   - [x] `format_declaration_columns`: implemented semantic declaration columns on `4a8e8bd5`, based on `format_tab_stops`. All 25 requested Bazel test targets passed. All 26 valid corpus files reproduced the default baseline and passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes, with independent field controls and inherited-name alignment.
+    - [x] Align names across inline attributes on `153856d7`, merged into `my_master` at `52a805fa`. With four-space tab stops, the RAM example aligns all five names in column 33. All 25 formatter tests passed on both branches. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotence checks in both column modes, including with tabs on `my_master`.
   - [x] `format_modport_lists`: implemented opt-in modport expansion and alignment on `66bb1439`, based on `format_declaration_columns`. All 25 requested Bazel test targets passed, all 26 valid corpus files matched the default baseline, and the interface corpus passed syntax, raw-token equivalence and idempotency checks in exact-column and tab-stop modes.
   - [x] `format_section_spacing`: implemented seven independent opt-in section spacing flags on `fe0d065e`, based on `master`. All 25 requested Bazel test targets passed. All 26 valid corpus files matched the default baseline and passed syntax, raw-token equivalence and idempotency checks with each flag individually and all seven enabled together.
 
