@@ -2209,6 +2209,8 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
           item.token_enum() == MacroCallId ||
           item.token_enum() == MacroIdentifier ||
           item.token_enum() == MacroArg || item.token_enum() == PP_include ||
+          (item.token_enum() == EscapedIdentifier &&
+           (item.text().substr(1) == old || item.text().substr(1) == name)) ||
           (item.text() == old && !bound.count(item.text().data()) &&
            !other.count(item.text().data()))) {
         return absl::FailedPreconditionError(

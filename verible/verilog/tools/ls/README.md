@@ -68,7 +68,8 @@ them, particularly for implicit port connections.
 
 Choose a different ordinary identifier. Keywords, conflicting declarations,
 changes that would hide or capture a reference, and incomplete local bindings
-can cause the server to refuse the rename. Formal arguments, escaped names
+can cause the server to refuse the rename. An escaped spelling of either the
+old or proposed name in the local scope blocks the rename. Formal arguments
 and locals whose scope contains macro calls or conditional compilation are
 unsupported. Comments, strings and paths stay unchanged. If a file changes
 while the server prepares edits, retry the command on the current buffer.

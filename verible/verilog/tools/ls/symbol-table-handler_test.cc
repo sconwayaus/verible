@@ -685,6 +685,24 @@ TEST_F(RenameTest, RejectsInvalidNamesAndCaptureInBothDirections) {
   EXPECT_EQ(Rename(1, 4, "new_x").changes[uri].size(), 2);
 }
 
+TEST_F(RenameTest, RejectsEscapedLocalNames) {
+  Open(R"(module m; initial begin
+int abc; \abc  = 1; end endmodule
+)");
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {1, 4};
+  EXPECT_FALSE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  EXPECT_TRUE(Rename(1, 4, "renamed").changes.empty());
+
+  Open(R"(module m; initial begin
+int abc; abc = \renamed ; end endmodule
+)");
+  EXPECT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  EXPECT_TRUE(Rename(1, 4, "renamed").changes.empty());
+  EXPECT_EQ(Rename(1, 4, "other").changes[uri].size(), 2);
+}
+
 TEST_F(RenameTest, FunctionsTasksAndLoops) {
   Open(
       "module m;\n"
