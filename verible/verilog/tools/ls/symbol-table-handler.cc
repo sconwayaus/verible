@@ -3240,117 +3240,117 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
       if (ref.Empty()) continue;
       bool uses_target = false;
       bool incomplete = false;
-      verible::ApplyPreOrder(
-          *ref.components, [&](const ReferenceComponentNode &node) {
-            const auto &component = node.Value();
-            const auto id = component.identifier;
-            const auto *resolved = RenameTarget(component.resolved_symbol);
-            const bool lexical =
-                component.ref_type == ReferenceType::kUnqualified ||
-                (component.ref_type == ReferenceType::kPatternKey && resolved &&
-                 resolved->Parent() &&
-                 resolved->Parent()->Value().metatype != SymbolMetaType::kStruct &&
-                 resolved->Parent()->Value().metatype != SymbolMetaType::kUnion);
-            if (parameter && component.is_named_parameter &&
-                (!resolved ||
-                 (resolved == target && !IsValidParameterOverride(node)))) {
-              status = absl::FailedPreconditionError(
-                  "Invalid or ambiguous parameter override");
-              return;
-            }
-            // A lexical lookup can find a local value where the syntax
-            // requires a design unit. Do not silently skip that caller.
-            if ((module || info.metatype == SymbolMetaType::kInterface) &&
-                ((component.is_bind_reference && !resolved) ||
-                 (id == old && resolved != target &&
-                  (component.is_instantiation_type ||
-                   component.is_bind_reference)))) {
-              status = absl::FailedPreconditionError(
-                  "Cannot verify a design instance or bind directive");
-              return;
-            }
-            incomplete |=
-                !resolved || resolved->Value().has_conflicting_declaration;
-            if (type_edit) {
-              for (auto *part = resolved; part; part = part->Parent())
-                incomplete |= part->Value().has_conflicting_declaration;
-            }
-            if (interface_edit && resolved &&
-                (info.metatype == SymbolMetaType::kInterface ||
-                 info.metatype == SymbolMetaType::kModport)) {
-              const auto *type = LookupDeclaredType(*resolved);
-              uses_target |=
-                  type == target ||
-                  (type && type->Value().metatype == SymbolMetaType::kModport &&
-                   type->Parent() == target);
-            }
-            if (targets.count(resolved)) {
-              // The constructor's synthetic return type and implicit handles
-              // resolve to a class but have no editable class identifier.
-              if (class_type && (id == "this" || id == "super" || id == "new"))
-                return;
-              if (class_edit || verification) {
-                for (const auto *part = &node; part; part = part->Parent()) {
-                  const auto *binding = part->Value().resolved_symbol;
-                  if (!binding || binding->Value().has_conflicting_declaration) {
-                    status = absl::FailedPreconditionError(
-                        "Ambiguous member reference");
-                    return;
-                  }
-                }
-              }
-              uses_target = true;
-              if (replacement && lexical && !component.is_cover_cross_item &&
-                  ((!ReachesScope(scope, visible_owner, name) &&
-                    ReachesScope(scope, visible_owner, old)) ||
-                   ((package || interface_edit || type_edit || class_edit ||
-                     verification) &&
-                    !IsNameAvailable(scope, name, id)) ||
-                   (!class_edit && (callable || parameter) &&
-                    !ReachesScope(scope, visible_owner, old) &&
-                    LookupVisibleSymbol(scope, name, id)))) {
-                status = absl::InvalidArgumentError(
-                    "A nested declaration would hide the new name");
+      verible::ApplyPreOrder(*ref.components, [&](const ReferenceComponentNode
+                                                      &node) {
+        const auto &component = node.Value();
+        const auto id = component.identifier;
+        const auto *resolved = RenameTarget(component.resolved_symbol);
+        const bool lexical =
+            component.ref_type == ReferenceType::kUnqualified ||
+            (component.ref_type == ReferenceType::kPatternKey && resolved &&
+             resolved->Parent() &&
+             resolved->Parent()->Value().metatype != SymbolMetaType::kStruct &&
+             resolved->Parent()->Value().metatype != SymbolMetaType::kUnion);
+        if (parameter && component.is_named_parameter &&
+            (!resolved ||
+             (resolved == target && !IsValidParameterOverride(node)))) {
+          status = absl::FailedPreconditionError(
+              "Invalid or ambiguous parameter override");
+          return;
+        }
+        // A lexical lookup can find a local value where the syntax
+        // requires a design unit. Do not silently skip that caller.
+        if ((module || info.metatype == SymbolMetaType::kInterface) &&
+            ((component.is_bind_reference && !resolved) ||
+             (id == old && resolved != target &&
+              (component.is_instantiation_type ||
+               component.is_bind_reference)))) {
+          status = absl::FailedPreconditionError(
+              "Cannot verify a design instance or bind directive");
+          return;
+        }
+        incomplete |=
+            !resolved || resolved->Value().has_conflicting_declaration;
+        if (type_edit) {
+          for (auto *part = resolved; part; part = part->Parent())
+            incomplete |= part->Value().has_conflicting_declaration;
+        }
+        if (interface_edit && resolved &&
+            (info.metatype == SymbolMetaType::kInterface ||
+             info.metatype == SymbolMetaType::kModport)) {
+          const auto *type = LookupDeclaredType(*resolved);
+          uses_target |=
+              type == target ||
+              (type && type->Value().metatype == SymbolMetaType::kModport &&
+               type->Parent() == target);
+        }
+        if (targets.count(resolved)) {
+          // The constructor's synthetic return type and implicit handles
+          // resolve to a class but have no editable class identifier.
+          if (class_type && (id == "this" || id == "super" || id == "new"))
+            return;
+          if (class_edit || verification) {
+            for (const auto *part = &node; part; part = part->Parent()) {
+              const auto *binding = part->Value().resolved_symbol;
+              if (!binding || binding->Value().has_conflicting_declaration) {
+                status =
+                    absl::FailedPreconditionError("Ambiguous member reference");
                 return;
               }
-              add(id, project_edit || !scope.Value().file_origin
-                          ? snapshot->project().LookupFileOrigin(id)
-                          : scope.Value().file_origin);
-            } else if (id == old) {
-              if (resolved &&
-                  !(component.is_named_port && special.count(id.data())))
-                other.insert(id.data());
-              if (!resolved &&
-                  (verification || class_edit || type_edit || interface_edit ||
-                   module || subroutine_edit || parameter || hierarchy ||
-                   package || hierarchical || (module_signal && !lexical) ||
-                   (lexical && ReachesScope(scope, owner, old)))) {
-                status = absl::FailedPreconditionError(
-                    "An occurrence cannot be resolved");
-              } else if (!resolved && module_signal) {
-                // An unqualified actual in another module cannot name this
-                // signal. Count it in the audit and still check shared text
-                // for conflicting bindings across inclusion contexts.
-                other.insert(id.data());
-              }
-            } else if (replacement && id == name &&
-                       ((lexical && ReachesScope(scope, visible_owner, name)) ||
-                        (project_edit && !resolved && !lexical) ||
-                        ((callable || class_edit || verification || parameter ||
-                          (type_edit && !field)) &&
-                         lexical &&
-                         targets.count(RenameTarget(
-                             LookupVisibleSymbol(scope, old, id)))) ||
-                        (component.is_cover_cross_item &&
-                         info.metatype == SymbolMetaType::kCoverageItem &&
-                         owner.Parent() == &scope))) {
-              status = absl::InvalidArgumentError(
-                  "The new name would capture an existing reference");
-            } else if ((hierarchy || package || interface_edit) && id == name &&
-                       resolved) {
-              other.insert(id.data());
             }
-          });
+          }
+          uses_target = true;
+          if (replacement && lexical && !component.is_cover_cross_item &&
+              ((!ReachesScope(scope, visible_owner, name) &&
+                ReachesScope(scope, visible_owner, old)) ||
+               ((package || interface_edit || type_edit || class_edit ||
+                 verification) &&
+                !IsNameAvailable(scope, name, id)) ||
+               (!class_edit && (callable || parameter) &&
+                !ReachesScope(scope, visible_owner, old) &&
+                LookupVisibleSymbol(scope, name, id)))) {
+            status = absl::InvalidArgumentError(
+                "A nested declaration would hide the new name");
+            return;
+          }
+          add(id, project_edit || !scope.Value().file_origin
+                      ? snapshot->project().LookupFileOrigin(id)
+                      : scope.Value().file_origin);
+        } else if (id == old) {
+          if (resolved &&
+              !(component.is_named_port && special.count(id.data())))
+            other.insert(id.data());
+          if (!resolved &&
+              (verification || class_edit || type_edit || interface_edit ||
+               module || subroutine_edit || parameter || hierarchy || package ||
+               hierarchical || (module_signal && !lexical) ||
+               (lexical && ReachesScope(scope, owner, old)))) {
+            status = absl::FailedPreconditionError(
+                "An occurrence cannot be resolved");
+          } else if (!resolved && module_signal) {
+            // An unqualified actual in another module cannot name this
+            // signal. Count it in the audit and still check shared text
+            // for conflicting bindings across inclusion contexts.
+            other.insert(id.data());
+          }
+        } else if (replacement && id == name &&
+                   ((lexical && ReachesScope(scope, visible_owner, name)) ||
+                    (project_edit && !resolved && !lexical) ||
+                    ((callable || class_edit || verification || parameter ||
+                      (type_edit && !field)) &&
+                     lexical &&
+                     targets.count(
+                         RenameTarget(LookupVisibleSymbol(scope, old, id)))) ||
+                    (component.is_cover_cross_item &&
+                     info.metatype == SymbolMetaType::kCoverageItem &&
+                     owner.Parent() == &scope))) {
+          status = absl::InvalidArgumentError(
+              "The new name would capture an existing reference");
+        } else if ((hierarchy || package || interface_edit) && id == name &&
+                   resolved) {
+          other.insert(id.data());
+        }
+      });
       // Even a resolved prefix is unsafe when the rest of the path is unknown.
       if (package && uses_target && incomplete)
         status = absl::FailedPreconditionError("Incomplete package reference");
