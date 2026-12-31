@@ -39,6 +39,9 @@ TEST(DefaultNetTypeRuleTest, Accepts) {
        "none\nimport another_package;\ninterface#() a();endinterface"},
       {"// Comment\n import some_package::a_thing;\n`default_nettype "
        "none\nimport another_package;\nclass#() a();endclass"},
+      {"`default_nettype wire\n`default_nettype none\nmodule a; endmodule"},
+      {"`default_nettype none\nmodule a; endmodule\n`default_nettype wire"},
+      {"`default_nettype wire\npackage p; endpackage"},
       {"package my_pkg; localparam int a = 0; endpackage"},
   };
   RunLintTestCases<VerilogAnalyzer, DefaultNetTypeRule>(kTestCases);
@@ -57,6 +60,17 @@ TEST(DefaultNetTypeRuleTest, Rejects) {
        "#() a(); endmodule\n`default_nettype none\n"},
       {{TK_class, "class"}, " SomeClass;\nendclass"},
       {{TK_interface, "interface"}, " a_interface;\nendinterface"},
+
+      {"`default_nettype none\n`default_nettype /* override */ ",
+       {TK_wire, "wire"},
+       "\nmodule a; endmodule"},
+      {"`default_nettype ", {SymbolIdentifier, "NONE"}, "\nclass C; endclass"},
+      {"`default_nettype ",
+       {SymbolIdentifier, "none_extra"},
+       "\ninterface i; endinterface"},
+      {"`default_nettype none\n`resetall\n",
+       {TK_module, "module"},
+       " a; endmodule"},
 
       // `default_nettype wire
       {"`default_nettype ", {TK_wire, "wire"}, "\nmodule a; endmodule"},
@@ -81,6 +95,13 @@ TEST(DefaultNetTypeRuleTest, ApplyAutoFix) {
   // Alternatives the auto fix offers
   constexpr int kDefaultNetTypeAutofix = 0;
   const std::initializer_list<verible::AutoFixInOut> kTestCases = {
+      {"`default_nettype none\n`default_nettype wire\nmodule a; endmodule",
+       "`default_nettype none\n`default_nettype none\nmodule a; endmodule",
+       kDefaultNetTypeAutofix},
+      {"`default_nettype none\n`resetall\nmodule a; endmodule",
+       "`default_nettype none\n`resetall\n`default_nettype none\nmodule a; "
+       "endmodule",
+       kDefaultNetTypeAutofix},
       {"module a; endmodule", "`default_nettype none\nmodule a; endmodule",
        kDefaultNetTypeAutofix},
       {"`default_nettype wire\nmodule a; endmodule",

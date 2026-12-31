@@ -25,7 +25,8 @@
 namespace verilog {
 namespace analysis {
 
-// Checks that default_nettype is defined before the first module.
+// Checks the effective default net type at the first module, class or
+// interface.
 class DefaultNetTypeRule : public verible::TokenStreamLintRule {
  public:
   using rule_type = verible::TokenStreamLintRule;
@@ -39,15 +40,10 @@ class DefaultNetTypeRule : public verible::TokenStreamLintRule {
   verible::LintRuleStatus Report() const final;
 
  private:
-  // States of the internal token-based analysis.
-  enum class State { kStart, kSearch, kSearchDefaultNettypeValue, kComplete };
-
-  // Internal lexical analysis state.
-  State state_ = State::kStart;
-
+  bool complete_ = false;
+  bool expecting_value_ = false;
   const verible::TokenInfo *first_token_ = nullptr;
-  const verible::TokenInfo *default_nettype_token_ = nullptr;
-  bool found_default_nettype_ = false;
+  const verible::TokenInfo *nettype_value_ = nullptr;
 
   // Collection of found violations.
   std::set<verible::LintViolation> violations_;
