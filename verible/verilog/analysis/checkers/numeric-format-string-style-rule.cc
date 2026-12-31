@@ -59,10 +59,11 @@ const LintRuleDescriptor &NumericFormatStringStyleRule::GetDescriptor() {
 }
 
 void NumericFormatStringStyleRule::CheckAndReportViolation(
-    const TokenInfo &token, size_t pos, size_t len, char radix) {
+    const TokenInfo &token, size_t literal_start, size_t pos, size_t len,
+    char radix) {
   const std::string_view text = token.text();
-  const bool has_prefix =
-      pos >= 2 && (text[pos - 2] == '0' || text[pos - 2] == '\'');
+  const bool has_prefix = pos - literal_start >= 2 &&
+                          (text[pos - 2] == '0' || text[pos - 2] == '\'');
   const std::string_view prefix =
       has_prefix ? text.substr(pos - 2, 2) : text.substr(pos, 0);
   const char marker = has_prefix ? prefix[1] : '\0';
@@ -107,6 +108,8 @@ void NumericFormatStringStyleRule::HandleToken(const TokenInfo &token) {
 
   if (token_enum != TK_StringLiteral) return;
 
+  // A preceding specifier can end in a radix marker, e.g. "%0h%0d".
+  size_t literal_start = 0;
   for (size_t pos = 0; pos < text.size();) {
     const auto &ch = text[pos];
 
@@ -123,11 +126,13 @@ void NumericFormatStringStyleRule::HandleToken(const TokenInfo &token) {
 
       const char radix = absl::ascii_tolower(text[itr]);
       if (radix == 'b' || radix == 'h' || radix == 'x' || radix == 'd') {
-        CheckAndReportViolation(token, pos, itr - pos + 1, radix);
+        CheckAndReportViolation(token, literal_start, pos, itr - pos + 1,
+                                radix);
       }
 
       // continue with the following character
       pos = itr + 1;
+      literal_start = pos;
       break;
     }
   }

@@ -136,6 +136,12 @@ TEST(NumericFormatStringStyleRuleTest, BasicTests) {
        {kToken, "'b%0d"},
        "\", dec); endmodule"},
 
+      // Adjacent specifiers
+      {"module test; initial $display(\"0x%0h%0d\", a, b); endmodule"},
+      {"module test; initial $display(\"0x%0h",
+       {kToken, "%0h"},
+       "\", a, b); endmodule"},
+
       // Multiple violations
       {"module test;\n",
        "  initial $display(\"Value: 0x%0x ",
@@ -313,6 +319,8 @@ TEST(NumericFormatStringStyleRuleTest, Autofix) {
       {R"(`define FMT "0d%0d")", R"(`define FMT "%0d")"},
       {R"(`define FMT "'H%12D")", R"(`define FMT "%12D")"},
       {R"(`define FMT "0b%d")", R"(`define FMT "%d")"},
+      {R"(`define FMT "0x%0h%0b")", R"(`define FMT "0x%0h'b%0b")"},
+      {R"(`define FMT "0x%0h0x%0d")", R"(`define FMT "0x%0h%0d")"},
       {R"(`define dump(v) `dbg("Value: %0x", v))",
        R"(`define dump(v) `dbg("Value: 'h%0x", v))"},
   });
