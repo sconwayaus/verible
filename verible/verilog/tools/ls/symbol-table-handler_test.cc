@@ -943,6 +943,258 @@ endmodule
   EXPECT_TRUE(Rename(2, 19).changes.empty());
 }
 
+TEST_F(RenameTest, MacroEditsReparseAndKeepBindings) {
+  const std::string source =
+      "`define ADD(x) (x + x)\n"
+      "module m; logic x;\n"
+      "localparam A = `ADD(2);\n"
+      "`undef ADD\n"
+      "`define ADD(x) (x + 1)\n"
+      "localparam B = `ADD(3);\n"
+      "endmodule\n";
+  Open(source);
+  const auto apply = [&](const nlohmann::json &changes) {
+    std::string result = source;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      size_t offset = 0;
+      for (int line = 0; line < it->range.start.line; ++line)
+        offset = result.find('\n', offset) + 1;
+      result.replace(offset + it->range.start.character,
+                     it->range.end.character - it->range.start.character,
+                     it->newText);
+    }
+    return result;
+  };
+  const auto names = Rename(2, 16, "PLUS").changes;
+  const auto arguments = Rename(0, 16, "value").changes;
+  ASSERT_EQ(names.size(), 1);
+  ASSERT_EQ(arguments.size(), 1);
+  const auto renamed = apply(names);
+  EXPECT_EQ(renamed,
+            "`define PLUS(x) (x + x)\n"
+            "module m; logic x;\n"
+            "localparam A = `PLUS(2);\n"
+            "`undef PLUS\n"
+            "`define ADD(x) (x + 1)\n"
+            "localparam B = `ADD(3);\n"
+            "endmodule\n");
+  Open(renamed);
+  ASSERT_TRUE(
+      buffers.FindBufferTrackerOrNull(uri)->current()->parsed_successfully());
+  EXPECT_EQ(Rename(2, 16, "NEW").changes.at(uri).size(), 3);
+  EXPECT_EQ(Rename(5, 16).changes.at(uri).size(), 2);
+  const auto changed = apply(arguments);
+  EXPECT_EQ(changed, "`define ADD(value) (value + value)\n" +
+                         source.substr(source.find('\n') + 1));
+  Open(changed);
+  ASSERT_TRUE(
+      buffers.FindBufferTrackerOrNull(uri)->current()->parsed_successfully());
+  EXPECT_EQ(Rename(0, 20, "x").changes.at(uri).size(), 3);
+  EXPECT_EQ(Rename(4, 12).changes.at(uri).size(), 2);
+}
+
+TEST_F(RenameTest, MacroConditionalAndNestedInvocation) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "+define+FEATURE=1\nm.sv\n",
+                            "verible.filelist");
+  Open(
+      "`define W 1\n"
+      "`ifndef W\n`define OTHER 0\n"
+      "`elsif W\n"
+      "module m; localparam A = `F(`W); endmodule\n"
+      "`endif\n");
+  const auto changes = Rename(3, 7).changes;
+  ASSERT_EQ(changes.size(), 1) << reason;
+  ASSERT_EQ(changes.at(uri).size(), 4);
+  EXPECT_EQ(changes.at(uri)[3]["range"]["start"]["character"], 29);
+  EXPECT_TRUE(Rename(0, 8, "FEATURE").changes.empty());
+  EXPECT_TRUE(Rename(0, 8, "F").changes.empty());
+  EXPECT_TRUE(Rename(0, 8, "module").changes.empty());
+  Open(
+      "`define W 1\n`ifdef FEATURE\n`define X 2\n`else\n`define W 2\n`endif\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+}
+
+TEST_F(RenameTest, MacroArgumentRejectsUnusedParameterCollision) {
+  Open("`define F(x,y) x\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 10, "y").changes.empty());
+  EXPECT_FALSE(reason.empty());
+  Open("`define F(x) x + 1\n`define G(x) x + 2\nmodule m; endmodule\n");
+  EXPECT_EQ(Rename(0, 10, "G").changes.at(uri).size(), 2);
+}
+
+TEST_F(RenameTest, MacroUnsavedHeaderAndGuard) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "`define STALE 1\n", "defs.svh");
+  Open(
+      "`include \"defs.svh\"\n`include \"defs.svh\"\n"
+      "module m; localparam A = `W; endmodule\n");
+  const auto header_uri = verible::lsp::PathToLSPUri(header.filename());
+  auto buffer = verible::lsp::EditTextBuffer(
+      "`ifndef DEFS\n`define DEFS\n`define W 1\n`endif\n");
+  buffer.set_last_global_version(++version);
+  buffers.GetSubscriptionCallback()(header_uri, &buffer);
+  const auto changes = Rename(2, 26).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  ASSERT_EQ(changes.at(header_uri).size(), 1);
+  EXPECT_EQ(changes.at(header_uri)[0]["range"]["start"]["line"], 2);
+  EXPECT_EQ(changes.at(uri).size(), 1);
+  uri = header_uri;
+  const auto from_header = Rename(2, 8).changes;
+  EXPECT_EQ(from_header, changes);
+  const auto guard = Rename(0, 8).changes;
+  ASSERT_EQ(guard.size(), 1) << reason;
+  EXPECT_EQ(guard.at(header_uri).size(), 2);
+}
+
+TEST_F(RenameTest, MacroDefinitionLifetime) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  Open(
+      "`define WIDTH 8\n"
+      "module m; logic WIDTH;\n"
+      "localparam A = `WIDTH;\n"
+      "`ifdef WIDTH\n"
+      "localparam B = `WIDTH;\n"
+      "`endif\n"
+      "`undef WIDTH\n"
+      "`define WIDTH 16\n"
+      "localparam C = `WIDTH;\n"
+      "endmodule\n");
+  for (const int line : {0, 2, 3, 6}) {
+    const auto changes = Rename(line, line == 2 ? 16 : 8).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 5);
+    const int lines[] = {0, 2, 3, 4, 6};
+    const int columns[] = {8, 16, 7, 16, 7};
+    for (size_t i = 0; i < edits.size(); ++i) {
+      EXPECT_EQ(edits[i].range.start.line, lines[i]);
+      EXPECT_EQ(edits[i].range.start.character, columns[i]);
+      EXPECT_EQ(edits[i].range.end.character, columns[i] + 5);
+      EXPECT_EQ(edits[i].newText, "fresh");
+    }
+  }
+  const auto second = Rename(8, 16).changes;
+  ASSERT_EQ(second.size(), 1) << reason;
+  ASSERT_EQ(second.at(uri).size(), 2);
+  EXPECT_EQ(second.at(uri)[0]["range"]["start"]["line"], 7);
+  EXPECT_EQ(second.at(uri)[1]["range"]["start"]["line"], 8);
+}
+
+TEST_F(RenameTest, MacroArgumentScope) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  Open(
+      "`define SUM(x,y=1) ((x) + y + x) /* x */\n"
+      "`define OTHER(x) x\n"
+      "module m; logic x; assign x = `SUM(x,2); endmodule\n");
+  for (int column : {12, 21}) {
+    const auto changes = Rename(0, column).changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 3);
+    const int columns[] = {12, 21, 30};
+    for (size_t i = 0; i < edits.size(); ++i) {
+      EXPECT_EQ(edits[i].range.start.line, 0);
+      EXPECT_EQ(edits[i].range.start.character, columns[i]);
+      EXPECT_EQ(edits[i].range.end.character, columns[i] + 1);
+      EXPECT_EQ(edits[i].newText, "fresh");
+    }
+  }
+  EXPECT_TRUE(Rename(0, 12, "y").changes.empty());
+}
+
+TEST_F(RenameTest, MacroHeaderAndClosedConsumer) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\ncaller.sv\n",
+                            "verible.filelist");
+  const ScopedTestFile header(sources_dir, "`define WIDTH 8\n", "defs.svh");
+  const ScopedTestFile caller(
+      sources_dir,
+      "`include \"defs.svh\"\n"
+      "module caller; localparam B = `WIDTH; endmodule\n",
+      "caller.sv");
+  Open("`include \"defs.svh\"\nmodule m; localparam A = `WIDTH; endmodule\n");
+  const auto changes = Rename(1, 26).changes;
+  ASSERT_EQ(changes.size(), 3) << reason;
+  for (const auto &[path, column] : std::map<std::string, int>{
+           {uri, 26},
+           {verible::lsp::PathToLSPUri(header.filename()), 8},
+           {verible::lsp::PathToLSPUri(caller.filename()), 31}}) {
+    ASSERT_EQ(changes.at(path).size(), 1);
+    const auto edit = changes.at(path).front().get<verible::lsp::TextEdit>();
+    EXPECT_EQ(edit.range.start.line, column == 8 ? 0 : 1);
+    EXPECT_EQ(edit.range.start.character, column);
+    EXPECT_EQ(edit.range.end.character, column + 5);
+    EXPECT_EQ(edit.newText, "fresh");
+  }
+}
+
+TEST_F(RenameTest, RejectUnsafeMacroRenames) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  for (const auto *body : {"x``_suffix", "`\"x`\"", "logic x;", "x + fresh"}) {
+    Open(std::string("`define F(x) ") + body + "\nmodule m; endmodule\n");
+    EXPECT_TRUE(Rename(0, 10).changes.empty());
+    EXPECT_FALSE(reason.empty());
+    if (std::string_view(body) != "x + fresh") {
+      EXPECT_TRUE(Rename(0, 8).changes.empty());
+      EXPECT_FALSE(reason.empty());
+    }
+  }
+  Open("`define F 1\n`define G 2\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8, "G").changes.empty());
+}
+
+TEST_F(RenameTest, MacroFileListOrderAndRecheck) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "z.sv\nm.sv\n", "verible.filelist");
+  const ScopedTestFile first(sources_dir, "`define WIDTH 8\n", "z.sv");
+  Open("module m; localparam A = `WIDTH; endmodule\n");
+  const auto changes = Rename(0, 26).changes;
+  ASSERT_EQ(changes.size(), 2) << reason;
+  EXPECT_EQ(changes.at(verible::lsp::PathToLSPUri(first.filename())).size(), 1);
+  verible::lsp::PrepareRenameParams prepare;
+  prepare.textDocument.uri = uri;
+  prepare.position = {0, 26};
+  ASSERT_TRUE(handler.FindRenameableRangeAtCursor(prepare, buffers));
+  ASSERT_TRUE(
+      verible::file::SetContents(first.filename(), "`undef WIDTH\n").ok());
+  EXPECT_TRUE(Rename(0, 26).changes.empty());
+  EXPECT_FALSE(reason.empty());
+}
+
+TEST_F(RenameTest, MacroSharedHeaderRequiresOneBinding) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
+  const ScopedTestFile header(sources_dir, "localparam A = `WIDTH;\n",
+                              "use.svh");
+  Open(
+      "`define WIDTH 8\n"
+      "module m;\n`include \"use.svh\"\nendmodule\n"
+      "`undef WIDTH\n`define WIDTH 16\n"
+      "module n;\n`include \"use.svh\"\nendmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+  EXPECT_FALSE(reason.empty());
+  EXPECT_TRUE(Rename(5, 8).changes.empty());
+}
+
+TEST_F(RenameTest, MacroStandaloneAndCapture) {
+  Open("`define F(x) x + 1\nmodule m; localparam A = `F(2); endmodule\n");
+  ASSERT_EQ(Rename(1, 26).changes.size(), 1) << reason;
+  ASSERT_EQ(Rename(0, 13).changes.at(uri).size(), 2);
+  Open("`define F 1\n`ifdef fresh\n`define G 3\n`endif\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+  Open("`define F 1\n`include \"missing.svh\"\nmodule m; endmodule\n");
+  EXPECT_TRUE(Rename(0, 8).changes.empty());
+}
+
 TEST_F(RenameTest, ExplicitDeclarationAndPortLabel) {
   const verible::file::testing::ScopedTestFile list(
       sources_dir, "m.sv\ncaller.sv\n", "verible.filelist");

@@ -20,7 +20,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -37,6 +36,7 @@
 #include "verible/verilog/preprocessor/verilog-preprocess.h"
 #include "verible/verilog/tools/ls/lsp-conversion.h"
 #include "verible/verilog/tools/ls/lsp-parse-buffer.h"
+#include "verible/verilog/tools/ls/macro-source.h"
 #include "verible/verilog/tools/ls/symbol-table-handler.h"
 #include "verible/verilog/tools/ls/verilog-language-server.h"
 
@@ -127,58 +127,9 @@ MacroNavigation BuildMacroNavigation(const std::string &uri,
 
 VerilogPreprocessData VerilogLanguageServer::ScanMacros(
     const std::string &uri, std::string_view source) {
-  namespace fs = std::filesystem;
   const std::string path = verible::lsp::LSPUriToPath(uri);
-  const auto absolute_path = [](const fs::path &candidate) {
-    if (candidate.empty()) return fs::path();
-    std::error_code error;
-    auto absolute = fs::absolute(candidate, error);
-    return error ? fs::path() : absolute.lexically_normal();
-  };
-
-  const auto *project = symbol_table_handler_.ProjectForNavigation();
-  const auto open = [&](std::string_view includer, std::string_view name)
-      -> std::optional<VerilogPreprocess::MacroInclude> {
-    const auto read = [&](const fs::path &candidate)
-        -> std::optional<VerilogPreprocess::MacroInclude> {
-      const std::string resolved = absolute_path(candidate).string();
-      if (resolved.empty()) return std::nullopt;
-      const auto include_uri = verible::lsp::PathToLSPUri(resolved);
-      if (const auto *tracker =
-              parsed_buffers_.FindBufferTrackerOrNull(include_uri)) {
-        if (const auto buffer = tracker->current()) {
-          return VerilogPreprocess::MacroInclude{
-              resolved, std::string(buffer->parser().Data().Contents())};
-        }
-      }
-      auto contents = verible::file::GetContentAsString(resolved);
-      if (!contents.ok()) return std::nullopt;
-      return VerilogPreprocess::MacroInclude{resolved, std::move(*contents)};
-    };
-
-    const fs::path include(name);
-    if (include.empty()) return std::nullopt;
-    if (include.is_absolute()) return read(include);
-    if (!includer.empty()) {
-      if (auto source = read(fs::path(includer).parent_path() / include)) {
-        return source;
-      }
-    }
-    if (project) {
-      const fs::path root(project->TranslationUnitRoot());
-      for (const auto &directory : project->IncludePaths()) {
-        if (auto contents = read(fs::path(directory) / include)) {
-          return contents;
-        }
-        if (auto contents = read(root / fs::path(directory) / include)) {
-          return contents;
-        }
-      }
-      return read(root / include);
-    }
-    return std::nullopt;
-  };
-
+  const auto open = MacroIncludeOpener(
+      symbol_table_handler_.ProjectForNavigation(), parsed_buffers_);
   // Read the current source even when it is not yet parseable. Keep the EOF
   // token so an incomplete directive can be diagnosed by the preprocessor.
   verible::TokenSequence tokens;
@@ -191,7 +142,7 @@ VerilogPreprocessData VerilogLanguageServer::ScanMacros(
 
   VerilogPreprocess scanner(
       {.filter_branches = true, .collect_macro_bindings = true});
-  return scanner.ScanMacroBindings(stream, absolute_path(path).string(), open);
+  return scanner.ScanMacroBindings(stream, AbsoluteMacroPath(path).string(), open);
 }
 
 MacroNavigation VerilogLanguageServer::ScanMacroNavigation(
