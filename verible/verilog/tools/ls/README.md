@@ -300,7 +300,8 @@ headers can prevent a complete rename.
 ### Renaming macros and macro arguments
 
 Select a macro name in its definition, invocation, active conditional test
-or undefinition. Enter the new name without a backtick. The server follows
+or undefinition. Enter the new name without a backtick. Compiler directive
+names such as `ifdef` and `timescale` are reserved. The server follows
 the selected definition through its uses and matching undefinition. A later
 definition has its own references. Signals with the same name keep their
 spelling.
@@ -323,7 +324,8 @@ definition still supplies `B`.
 Select a formal parameter in a macro header or its use in the body.
 Renaming `x` in `` `define DOUBLE(x) ((x) + (x)) `` changes the three
 occurrences of `x` in that definition. Actual arguments, comments and
-strings keep their spelling.
+strings keep their spelling. A parameter spelled like a SystemVerilog
+keyword, such as `type`, follows the same substitution rules.
 
 The server processes `verible.filelist` in order as one compilation unit,
 using configured include directories and `+define+NAME=value` entries.

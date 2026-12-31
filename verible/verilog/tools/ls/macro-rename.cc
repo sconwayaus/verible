@@ -319,12 +319,15 @@ SymbolTableHandler::PlanMacroRename(
           // These references are resolved at expansion time.
           edits.unsafe_names.insert(text.substr(1));
           unsafe = true;
+        } else if (const auto formal = formals.find(text);
+                   formal != formals.end()) {
+          // Macro substitution matches token text, including keywords, before
+          // the expanded text is interpreted as SystemVerilog.
+          record(text, formal->second);
         } else if (token.token_enum() == TK_OTHER || text.starts_with('`') ||
                    IntroducesDeclaration(token.token_enum())) {
           unsafe = true;
         } else if (token.token_enum() == SymbolIdentifier) {
-          const auto formal = formals.find(text);
-          if (formal != formals.end()) record(text, formal->second);
           if (replacement && text == *replacement) capture = true;
         }
       };
@@ -374,8 +377,15 @@ SymbolTableHandler::PlanMacroRename(
     return absl::FailedPreconditionError(
         "Unverified macro use in a conditional or expansion");
 
-  if (!formal && replacement && edits.macro_names.count(*replacement))
-    return absl::FailedPreconditionError("Macro name already used");
+  if (!formal && replacement) {
+    // A bare identifier can become a compiler directive after a backtick.
+    const std::string invocation = "`" + std::string(*replacement);
+    VerilogLexer lexer(invocation);
+    if (!IsInvocation(lexer.DoNextToken().token_enum()))
+      return absl::InvalidArgumentError("Reserved compiler directive name");
+    if (edits.macro_names.count(*replacement))
+      return absl::FailedPreconditionError("Macro name already used");
+  }
   for (const auto &define : snapshot.preprocessing_.defines) {
     if (!formal && (define.name == selected.name ||
                     (replacement && define.name == *replacement)))
