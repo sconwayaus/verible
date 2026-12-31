@@ -494,6 +494,27 @@ absl::Status VerilogPreprocess::HandleDefine(
     preprocess_data_.macro_declarations.push_back(macro_definition.NameToken());
   }
 
+  if (config_.collect_macro_history) {
+    preprocess_data_.macro_history.push_back(macro_definition);
+    const auto &name = macro_definition.NameToken();
+    auto &directives = preprocess_data_.macro_directives;
+    // A leading ifndef with a matching define tests the guard before it
+    // exists. Link the pair only when the define immediately follows it.
+    if (conditional_block_.top().InSelectedBranch() &&
+        conditional_block_.top().token().token_enum() == PP_ifndef &&
+        !directives.empty() && !directives.back().definition &&
+        directives.back().invocation.text() == name.text() &&
+        directives.back().invocation.text().data() ==
+            conditional_block_.top().guard_name().data()) {
+      directives.back().definition = name;
+    }
+    preprocess_data_.macro_directives.push_back(
+        {name,
+         conditional_block_.top().InSelectedBranch() ? std::make_optional(name)
+                                                     : std::nullopt,
+         conditional_block_.top().InSelectedBranch()});
+  }
+
   // Only register and forward definitions in the selected branch.
   if (conditional_block_.top().InSelectedBranch()) {
     RegisterMacroDefinition(macro_definition);
@@ -507,6 +528,18 @@ absl::Status VerilogPreprocess::HandleDefine(
   return absl::OkStatus();
 }
 
+void VerilogPreprocess::RecordMacroDirective(const verible::TokenInfo &name,
+                                             bool active) {
+  if (!config_.collect_macro_history) return;
+  const auto *definition =
+      active ? FindOrNull(preprocess_data_.macro_definitions, name.text())
+             : nullptr;
+  preprocess_data_.macro_directives.push_back(
+      {name,
+       definition ? std::make_optional(definition->NameToken()) : std::nullopt,
+       active});
+}
+
 absl::Status VerilogPreprocess::HandleUndef(
     TokenStreamView::const_iterator undef_it,
     const StreamIteratorGenerator &generator) {
@@ -515,6 +548,8 @@ absl::Status VerilogPreprocess::HandleUndef(
     return macro_name_extract.status();
   }
   const auto &macro_name = *macro_name_extract.value();
+  RecordMacroDirective(*macro_name,
+                       conditional_block_.top().InSelectedBranch());
   if (conditional_block_.top().InSelectedBranch()) {
     preprocess_data_.macro_definitions.erase(macro_name->text());
     preprocess_data_.preprocessed_token_stream.push_back(*undef_it);
@@ -536,6 +571,10 @@ absl::Status VerilogPreprocess::HandleIf(
     return macro_name_extract.status();
   }
   const auto &macro_name = *macro_name_extract.value();
+  RecordMacroDirective(*macro_name,
+                       (*ifpos)->token_enum() == PP_elsif
+                           ? conditional_block_.top().CanSelectNextBranch()
+                           : conditional_block_.top().InSelectedBranch());
   const bool negative_if = (*ifpos)->token_enum() == PP_ifndef;
   const auto &defs = preprocess_data_.macro_definitions;
   const bool name_is_defined = defs.contains(macro_name->text());
@@ -556,6 +595,8 @@ absl::Status VerilogPreprocess::HandleIf(
     // A new, nested if-branch.
     const bool scope_enabled = conditional_block_.top().InSelectedBranch();
     conditional_block_.push(BranchBlock(scope_enabled, condition_met, **ifpos));
+    if (config_.collect_macro_history && negative_if && !name_is_defined)
+      conditional_block_.top().set_guard_name(macro_name->text());
   }
   return absl::OkStatus();
 }
@@ -614,19 +655,40 @@ TokenStreamView LexInclude(verible::TextStructure *text) {
 void VerilogPreprocess::ScanMacroInclude(std::string_view include_path) {
   // Bound recursion even if the same file is reachable through different
   // paths, such as through symlinks.
-  if (macro_source_stack_.size() >= 128) return;
+  if (macro_source_stack_.size() >= 128) {
+    if (config_.collect_macro_history)
+      preprocess_data_.errors.emplace_back(verible::TokenInfo::EOFToken(),
+                                           "Include depth exceeded");
+    return;
+  }
   auto source = macro_include_opener_(macro_source_stack_.back(), include_path);
   if (!source ||
       std::find(macro_source_stack_.begin(), macro_source_stack_.end(),
                 source->path) != macro_source_stack_.end()) {
+    if (config_.collect_macro_history)
+      preprocess_data_.errors.emplace_back(verible::TokenInfo::EOFToken(),
+                                           "Missing or recursive include");
     return;
   }
-  macro_source_stack_.push_back(source->path);
+  ScanMacroSource(std::move(*source));
+}
+
+void VerilogPreprocess::ScanMacroSource(MacroInclude source) {
+  macro_source_stack_.push_back(source.path);
   auto text = std::unique_ptr<verible::TextStructure>(
-      new verible::TextStructure(source->contents));
+      new verible::TextStructure(source.contents));
   const auto tokens = LexInclude(text.get());
   preprocess_data_.macro_include_sources.push_back(
-      {std::move(source->path), std::move(text)});
+      {std::move(source.path), std::move(text)});
+  if (config_.collect_macro_history) {
+    VerilogLexer lexer(source.contents);
+    for (const auto &token : tokens) {
+      if (lexer.TokenIsError(*token)) {
+        preprocess_data_.errors.emplace_back(*token, "Invalid source token");
+        break;
+      }
+    }
+  }
   ScanTokens(tokens, /*is_include=*/true);
   macro_source_stack_.pop_back();
 }
@@ -739,8 +801,10 @@ void VerilogPreprocess::RecordMacroInvocations(
                            token.text().substr(1))
               : nullptr;
       preprocess_data_.macro_invocations.push_back(
-          {token, definition ? std::make_optional(definition->NameToken())
-                             : std::nullopt});
+          {token,
+           definition ? std::make_optional(definition->NameToken())
+                      : std::nullopt,
+           conditional_block_.top().InSelectedBranch()});
       break;
     }
     case MacroArg:
@@ -828,6 +892,11 @@ void VerilogPreprocess::ScanTokens(const TokenStreamView &token_stream,
   for (auto iter = iter_generator(); iter != end; iter = iter_generator()) {
     if (is_include && (*iter)->isEOF()) break;
     const auto status = HandleTokenIterator(iter, iter_generator);
+    if (!status.ok() && config_.collect_macro_history) {
+      preprocess_data_.errors.emplace_back(**iter,
+                                           std::string(status.message()));
+      break;
+    }
     if (!status.ok() && !config_.collect_macro_bindings) {
       // Detailed errors are already in preprocessor_data_.errors.
       break;  // For now, stop after first error.
@@ -847,6 +916,25 @@ VerilogPreprocessData VerilogPreprocess::ScanStream(
         "end of file.");
   }
   return std::move(preprocess_data_);
+}
+
+VerilogPreprocessData VerilogPreprocess::ScanMacroProject(
+    const std::vector<MacroInclude> &roots, MacroIncludeOpener opener,
+    const FileList::PreprocessingInfo &preprocessing) {
+  VerilogPreprocess scanner({.filter_branches = true,
+                             .collect_macro_bindings = true,
+                             .collect_macro_history = true});
+  scanner.macro_include_opener_ = std::move(opener);
+  scanner.setPreprocessingInfo(preprocessing);
+  for (const auto &root : roots) {
+    scanner.ScanMacroSource(root);
+    if (!scanner.preprocess_data_.errors.empty()) break;
+  }
+  if (scanner.conditional_block_.size() > 1) {
+    scanner.preprocess_data_.errors.emplace_back(
+        scanner.conditional_block_.top().token(), "Unterminated conditional");
+  }
+  return std::move(scanner.preprocess_data_);
 }
 
 VerilogPreprocessData VerilogPreprocess::ScanMacroBindings(

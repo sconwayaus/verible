@@ -112,6 +112,49 @@ and the assigned identifier differs from both names. Other macro calls and
 conditional compilation can prevent verification. Check external top-level
 selections, constraint paths and UVM factory strings separately.
 
+### Renaming macros and macro arguments
+
+Select a macro name in its definition, invocation, active conditional test
+or undefinition. Enter the new name without a backtick. The server follows
+the selected definition through its uses and matching undefinition. A later
+definition has its own references. Signals with the same name keep their
+spelling.
+
+```systemverilog
+`define WIDTH 8
+module m;
+  logic WIDTH;
+  localparam A = `WIDTH;
+  `undef WIDTH
+  `define WIDTH 16
+  localparam B = `WIDTH;
+endmodule
+```
+
+Renaming the first invocation to `SIZE` changes the first definition,
+the value expression for `A` and the matching `` `undef WIDTH ``. The second
+definition still supplies `B`.
+
+Select a formal parameter in a macro header or its use in the body.
+Renaming `x` in `` `define DOUBLE(x) ((x) + (x)) `` changes the three
+occurrences of `x` in that definition. Actual arguments, comments and
+strings keep their spelling.
+
+The server processes `verible.filelist` in order as one compilation unit,
+using configured include directories and `+define+NAME=value` entries.
+Includes are processed at their point of use. Unsaved buffers take
+precedence over disk. Each unlisted open source starts a separate scan
+unless a scan already reached it through an include. Without a file list,
+the server uses open sources and their resolved includes. Include all
+closed callers in the list. Other build configurations and unlisted closed
+files are outside this scope.
+
+The server declines a rename when a source is missing, a shared occurrence
+has conflicting bindings, a conditional use is ambiguous, or the new name
+would collide with another macro or capture a parameter. Token pasting,
+stringification, generated declarations and references inside macro
+expansions can also prevent a complete rename.
+
 ## Background project analysis
 
 The server builds project symbols on one worker. Local diagnostics, document

@@ -145,6 +145,8 @@ void SymbolTableHandler::SetProject(
   filelist_content_.reset();
   filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
+  compilation_order_.clear();
+  preprocessing_ = {};
   listed_files_.clear();
   open_files_.clear();
   base_include_paths_.clear();
@@ -184,6 +186,10 @@ std::vector<absl::Status> SymbolTableHandler::BuildProjectSymbolTable() {
 std::vector<absl::Status> SymbolTableHandler::RebuildSymbolTable() {
   auto next =
       std::make_shared<ProjectSnapshot>(*curr_project_, project_revision_);
+  next->compilation_order_ = compilation_order_;
+  next->preprocessing_ = preprocessing_;
+  next->filelist_path_ = filelist_path_;
+  next->filelist_content_ = filelist_content_;
   next->complete_filelist_ =
       filelist_content_.has_value() && !filelist_has_missing_entries_;
   next->project_->BeginIncludeScan();
@@ -263,6 +269,8 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
   filelist_needs_recheck_ = false;
   filelist_has_missing_entries_ = false;
   std::set<std::string> listed;
+  compilation_order_.clear();
+  preprocessing_ = filelist.preprocessing;
   for (const auto &entry : filelist.file_paths) {
     auto path = verible::file::JoinPath(dir, entry);
     auto key = curr_project_->GetRelativePathToSource(path);
@@ -289,6 +297,7 @@ bool SymbolTableHandler::LoadProjectFileList(std::string_view current_dir) {
         key = curr_project_->GetRelativePathToSource(path);
       }
     }
+    compilation_order_.push_back(key);
     if (listed.insert(key).second && !listed_files_.count(key)) {
       (void)curr_project_->OpenTranslationUnit(path);
     }
@@ -1339,7 +1348,7 @@ std::optional<verible::lsp::SignatureHelp> SymbolTableHandler::GetSignatureHelp(
       *call, recovered_text, cursor);
 }
 
-static verible::lsp::Position PositionAtOffset(
+verible::lsp::Position SymbolTableHandler::PositionAtOffset(
     const verible::TextStructureView &text, size_t offset) {
   const auto &line_map = text.GetLineColumnMap();
   const int line = line_map.LineAtOffset(offset);
@@ -2363,6 +2372,27 @@ absl::StatusOr<SymbolTableHandler::RenamePlan> SymbolTableHandler::PlanRename(
   const auto snapshot = GetSnapshot();
   const auto revision = project_revision_;
   const auto token = GetTokenAtTextDocumentPosition(params, buffers);
+  if (snapshot && token) {
+    switch (token->token_enum()) {
+      case PP_Identifier:
+      case PP_define_body:
+      case PP_default_text:
+      case MacroIdentifier:
+      case MacroIdItem:
+      case MacroCallId:
+      case MacroNumericWidth:
+      case MacroArg: {
+        auto plan = PlanMacroRename(*snapshot, params, buffers, replacement);
+        ReconcileProject();
+        if (revision != project_revision_ || files_dirty_ ||
+            snapshot_ != snapshot || (cancel_ && cancel_()))
+          return absl::AbortedError("Project changed during rename");
+        return plan;
+      }
+      default:
+        break;
+    }
+  }
   if (!snapshot || !token || token->token_enum() != SymbolIdentifier) {
     return absl::InvalidArgumentError("Select an ordinary identifier");
   }

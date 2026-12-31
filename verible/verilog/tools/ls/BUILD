@@ -168,8 +168,14 @@ cc_library(
 
 cc_library(
     name = "symbol-table-handler",
-    srcs = ["symbol-table-handler.cc"],
-    hdrs = ["symbol-table-handler.h"],
+    srcs = [
+        "macro-rename.cc",
+        "symbol-table-handler.cc",
+    ],
+    hdrs = [
+        "macro-source.h",
+        "symbol-table-handler.h",
+    ],
     deps = [
         ":lsp-conversion",
         ":lsp-parse-buffer",
@@ -182,6 +188,7 @@ cc_library(
         "//verible/common/strings:utf8",
         "//verible/common/text:concrete-syntax-leaf",
         "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:macro-definition",
         "//verible/common/text:symbol",
         "//verible/common/text:text-structure",
         "//verible/common/text:token-info",
@@ -205,6 +212,7 @@ cc_library(
         "//verible/verilog/parser:verilog-lexer",
         "//verible/verilog/parser:verilog-token-classifications",
         "//verible/verilog/parser:verilog-token-enum",
+        "//verible/verilog/preprocessor:verilog-preprocess",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",

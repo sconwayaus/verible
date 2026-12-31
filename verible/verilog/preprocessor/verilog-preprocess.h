@@ -83,12 +83,18 @@ struct VerilogPreprocessData {
   struct MacroInvocation {
     verible::TokenInfo invocation;
     std::optional<verible::TokenInfo> definition;
+    bool active = true;
   };
 
   // Source tokens for navigation, in preprocessing order. Inactive and
   // unresolved invocations have no definition.
   std::vector<MacroInvocation> macro_invocations;
   std::vector<verible::TokenInfo> macro_declarations;
+
+  // Rename needs the complete history, including definitions removed by
+  // undef and directive operands that are not ordinary invocations.
+  std::vector<MacroDefinition> macro_history;
+  std::vector<MacroInvocation> macro_directives;
 
   struct MacroIncludeSource {
     std::string path;
@@ -143,6 +149,7 @@ class VerilogPreprocess {
     bool expand_macros = false;
     // Record source invocations and their active definitions without expansion.
     bool collect_macro_bindings = false;
+    bool collect_macro_history = false;
     // TODO(hzeller): Provide a map of command-line provided +define+'s
   };
 
@@ -164,6 +171,12 @@ class VerilogPreprocess {
   static VerilogPreprocessData ScanMacroBindings(
       const TokenStreamView &token_stream, std::string_view source_path,
       MacroIncludeOpener opener);
+
+  // Scan ordered roots with a shared macro environment. The result owns the
+  // source text backing every source token, including those from the roots.
+  static VerilogPreprocessData ScanMacroProject(
+      const std::vector<MacroInclude> &roots, MacroIncludeOpener opener,
+      const FileList::PreprocessingInfo &preprocessing);
 
   // TODO(fangism): ExpandMacro, ExpandMacroCall
   // TODO(b/111544845): ExpandEvalStringLiteral
@@ -189,8 +202,10 @@ class VerilogPreprocess {
                                      bool forward);
 
   void ScanTokens(const TokenStreamView &token_stream, bool is_include);
+  void ScanMacroSource(MacroInclude source);
   void ScanMacroInclude(std::string_view include_path);
 
+  void RecordMacroDirective(const verible::TokenInfo &name, bool active);
   void RecordMacroInvocations(const verible::TokenInfo &token);
 
   absl::Status HandleDefine(TokenStreamView::const_iterator,
@@ -243,6 +258,12 @@ class VerilogPreprocess {
       UpdateCondition(token, condition);
     }
 
+    // An elsif is evaluated only if the enclosing block is enabled and
+    // no previous branch has matched.
+    bool CanSelectNextBranch() const {
+      return outer_scope_enabled_ && !any_branch_matched_;
+    }
+
     // Is the current block selected, i.e. should tokens pass through.
     bool InSelectedBranch() const {
       return outer_scope_enabled_ && current_branch_condition_met_;
@@ -271,9 +292,12 @@ class VerilogPreprocess {
     }
 
     const verible::TokenInfo &token() const { return branch_token_; }
+    std::string_view guard_name() const { return guard_name_; }
+    void set_guard_name(std::string_view name) { guard_name_ = name; }
 
    private:
     const bool outer_scope_enabled_;
+    std::string_view guard_name_;
     verible::TokenInfo branch_token_;  // FYI for error reporting.
     bool any_branch_matched_ = false;  // only if no branch, `else will
     bool in_else_ = false;
