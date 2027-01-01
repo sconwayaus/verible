@@ -1590,12 +1590,17 @@ TEST_F(VerilogLanguageServerTest, MacroDefinitionAfterUndefineall) {
                                        "module m;\n"
                                        "  localparam A = `ACTIVE;\n"
                                        "  localparam B = `WIDTH;\n"
-                                       "endmodule\n")));
+                                       "endmodule\n"
+                                       "`ifdef WIDTH\n"
+                                       "`define DEAD 1\n"
+                                       "`endif\n")));
   GetResponse();
   ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 6, 18)));
   CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {3, 8},
                                           {3, 14}, uri);
   ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 7, 18)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 4, 10, 8)));
   EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
 }
 
@@ -3583,6 +3588,40 @@ std::string PrepareRenameRequest(
                   {"params", params}};
   return request.dump();
 }
+TEST_F(VerilogLanguageServerSymbolTableTest, RenameMacroAfterUndefineall) {
+  const auto uri = PathToLSPUri(root_dir + "/m.sv");
+  const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",
+                                                    "verible.filelist");
+  ASSERT_OK(SendRequest(
+      DidOpenRequest(uri,
+                     "`define WIDTH 8\n"
+                     "`undefineall\n"
+                     "`ifdef WIDTH\n"
+                     "`define DEAD 1\n"
+                     "`else\n"
+                     "`define ACTIVE 1\n"
+                     "`endif\n"
+                     "module m; localparam A = `ACTIVE; endmodule\n")));
+  GetResponse();
+  verible::lsp::RenameParams rename;
+  rename.textDocument.uri = uri;
+  rename.position = {3, 8};
+  rename.newName = "NEW";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  EXPECT_TRUE(json::parse(GetResponse()).contains("error"));
+  rename.position = {7, 26};
+  rename.newName = "ENABLED";
+  ASSERT_OK(SendRequest(RenameRequest(rename)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const auto edits = response["result"]["changes"][uri];
+  ASSERT_EQ(edits.size(), 2);
+  EXPECT_EQ(edits[0]["range"]["start"]["line"], 5);
+  EXPECT_EQ(edits[1]["range"]["start"]["line"], 7);
+  EXPECT_EQ(edits[0]["newText"], "ENABLED");
+  EXPECT_EQ(edits[1]["newText"], "ENABLED");
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameMacroAtInvocation) {
   const auto uri = PathToLSPUri(root_dir + "/m.sv");
   const verible::file::testing::ScopedTestFile list(root_dir, "m.sv\n",

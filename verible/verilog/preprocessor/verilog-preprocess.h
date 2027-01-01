@@ -27,9 +27,6 @@
 //   body text to lexer.  This approach works if the definition text
 //   does not depend on the start-condition state at the macro call site.
 // TODO(fangism): implement conditional evaluation policy (`ifdef, `else, ...)
-// TODO(fangism): token concatenation, e.g. a``b
-//   This will produce tokens that are not in the original source text.
-// TODO(fangism): token string-ification (turning symbol names into strings)
 // TODO(fangism): evaluate `defines inside `defines at expansion time.
 
 #ifndef VERIBLE_VERILOG_PREPROCESSOR_VERILOG_PREPROCESS_H_
@@ -76,6 +73,9 @@ struct VerilogPreprocessData {
   // Resulting token stream after preprocessing
   verible::TokenStreamView preprocessed_token_stream;
   std::vector<TokenSequence> lexed_macros_backup;
+  // Generated tokens may span multiple macro arguments. Keep their backing
+  // text stable even when the container grows or the result is moved.
+  std::vector<std::unique_ptr<std::string>> generated_macro_text;
 
   // A backup memory that owns the content of the included files.
   std::vector<std::unique_ptr<verible::TextStructure>> included_text_structure;

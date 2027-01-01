@@ -2802,7 +2802,8 @@ class RenameMacroAudit {
       }
       if (kind == MacroIdItem) macro_items.insert(item.text().substr(1));
       if ((IsPreprocessorControlFlow(kind) && !guarded) || kind == PP_undef ||
-          kind == MacroCallId || kind == MacroIdentifier || kind == MacroArg)
+          kind == PP_undefineall || kind == MacroCallId ||
+          kind == MacroIdentifier || kind == MacroArg)
         return false;
     }
     return true;

@@ -347,6 +347,22 @@ TEST(VerilogPreprocessTest, UndefineallSharesIncludedDefinitions) {
   }
 }
 
+TEST(VerilogPreprocessTest, UndefineallClearsEarlierFilesInCompilationUnit) {
+  const auto data = VerilogPreprocess::ScanMacroProject(
+      {{"first.sv", "`define FIRST 1\n`include \"header.svh\"\n"},
+       {"second.sv",
+        "`undefineall\n`ifdef FIRST\n`define DEAD 1\n`endif\n"
+        "`ifndef HEADER\n`define ACTIVE 1\n`endif\n"}},
+      [](std::string_view, std::string_view) {
+        return VerilogPreprocess::MacroInclude{"header.svh",
+                                               "`define HEADER 1\n"};
+      },
+      {});
+  ASSERT_TRUE(data.errors.empty());
+  ASSERT_EQ(data.macro_definitions.size(), 1);
+  EXPECT_TRUE(data.macro_definitions.contains("ACTIVE"));
+}
+
 TEST(VerilogPreprocessTest, UndefNonexistentMacro) {
   PreprocessorTester tester("`undef FOO");
   EXPECT_PARSE_OK();
@@ -841,6 +857,23 @@ $display(1,,0,,"C");
 $display(5,,0,,"C");
 endmodule
 `undef MACRO)"},
+
+      {"[** Nested argument substitution, token pasting and stringification "
+       "**]",
+       R"(
+`define JOIN(a,b) a``b
+`define STRINGIFY(x) `"x`"
+`define DECLARE(n) wire `JOIN(n,_wire); localparam S = `STRINGIFY(n);
+module m;
+`DECLARE(data)
+endmodule)",
+       R"(
+`define JOIN(a,b) a``b
+`define STRINGIFY(x) `"x`"
+`define DECLARE(n) wire `JOIN(n,_wire); localparam S = `STRINGIFY(n);
+module m;
+wire data_wire; localparam S = "data";
+endmodule)"},
 
       {"[** Nested callable macros **]",
        R"(

@@ -1038,13 +1038,80 @@ TEST_F(RenameTest, MacroArgumentWithKeywordSpelling) {
 
 TEST_F(RenameTest, MacroNameRejectsCompilerDirectives) {
   Open("`define WIDTH 8\nmodule m; localparam A = `WIDTH; endmodule\n");
-  for (const char *name : {"ifdef", "timescale", "undef", "default_nettype"}) {
-    EXPECT_TRUE(Rename(0, 8, name).changes.empty()) << name;
-    EXPECT_FALSE(reason.empty()) << name;
+  const char *reserved[] = {
+      "begin_keywords",
+      "celldefine",
+      "default_nettype",
+      "define",
+      "else",
+      "elsif",
+      "end_keywords",
+      "endcelldefine",
+      "endif",
+      "ifdef",
+      "ifndef",
+      "include",
+      "line",
+      "nounconnected_drive",
+      "pragma",
+      "resetall",
+      "timescale",
+      "unconnected_drive",
+      "undef",
+      "undefineall",
+      "__FILE__",
+      "__LINE__",
+  };
+  for (const auto &[line, column] : {std::pair{0, 8}, std::pair{1, 27}}) {
+    for (const char *name : reserved) {
+      EXPECT_TRUE(Rename(line, column, name).changes.empty()) << name;
+      EXPECT_FALSE(reason.empty()) << name;
+    }
+    const auto changes = Rename(line, column, "SIZE").changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), 2);
+    EXPECT_EQ(edits[0].range.start.line, 0);
+    EXPECT_EQ(edits[1].range.start.line, 1);
+    EXPECT_EQ(edits[0].newText, "SIZE");
+    EXPECT_EQ(edits[1].newText, "SIZE");
   }
-  const auto changes = Rename(0, 8, "SIZE").changes;
+}
+
+TEST_F(RenameTest, MacroRenameAfterUndefineall) {
+  Open(
+      "`define WIDTH 8\n"
+      "`undefineall\n"
+      "`ifndef WIDTH\n"
+      "`define ACTIVE 1\n"
+      "`endif\n"
+      "`ifdef WIDTH\n"
+      "`define DEAD 1\n"
+      "`endif\n"
+      "module m; localparam A = `ACTIVE; endmodule\n");
+  EXPECT_TRUE(Rename(6, 8, "NEW").changes.empty());
+  const auto changes = Rename(3, 8, "ENABLED").changes;
   ASSERT_EQ(changes.size(), 1) << reason;
-  EXPECT_EQ(changes.at(uri).size(), 2);
+  const auto edits = changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 2);
+  EXPECT_EQ(edits[0].range.start.line, 3);
+  EXPECT_EQ(edits[1].range.start.line, 8);
+  EXPECT_EQ(edits[0].newText, "ENABLED");
+  EXPECT_EQ(edits[1].newText, "ENABLED");
+}
+
+TEST_F(RenameTest, RejectPartialRenamesInsideNestedExpansions) {
+  for (const char *body : {"x``_suffix", "`\"x`\""}) {
+    Open(std::string("`define INNER(x) ") + body +
+         "\n`define OUTER(y) `INNER(y)\n"
+         "module m; localparam A = `OUTER(foo); endmodule\n");
+    EXPECT_TRUE(Rename(0, 8).changes.empty());
+    EXPECT_TRUE(Rename(0, 14).changes.empty());
+    EXPECT_TRUE(Rename(1, 8).changes.empty());
+    EXPECT_TRUE(Rename(1, 14).changes.empty());
+    EXPECT_TRUE(Rename(2, 27).changes.empty());
+  }
 }
 
 TEST_F(RenameTest, MacroArgumentRejectsUnusedParameterCollision) {
@@ -1358,6 +1425,7 @@ TEST_F(RenameTest, GuardedMacroDefinitionsAndUnrelatedAssignment) {
   for (const auto *definition :
        {"`define SET data = 1;\n", "`define SET u.data = 1;\n",
         "`define SET u(.*);\n", "`define SET `OTHER\n",
+        "`define SET b = 1;\n`undefineall\n",
         "`define SET b = 1;\n`define SET data = 1;\n",
         "`ifndef GUARD\n`define GUARD\n"
         "`define SET b = 1;\nlogic data;\n`endif\n",

@@ -303,7 +303,8 @@ Select a macro name in its definition, invocation, active conditional test
 or undefinition. Enter the new name without a backtick. Compiler directive
 names such as `ifdef` and `timescale` are reserved. The server follows
 the selected definition through its uses and matching undefinition. A later
-definition has its own references. Signals with the same name keep their
+definition has its own references. An active `` `undefineall `` ends the
+lifetime of all current definitions. Signals with the same name keep their
 spelling.
 
 ```systemverilog
