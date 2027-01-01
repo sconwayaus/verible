@@ -1167,6 +1167,20 @@ TEST_F(RenameTest, ShadowedLocalparams) {
   EXPECT_EQ(Rename(1, 25).changes[uri].size(), 2) << reason;
 }
 
+TEST_F(RenameTest, AmbiguousPackageParameterRefusesPartialRename) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(
+      "package a; parameter int N = 1; endpackage\n"
+      "package b; parameter int N = 2; endpackage\n"
+      "module m; import a::*, b::*; int x = N; endmodule\n"
+      "module n; int y = a::N; endmodule\n");
+  EXPECT_TRUE(Rename(0, 25).changes.empty());
+  EXPECT_TRUE(Rename(1, 25).changes.empty());
+  EXPECT_TRUE(Rename(2, 37).changes.empty());
+  EXPECT_TRUE(Rename(3, 21).changes.empty());
+}
+
 TEST_F(RenameTest, ParameterImportsAndSharedUses) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(sources_dir, "m.sv\n", "verible.filelist");
