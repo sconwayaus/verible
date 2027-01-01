@@ -57,7 +57,7 @@ BRANCHES_TO_UPDATE=(
     "lsp_project_snapshot lsp_project_tracking"
     "lsp_background_analysis lsp_project_snapshot lsp_scope_completion"
     "lsp_local_rename lsp_background_analysis"
-    "check-instantiations"
+    "check-instantiations fix-package_reexports"
     "lsp_instantiation_diagnostics lsp_background_analysis check-instantiations"
     "lsp_project_rename lsp_local_rename lsp_instantiation_diagnostics"
     "lsp_callable_rename lsp_project_rename"
