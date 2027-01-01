@@ -1080,6 +1080,26 @@ void CheckDefinitionResponseSingleDefinition(const json &response, int id,
   CheckDefinitionEntry(response["result"][0], start, end, file_uri);
 }
 
+TEST_F(VerilogLanguageServerTest, CompleteMacrosAfterUndefineall) {
+  const std::string uri = "file://macro_clear_completion.sv";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define WIDTH 8\n"
+                                       "`undefineall\n"
+                                       "`ifdef WIDTH\n"
+                                       "`define DEAD 1\n"
+                                       "`else\n"
+                                       "`define ACTIVE 1\n"
+                                       "`endif\n"
+                                       "module m;\n"
+                                       "logic a = `")));
+  GetResponse();
+  ASSERT_OK(SendRequest(TextDocumentPositionBasedRequest(
+      "textDocument/completion", uri, 2, 8, 11)));
+  const auto items = json::parse(GetResponse())["result"];
+  ASSERT_EQ(items.size(), 1);
+  EXPECT_EQ(items[0]["label"], "ACTIVE");
+}
+
 TEST_F(VerilogLanguageServerTest, CompleteActiveMacrosInUnsavedSource) {
   const std::string uri = "file://macro_completion.sv";
   ASSERT_OK(SendRequest(DidOpenRequest(uri,
