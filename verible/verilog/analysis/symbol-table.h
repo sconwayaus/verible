@@ -400,6 +400,7 @@ struct SymbolInfo {
 
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
+  bool is_type_parameter = false;
 
   bool is_ansi_port = false;
   bool is_type_parameter = false;
@@ -710,6 +711,12 @@ absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
 // True only if lexical lookup finds neither a declaration nor an ambiguity.
 bool IsNameAvailable(const SymbolTableNode &context, std::string_view name,
                      std::string_view use_location);
+
+// A wildcard port connection can use an existing import, but cannot trigger
+// a new wildcard package import. An ambiguous binding returns an error.
+absl::StatusOr<const SymbolTableNode *> LookupImplicitPortSymbol(
+    const SymbolTableNode &context, std::string_view name,
+    std::string_view use_location, bool wildcard = true);
 
 // Look up a name with the same lexical scoping as an unqualified reference.
 // Use location identifies the source where the lookup takes place.
