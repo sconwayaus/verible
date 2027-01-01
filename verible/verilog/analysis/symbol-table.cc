@@ -2951,6 +2951,16 @@ class PackageLookup {
     return exported.ok() && *exported == target;
   }
 
+  // IEEE 1800-2017 23.3.2.4. Only a prior unqualified use can turn a
+  // wildcard candidate into an imported name for a subsequent .*.
+  absl::StatusOr<const SymbolTableNode *> FindImplicitImport(
+      const SymbolTableNode &scope, std::string_view use) {
+    const auto named = FindImports(scope, false, {}, use);
+    if (!named.ok() || *named) return named;
+    if (!HasUnqualifiedUse(scope, use)) return nullptr;
+    return FindImports(scope, true, {}, use);
+  }
+
   absl::StatusOr<const SymbolTableNode *> FindNamedExport(
       const SymbolTableNode &scope, std::string_view source) {
     if (scope.Find(name_) != scope.end()) return nullptr;
@@ -3050,13 +3060,21 @@ class PackageLookup {
     return nullptr;
   }
 
-  bool HasUnqualifiedUse(const SymbolTableNode &scope) {
+  bool HasUnqualifiedUse(const SymbolTableNode &scope,
+                         std::string_view before = {}) {
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
       const auto &component = ref.components->Value();
       if (component.ref_type == ReferenceType::kUnqualified &&
           component.identifier == name_) {
-        return true;
+        if (before.empty()) return true;
+        const auto *file = scope.Value().file_origin;
+        const auto *text = file ? file->GetTextStructure() : nullptr;
+        if (text && text->ContainsText(before) &&
+            text->ContainsText(component.identifier) &&
+            component.identifier.data() < before.data()) {
+          return true;
+        }
       }
     }
     for (const auto &[name, child] : scope) {
@@ -3064,7 +3082,8 @@ class PackageLookup {
         continue;
       }
       const auto imported = FindImportedName(child);
-      if (imported.ok() && *imported == nullptr && HasUnqualifiedUse(child)) {
+      if (imported.ok() && *imported == nullptr &&
+          HasUnqualifiedUse(child, before)) {
         return true;
       }
     }
@@ -3124,6 +3143,22 @@ static bool DeclaredBeforeUse(const SymbolTableNode &declaration,
   const auto name = *declaration.Key();
   return !source->GetTextStructure()->ContainsText(name) ||
          name.data() < use.data();
+}
+
+absl::StatusOr<const SymbolTableNode *> LookupImplicitPortSymbol(
+    const SymbolTableNode &context, std::string_view name,
+    std::string_view use_location, bool wildcard) {
+  if (!wildcard) return LookupSymbolUpwards(context, name, use_location);
+  PackageLookup lookup(name);
+  for (auto *scope = &context; scope; scope = scope->Parent()) {
+    const auto *found = LookupSymbolThroughInheritedScopes(*scope, name);
+    if (found && DeclaredBeforeUse(*found, *scope, use_location)) {
+      return found;
+    }
+    const auto imported = lookup.FindImplicitImport(*scope, use_location);
+    if (!imported.ok() || *imported) return imported;
+  }
+  return nullptr;
 }
 
 // Search up-scope, stopping at the first visible declaration.
