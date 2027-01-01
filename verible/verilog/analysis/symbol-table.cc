@@ -2121,12 +2121,12 @@ class PackageLookup {
   }
 
   absl::StatusOr<const SymbolTableNode *> FindImportedName(
-      const SymbolTableNode &scope) {
-    auto explicit_import = FindImports(scope, false);
+      const SymbolTableNode &scope, std::string_view use = {}) {
+    auto explicit_import = FindImports(scope, false, {}, use);
     if (!explicit_import.ok() || *explicit_import != nullptr) {
       return explicit_import;
     }
-    return FindImports(scope, true);
+    return FindImports(scope, true, {}, use);
   }
 
   // IEEE 1800-2017 23.3.2.4. Only a prior unqualified use can turn a
@@ -2241,16 +2241,20 @@ class PackageLookup {
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
       const auto &component = ref.components->Value();
-      if (component.ref_type == ReferenceType::kUnqualified &&
-          component.identifier == name_) {
-        if (before.empty()) return true;
-        const auto *file = scope.Value().file_origin;
-        const auto *text = file ? file->GetTextStructure() : nullptr;
-        if (text && text->ContainsText(before) &&
-            text->ContainsText(component.identifier) &&
-            component.identifier.data() < before.data()) {
-          return true;
-        }
+      if (component.ref_type != ReferenceType::kUnqualified ||
+          component.identifier != name_)
+        continue;
+      if (before.empty()) return true;
+      const auto *file = scope.Value().file_origin;
+      const auto *text = file ? file->GetTextStructure() : nullptr;
+      if (!text || !text->ContainsText(before) ||
+          !text->ContainsText(component.identifier) ||
+          component.identifier.data() >= before.data())
+        continue;
+      // An earlier use can precede the import or refer to an outer declaration.
+      const auto prior = FindImports(scope, true, {}, component.identifier);
+      if (!prior.ok() || (*prior && *prior == component.resolved_symbol)) {
+        return true;
       }
     }
     for (const auto &[name, child] : scope) {
@@ -2291,14 +2295,15 @@ absl::StatusOr<const SymbolTableNode *> LookupImplicitPortSymbol(
 // Search up-scope, stopping at the first symbol found in the nearest scope.
 static absl::StatusOr<const SymbolTableNode *> LookupSymbolUpwards(
     const SymbolTableNode &context, std::string_view symbol,
-    std::string_view /*use_location*/) {
+    std::string_view use_location) {
   PackageLookup package_lookup(symbol);
   const SymbolTableNode *current_context = &context;
   do {
     const SymbolTableNode *found =
         LookupSymbolThroughInheritedScopes(*current_context, symbol);
     if (found != nullptr) return found;
-    const auto imported = package_lookup.FindImportedName(*current_context);
+    const auto imported =
+        package_lookup.FindImportedName(*current_context, use_location);
     if (!imported.ok() || *imported != nullptr) return imported;
 
     // Point to next enclosing scope.
@@ -2343,7 +2348,7 @@ static void ResolveUnqualifiedName(ReferenceComponent *component,
   VLOG(2) << __FUNCTION__ << ": " << component;
   const std::string_view key(component->identifier);
   // Find the first symbol whose name matches, without regard to its metatype.
-  const auto resolved = LookupSymbolUpwards(context, key);
+  const auto resolved = LookupSymbolUpwards(context, key, key);
   if (!resolved.ok()) {
     diagnostics->push_back(resolved.status());
     return;
