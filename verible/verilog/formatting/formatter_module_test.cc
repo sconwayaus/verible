@@ -3682,6 +3682,30 @@ TEST(FormatterEndToEndTest, NamedBlockColonSpacingWithComments) {
   RunFormatterTestCases(style, cases);
 }
 
+TEST(FormatterEndToEndTest, AlignedPortsPreserveEscapedNameTerminators) {
+  static constexpr FormatterTestCase cases[] = {
+      {R"sv(module m(input wire \a.b  , output wire q); endmodule
+)sv",
+       R"sv(module m (
+    input  wire \a.b ,
+    output wire q
+);
+endmodule
+)sv"},
+      {R"sv(module m(input wire a, input wire \b.c  , input wire longer); endmodule
+)sv",
+       R"sv(module m (
+    input wire a,
+    input wire \b.c ,
+    input wire longer
+);
+endmodule
+)sv"},
+  };
+  FormatStyle style;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, TernaryInsideSubscriptExpression_issue2597) {
   static constexpr FormatterTestCase kTestCases[] = {
       // Outside subscript

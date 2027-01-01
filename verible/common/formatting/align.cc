@@ -821,8 +821,10 @@ static void ComputeAlignedRowCellSpacings(
       int left_spacing;
       if (column_properties_it->Value().flush_left) {
         if (column_properties_it->Value().contains_delimiter) {
-          left_spacing = 0;
-          *accrued_spaces += padding;
+          // Keep delimiters adjacent unless the lexer requires a separator,
+          // as it does after an escaped SystemVerilog identifier.
+          left_spacing = ftoken->before.spaces_required;
+          *accrued_spaces += padding - left_spacing;
         } else {
           left_spacing = *accrued_spaces;
           *accrued_spaces = padding;
