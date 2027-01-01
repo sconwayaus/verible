@@ -879,6 +879,102 @@ TEST_F(RenameTest, RefusesIncompleteOrAmbiguousConnections) {
   EXPECT_TRUE(Rename(0, 15).changes.empty());
 }
 
+TEST_F(RenameTest, PackageImportsAndDefaultedWildcardInputs) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  const std::string declarations =
+      "package p; logic foo = 1; endpackage\n"
+      "module child(input logic foo = 0); endmodule\n";
+  for (const auto *caller :
+       {"import p::*;", "import p::foo;", "import p::*; wire q = foo;",
+        "import p::*; logic foo;", ""}) {
+    SCOPED_TRACE(caller);
+    const std::string_view body = caller;
+    const bool local = body.ends_with("logic foo;");
+    const bool imported =
+        body.ends_with("wire q = foo;") || body == "import p::foo;";
+    const bool connected = local || imported;
+    const std::string original =
+        declarations + "module top; " + caller + " child u(.*); endmodule\n";
+    Open(original);
+    const auto before = handler.GetSnapshot();
+    ASSERT_TRUE(before);
+    const auto &root = before->table().Root();
+    const auto &top = root.Find("top")->second;
+    const auto *actual = local ? &top.Find("foo")->second
+                         : imported
+                             ? &root.Find("p")->second.Find("foo")->second
+                             : nullptr;
+    const auto bindings = ResolvePortConnections(top.Find("u")->second);
+    ASSERT_TRUE(bindings);
+    ASSERT_EQ(bindings->size(), 1);
+    EXPECT_EQ(bindings->front().implicit_actual, actual);
+    const auto changes = Rename(1, 25, "bar").changes;
+    ASSERT_EQ(changes.size(), 1) << reason;
+    const auto edits =
+        changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+    ASSERT_EQ(edits.size(), connected ? 2 : 1);
+    verible::lsp::EditTextBuffer buffer(original);
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+      ASSERT_TRUE(buffer.ApplyChange(
+          {.range = it->range, .has_range = true, .text = it->newText}));
+    }
+    buffer.RequestContent([&](std::string_view text) {
+      EXPECT_EQ(text,
+                "package p; logic foo = 1; endpackage\n"
+                "module child(input logic bar = 0); endmodule\n"
+                "module top; " +
+                    std::string(caller) +
+                    (connected ? " child u(.bar(foo), .*); endmodule\n"
+                               : " child u(.*); endmodule\n"));
+      Open(text);
+    });
+    const auto after = handler.GetSnapshot();
+    ASSERT_TRUE(after);
+    EXPECT_TRUE(CheckModuleInstantiations(after->table()).empty());
+    const auto &new_root = after->table().Root();
+    const auto &new_top = new_root.Find("top")->second;
+    const auto updated = ResolvePortConnections(new_top.Find("u")->second);
+    ASSERT_TRUE(updated);
+    ASSERT_EQ(updated->size(), 1);
+    const auto &connection = updated->front();
+    EXPECT_EQ(connection.formal,
+              &new_root.Find("child")->second.Find("bar")->second);
+    if (connected) {
+      EXPECT_EQ(connection.kind, ConnectionKind::kNamed);
+      const auto &owner = local ? new_top : new_root.Find("p")->second;
+      EXPECT_EQ(after->FindDefinitionNode(connection.expression),
+                &owner.Find("foo")->second);
+    } else {
+      EXPECT_EQ(connection.kind, ConnectionKind::kWildcard);
+      EXPECT_EQ(connection.implicit_actual, nullptr);
+    }
+  }
+}
+
+TEST_F(RenameTest, RefusesIncompatibleImplicitActuals) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  for (const auto *declaration :
+       {"logic [7:0] foo;", "localparam logic [7:0] foo = 1;",
+        "parameter type foo = logic;"}) {
+    SCOPED_TRACE(declaration);
+    Open(
+        "module child(input logic [3:0] foo = 0); endmodule\n"
+        "module top; " +
+        std::string(declaration) + " child u(.*); endmodule\n");
+    EXPECT_TRUE(Rename(0, 31, "bar").changes.empty());
+  }
+  for (const auto *direction : {"output logic", "inout wire"}) {
+    SCOPED_TRACE(direction);
+    Open("module child(" + std::string(direction) +
+         " foo); endmodule\n"
+         "module top; localparam logic foo = 1; child u(.*); endmodule\n");
+    EXPECT_TRUE(Rename(0, 14 + std::string_view(direction).size(), "bar")
+                    .changes.empty());
+  }
+}
+
 TEST_F(RenameTest, PassThroughAcrossUnsavedAndClosedCallers) {
   using verible::file::testing::ScopedTestFile;
   const ScopedTestFile list(sources_dir, "m.sv\na.sv\nb.sv\n",
@@ -934,6 +1030,28 @@ TEST_F(RenameTest, PassThroughAcrossUnsavedAndClosedCallers) {
   const auto snapshot = handler.GetSnapshot();
   ASSERT_TRUE(snapshot);
   EXPECT_TRUE(CheckModuleInstantiations(snapshot->table()).empty());
+  const auto &root = snapshot->table().Root();
+  for (const auto *caller_name : {"a", "b", "m"}) {
+    const auto &parent = root.Find(caller_name)->second;
+    const bool is_child = parent.Key()->compare("m") == 0;
+    const auto connections =
+        ResolvePortConnections(parent.Find(is_child ? "l" : "u")->second);
+    ASSERT_TRUE(connections);
+    ASSERT_EQ(connections->size(), 1);
+    const auto &connection = connections->front();
+    const auto &callee = root.Find(is_child ? "leaf" : "m")->second;
+    EXPECT_EQ(connection.formal,
+              &callee.Find(is_child ? "data" : "fresh")->second);
+    EXPECT_EQ(snapshot->FindDefinitionNode(connection.expression),
+              &parent.Find(is_child ? "fresh" : "data")->second);
+  }
+  const auto &parent = root.Find("a")->second;
+  const auto sibling = ResolvePortConnections(parent.Find("v")->second);
+  ASSERT_TRUE(sibling);
+  ASSERT_EQ(sibling->size(), 1);
+  EXPECT_EQ(sibling->front().formal,
+            &root.Find("leaf")->second.Find("data")->second);
+  EXPECT_EQ(sibling->front().implicit_actual, &parent.Find("data")->second);
   const auto reverse = Rename(0, 15, "data").changes;
   ASSERT_EQ(reverse.size(), 3);
   EXPECT_EQ(reverse.at(uri).size(), 2);

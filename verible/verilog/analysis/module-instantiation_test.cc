@@ -109,6 +109,109 @@ TEST_F(InstantiationTest, OnlyUniqueOverridableParametersAreValid) {
   EXPECT_EQ(checked, 6);
 }
 
+TEST_F(InstantiationTest, ValueParametersSupplyInputConnectionsOnly) {
+  ScopedTestFile file(testing::TempDir(), R"(
+module child(input logic foo); endmodule
+module writer(output logic foo); endmodule
+module bidirectional(inout wire foo); endmodule
+module parent;
+  parameter logic foo = 1;
+  child u(.*), v(.foo);
+  writer a(.*), b(.foo);
+  bidirectional c(.*), d(.foo);
+endmodule
+module other;
+  localparam logic foo = 1;
+  child u(.*), v(.foo);
+  writer a(.*), b(.foo);
+  bidirectional c(.*), d(.foo);
+endmodule
+module types;
+  parameter type foo = logic;
+  child u(.*), v(.foo);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+  const auto findings = CheckModuleInstantiations(
+      symbols_, {.omitted_output = true, .omitted_inout = true});
+  ASSERT_EQ(findings.size(), 10);
+  for (size_t i = 0; i < findings.size(); ++i) {
+    EXPECT_EQ(findings[i].code, i % 2 == 0
+                                    ? "instantiation-incompatible-implicit-port"
+                                    : "instantiation-unresolved-shorthand");
+    EXPECT_THAT(findings[i].message, HasSubstr("'foo'"));
+  }
+}
+
+TEST_F(InstantiationTest, DefaultedInputAndExplicitOpenConnections) {
+  ScopedTestFile file(testing::TempDir(), R"(
+module child(input logic [3:0] foo = 0); endmodule
+module required(input logic [3:0] foo); endmodule
+module absent;
+  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+  required missing(.*);
+endmodule
+module matching;
+  logic [3:0] foo;
+  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+endmodule
+module incompatible;
+  logic [7:0] foo;
+  child shorthand(.foo), wildcard(.*);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+  const auto findings = CheckModuleInstantiations(symbols_);
+  EXPECT_THAT(
+      Codes(findings),
+      ElementsAre(
+          "instantiation-omitted-port", "instantiation-unconnected-input",
+          "instantiation-unresolved-shorthand", "instantiation-omitted-port",
+          "instantiation-omitted-port", "instantiation-unconnected-input",
+          "instantiation-incompatible-implicit-port"));
+}
+
+TEST_F(InstantiationTest, PackageWildcardRequiresEarlierUseForDotStar) {
+  ScopedTestFile file(testing::TempDir(), R"(
+package p; logic foo; endpackage
+module child(input logic foo); endmodule
+module unused;
+  import p::*;
+  child u(.*);
+  wire q = foo;
+endmodule
+module named;
+  import p::foo;
+  child u(.*);
+endmodule
+module used;
+  import p::*;
+  wire q = foo;
+  child u(.*);
+endmodule
+module local_signal;
+  import p::*;
+  logic foo;
+  child u(.*);
+endmodule
+module no_import;
+  child u(.*);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  Resolve();
+  const auto findings = CheckModuleInstantiations(symbols_);
+  ASSERT_THAT(Codes(findings), ElementsAre("instantiation-omitted-port",
+                                           "instantiation-omitted-port"));
+  EXPECT_EQ(findings[0].range.start.line, 5);
+  EXPECT_EQ(findings[1].range.start.line, 23);
+}
+
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
   ScopedTestFile caller(
       testing::TempDir(),
@@ -263,13 +366,12 @@ endmodule
   Resolve();
   const auto findings =
       CheckModuleInstantiations(symbols_, {.omitted_output = true});
-  ASSERT_THAT(Codes(findings), ElementsAre("instantiation-localparam-override",
-                                           "instantiation-omitted-port",
-                                           "instantiation-unresolved-shorthand",
-                                           "instantiation-omitted-port",
-                                           "instantiation-unconnected-input",
-                                           "instantiation-omitted-port",
-                                           "instantiation-unconnected-input"));
+  ASSERT_THAT(Codes(findings),
+              ElementsAre("instantiation-localparam-override",
+                          "instantiation-incompatible-implicit-port",
+                          "instantiation-unconnected-input",
+                          "instantiation-incompatible-implicit-port",
+                          "instantiation-unconnected-input"));
   EXPECT_THAT(findings.back().message, HasSubstr("'a'"));
 }
 
