@@ -2,9 +2,11 @@
 
 ## SystemVerilog compatibility review of `my_master` at `3e4b70ce`
 
+The fixes and regression tests were merged into `my_master`. All 657 Bazel tests passed. Both formatter branches reproduced the 26-file baseline and preserved tokens and second-pass output with their options enabled.
+
 ### Reproduced defects
 
-- [ ] **High** — Preserve parameter and localparam input connections during port rename (IEEE 1800-2017 §§23.3.2.3–4).
+- [x] **High** — Preserve parameter and localparam input connections during port rename (IEEE 1800-2017 §§23.3.2.3–4).
 
   ```systemverilog
   module child(input logic foo);
@@ -20,7 +22,7 @@
 
   In `module-instantiation_test.cc` and `symbol-table-handler_test.cc`, cover both `parameter` and `localparam` with `.*` and `.foo`. Check for spurious omitted-input and unresolved-shorthand diagnostics. Renaming the actual to `bar` must preserve the formal with `.foo(bar)`. Reject unsafe edits when the binding is uncertain. Verify that constants cannot serve as writable output or inout actuals.
 
-- [ ] **High** — Prevent `.*` from importing a package member during port rename (IEEE 1800-2017 §23.3.2.4).
+- [x] **High** — Prevent `.*` from importing a package member during port rename (IEEE 1800-2017 §23.3.2.4).
 
   ```systemverilog
   package p;
@@ -46,7 +48,7 @@
   | `import p::*; logic foo;` | Local `foo` |
   | No matching declaration or import | Port default |
 
-- [ ] **High** — Reject all compiler directive names during macro rename (IEEE 1800-2017 Clause 22, especially §22.5.1).
+- [x] **High** — Reject all compiler directive names during macro rename (IEEE 1800-2017 Clause 22, especially §22.5.1).
 
   ```systemverilog
   `define WIDTH 8
@@ -66,7 +68,7 @@
 
   Share directive recognition between the lexer and `macro-rename.cc`. Add table-driven tests in `verilog-lexer_test.cc` and `symbol-table-handler_test.cc` for every standard directive, including those that normally take arguments. Test both declaration and invocation selections. Expect no edits for reserved names and both edits for `SIZE`.
 
-- [ ] **Medium** — Honor `` `undefineall `` in preprocessing and macro editor features (IEEE 1800-2017 §22.5.3).
+- [x] **Medium** — Honor `` `undefineall `` in preprocessing and macro editor features (IEEE 1800-2017 §22.5.3).
 
   ```systemverilog
   `define WIDTH 8
@@ -96,15 +98,15 @@
 
 These cases need coverage beyond the four reproductions above. Check existing tests first and add missing cases.
 
-- [ ] **High** — Test defaulted input ports in `module-instantiation_test.cc`. Compare omission, explicit `.foo()`, shorthand `.foo` and `.*` with and without a matching caller declaration. Distinguish default use, an open connection and a missing required name. Include incompatible widths and check that rename preserves the original connection semantics.
-- [ ] **High** — Test rename results in `symbol-table-handler_test.cc` and `verilog-language-server_test.cc`. Apply the workspace edits, reparse the project and check each reference against its intended declaration. Include a closed caller, an unsaved buffer and an unrelated same-spelled symbol. Check diagnostics after the edit.
-- [ ] **High** — Test package lookup in `symbol-table_test.cc`. Cover explicit and wildcard imports, local shadowing and two packages exporting the same name. Verify that ambiguous references do not silently select a declaration or permit an unsafe rename.
-- [ ] **High** — Exercise nested macro expansion, token concatenation, stringification and conditional definitions in `verilog-preprocess_test.cc` and `symbol-table-handler_test.cc`. Check expansion results and reject partial renames when generated identifiers have no unique editable source.
-- [ ] **High** — Test declaration splitting in `one-variable-per-declaration-rule_test.cc`. Apply each autofix and reparse. Verify inherited directions, signedness, packed dimensions, attributes and variable lifetime for every declarator. Withhold the fix if splitting would change meaning.
-- [ ] **Medium** — Test parameter values displayed by hover in `verilog-language-server_test.cc`. Cover signed arithmetic, width truncation, unsized literals, X/Z values and instance overrides. Check exact supported values and ensure unsupported expressions or overrides do not produce misleading constants.
-- [ ] **Medium** — Test named and unnamed generate blocks, nested generate loops and hierarchical references in `symbol-table_test.cc` and `symbol-table-handler_test.cc`. Verify scope resolution and ensure edits leave unrelated declarations in sibling scopes unchanged.
-- [ ] **Medium** — Test modport aliases, interface arrays and parameterized interfaces in `module-instantiation_test.cc` and `symbol-table-handler_test.cc`. Verify that renaming a member preserves independent aliases and reaches the intended connected instances.
-- [ ] **Medium** — Add self-contained formatter cases in `formatter_module_test.cc` for escaped identifier terminators, macro line continuations, compiler directives and attributes. Check syntax, non-whitespace token preservation, directive boundaries and second-pass idempotence.
+- [x] **High** — Test defaulted input ports in `module-instantiation_test.cc`. Compare omission, explicit `.foo()`, shorthand `.foo` and `.*` with and without a matching caller declaration. Distinguish default use, an open connection and a missing required name. Include incompatible widths and check that rename preserves the original connection semantics.
+- [x] **High** — Test rename results in `symbol-table-handler_test.cc` and `verilog-language-server_test.cc`. Apply the workspace edits, reparse the project and check each reference against its intended declaration. Include a closed caller, an unsaved buffer and an unrelated same-spelled symbol. Check diagnostics after the edit.
+- [x] **High** — Test package lookup in `symbol-table_test.cc`. Cover explicit and wildcard imports, local shadowing and two packages exporting the same name. Verify that ambiguous references do not silently select a declaration or permit an unsafe rename.
+- [x] **High** — Exercise nested macro expansion, token concatenation, stringification and conditional definitions in `verilog-preprocess_test.cc` and `symbol-table-handler_test.cc`. Check expansion results and reject partial renames when generated identifiers have no unique editable source.
+- [x] **High** — Test declaration splitting in `one-variable-per-declaration-rule_test.cc`. Apply each autofix and reparse. Verify inherited directions, signedness, packed dimensions, attributes and variable lifetime for every declarator. Withhold the fix if splitting would change meaning.
+- [x] **Medium** — Test parameter values displayed by hover in `verilog-language-server_test.cc`. Cover signed arithmetic, width truncation, unsized literals, X/Z values and instance overrides. Check exact supported values and ensure unsupported expressions or overrides do not produce misleading constants.
+- [x] **Medium** — Test named and unnamed generate blocks, nested generate loops and hierarchical references in `symbol-table_test.cc` and `symbol-table-handler_test.cc`. Verify scope resolution and ensure edits leave unrelated declarations in sibling scopes unchanged.
+- [x] **Medium** — Test modport aliases, interface arrays and parameterized interfaces in `module-instantiation_test.cc` and `symbol-table-handler_test.cc`. Verify that renaming a member preserves independent aliases and reaches the intended connected instances.
+- [x] **Medium** — Add self-contained formatter cases in `formatter_module_test.cc` for escaped identifier terminators, macro line continuations, compiler directives and attributes. Check syntax, non-whitespace token preservation, directive boundaries and second-pass idempotence.
 
 ## Review findings from `my_master` at `87297b0c`
 
