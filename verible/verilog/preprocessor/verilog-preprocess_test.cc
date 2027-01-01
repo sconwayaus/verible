@@ -347,6 +347,22 @@ TEST(VerilogPreprocessTest, UndefineallSharesIncludedDefinitions) {
   }
 }
 
+TEST(VerilogPreprocessTest, UndefineallClearsEarlierFilesInCompilationUnit) {
+  const auto data = VerilogPreprocess::ScanMacroProject(
+      {{"first.sv", "`define FIRST 1\n`include \"header.svh\"\n"},
+       {"second.sv",
+        "`undefineall\n`ifdef FIRST\n`define DEAD 1\n`endif\n"
+        "`ifndef HEADER\n`define ACTIVE 1\n`endif\n"}},
+      [](std::string_view, std::string_view) {
+        return VerilogPreprocess::MacroInclude{"header.svh",
+                                               "`define HEADER 1\n"};
+      },
+      {});
+  ASSERT_TRUE(data.errors.empty());
+  ASSERT_EQ(data.macro_definitions.size(), 1);
+  EXPECT_TRUE(data.macro_definitions.contains("ACTIVE"));
+}
+
 TEST(VerilogPreprocessTest, UndefNonexistentMacro) {
   PreprocessorTester tester("`undef FOO");
   EXPECT_PARSE_OK();
