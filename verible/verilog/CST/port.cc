@@ -205,6 +205,10 @@ const verible::SyntaxTreeNode *GetUnpackedDimensionsFromTaskFunctionPortItem(
                                    2, NodeEnum::kUnpackedDimensions);
 }
 
+const Symbol *GetDirectionFromTaskFunctionPortItem(const Symbol &symbol) {
+  return verible::GetSubtreeAsSymbol(symbol, NodeEnum::kPortItem, 0);
+}
+
 const Symbol *GetTypeOfTaskFunctionPortItem(const verible::Symbol &symbol) {
   const auto &type_id_dimensions =
       GetTypeIdDimensionsFromTaskFunctionPortItem(symbol);
