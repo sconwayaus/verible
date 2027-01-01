@@ -16,10 +16,12 @@
 #define VERIBLE_VERILOG_ANALYSIS_CHECKERS_EXPLICIT_FUNCTION_TASK_PARAMETER_TYPE_RULE_H_
 
 #include <set>
+#include <string_view>
 
+#include "absl/status/status.h"
 #include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/syntax-tree-lint-rule.h"
-#include "verible/common/text/symbol.h"
+#include "verible/common/text/concrete-syntax-tree.h"
 #include "verible/common/text/syntax-tree-context.h"
 #include "verible/verilog/analysis/descriptions.h"
 
@@ -27,7 +29,7 @@ namespace verilog {
 namespace analysis {
 
 // ExplicitFunctionTaskParameterTypeRule checks that every function and task
-// parameter have explicitly defined a storage type.
+// parameter has an explicit storage type and, optionally, a direction.
 class ExplicitFunctionTaskParameterTypeRule
     : public verible::SyntaxTreeLintRule {
  public:
@@ -35,12 +37,15 @@ class ExplicitFunctionTaskParameterTypeRule
 
   static const LintRuleDescriptor &GetDescriptor();
 
-  void HandleSymbol(const verible::Symbol &symbol,
-                    const verible::SyntaxTreeContext &context) final;
+  absl::Status Configure(std::string_view configuration) final;
+
+  void HandleNode(const verible::SyntaxTreeNode &list,
+                  const verible::SyntaxTreeContext &context) final;
 
   verible::LintRuleStatus Report() const final;
 
  private:
+  bool require_direction_ = false;
   std::set<verible::LintViolation> violations_;
 };
 

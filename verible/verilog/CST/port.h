@@ -86,6 +86,10 @@ verible::SymbolPtr MakeTaskFunctionPortItem(T0 &&direction,
       std::forward<T1>(type_id_dimensions), std::forward<T2>(default_value));
 }
 
+// Returns the direction token or kConstRef node, or nullptr if omitted.
+const verible::Symbol *GetDirectionFromTaskFunctionPortItem(
+    const verible::Symbol &);
+
 // Extract the kDataType from a single task/function port item.
 // The data type could contain only nullptrs (implicit).
 const verible::Symbol *GetTypeOfTaskFunctionPortItem(const verible::Symbol &);
