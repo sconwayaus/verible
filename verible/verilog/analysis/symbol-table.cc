@@ -3446,7 +3446,6 @@ absl::StatusOr<const SymbolTableNode *> LookupImplicitPortSymbol(
   return nullptr;
 }
 
-
 absl::StatusOr<const SymbolTableNode *> LookupImportedSymbol(
     const SymbolTableNode &scope, std::string_view name) {
   return PackageLookup(name).FindImportedName(scope);

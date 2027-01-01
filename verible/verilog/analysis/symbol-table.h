@@ -400,7 +400,6 @@ struct SymbolInfo {
 
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
-  bool is_type_parameter = false;
 
   bool is_ansi_port = false;
   bool is_type_parameter = false;
