@@ -101,7 +101,10 @@ For `.data`, select a separate declaration or use to choose which side to
 rename. Renaming the port to `data_i` produces `.data_i(data)`. Renaming the
 signal to `payload` produces `.data(payload)`. For a matching `.*`, the
 server adds the explicit connection before the wildcard and leaves the
-other connections implicit. These checks run even with instantiation
+other connections implicit. A wildcard can use a value parameter for an input.
+A wildcard package import contributes a name only after an earlier reference
+has imported it. An unmatched wildcard keeps using the input default, if any.
+These checks run even with instantiation
 diagnostics disabled.
 
 Port rename updates the labels that identify the selected declaration.
