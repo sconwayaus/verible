@@ -201,15 +201,22 @@ endmodule
 module no_import;
   child u(.*);
 endmodule
+module late_import;
+  wire q = foo;
+  import p::*;
+  child u(.*);
+endmodule
 )");
   AddFile(file);
   ASSERT_THAT(build_statuses_, IsEmpty());
   Resolve();
   const auto findings = CheckModuleInstantiations(symbols_);
   ASSERT_THAT(Codes(findings), ElementsAre("instantiation-omitted-port",
+                                           "instantiation-omitted-port",
                                            "instantiation-omitted-port"));
   EXPECT_EQ(findings[0].range.start.line, 5);
   EXPECT_EQ(findings[1].range.start.line, 23);
+  EXPECT_EQ(findings[2].range.start.line, 28);
 }
 
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
