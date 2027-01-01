@@ -842,6 +842,23 @@ $display(5,,0,,"C");
 endmodule
 `undef MACRO)"},
 
+      {"[** Nested argument substitution, token pasting and stringification "
+       "**]",
+       R"(
+`define JOIN(a,b) a``b
+`define STRINGIFY(x) `"x`"
+`define DECLARE(n) wire `JOIN(n,_wire); localparam S = `STRINGIFY(n);
+module m;
+`DECLARE(data)
+endmodule)",
+       R"(
+`define JOIN(a,b) a``b
+`define STRINGIFY(x) `"x`"
+`define DECLARE(n) wire `JOIN(n,_wire); localparam S = `STRINGIFY(n);
+module m;
+wire data_wire; localparam S = "data";
+endmodule)"},
+
       {"[** Nested callable macros **]",
        R"(
 `define MACRO1(n) real x=n;

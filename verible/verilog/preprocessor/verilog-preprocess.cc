@@ -389,7 +389,7 @@ absl::Status VerilogPreprocess::ExpandText(
     auto &last_token = **iter;
     if (last_token.isEOF()) break;  // end sentinel; nothing to forward
     // TODO: handle lexical error
-    if (lexer.GetLastToken().token_enum() == TK_SPACE) {
+    if (last_token.token_enum() == TK_SPACE) {
       continue;  // don't forward spaces
     }
     // If the expanded token is another macro identifier that needs to be
@@ -411,6 +411,39 @@ absl::Status VerilogPreprocess::ExpandText(
   return absl::OkStatus();
 }
 
+namespace {
+
+// Substitute before re-lexing so a pasted name is one token and a nested
+// macro call sees its caller's actual arguments. Ordinary strings are opaque.
+std::string SubstituteMacroText(
+    std::string_view body,
+    const verible::MacroDefinition::substitution_map_type &substitutions) {
+  std::string result;
+  size_t cursor = 0;
+  RecursiveLexText(body, [&](const verible::TokenInfo &token) {
+    const auto text = token.text();
+    result.append(body.substr(cursor, token.left(body) - cursor));
+    cursor = token.right(body);
+    if (token.token_enum() == PP_TOKEN_CONCAT) return;
+    if (token.token_enum() == TK_EvalStringLiteral) {
+      result += '"';
+      result +=
+          SubstituteMacroText(text.substr(2, text.size() - 4), substitutions);
+      result += '"';
+    } else if (token.token_enum() == MacroArg) {
+      result += SubstituteMacroText(text, substitutions);
+    } else if (const auto *actual = FindOrNull(substitutions, text)) {
+      result.append(actual->text());
+    } else {
+      result.append(text);
+    }
+  });
+  result.append(body.substr(cursor));
+  return result;
+}
+
+}  // namespace
+
 // This method expands a callable macro call, that follows this form:
 // `MACRO([param1],[param2],...)
 absl::Status VerilogPreprocess::ExpandMacro(
@@ -424,7 +457,17 @@ absl::Status VerilogPreprocess::ExpandMacro(
                                                               &subs_map));
   }
 
-  VerilogLexer lexer(macro_definition->DefinitionText().text());
+  const auto body = macro_definition->DefinitionText().text();
+  if (body.find('`') != std::string_view::npos) {
+    auto generated = SubstituteMacroText(body, subs_map);
+    if (generated != body) {
+      auto &storage = preprocess_data_.generated_macro_text;
+      storage.push_back(std::make_unique<std::string>(std::move(generated)));
+      return ExpandText(*storage.back());
+    }
+  }
+
+  VerilogLexer lexer(body);
   verible::TokenSequence lexed_sequence;
   verible::TokenSequence expanded_lexed_sequence;
   // Populating the lexed token sequence.
@@ -717,6 +760,9 @@ absl::Status VerilogPreprocess::HandleInclude(
 
   preprocess_data_.macro_definitions =
       std::move(child_preprocessed_data.macro_definitions);
+  for (auto &text : child_preprocessed_data.generated_macro_text) {
+    preprocess_data_.generated_macro_text.push_back(std::move(text));
+  }
   for (auto &expansion : child_preprocessed_data.lexed_macros_backup) {
     preprocess_data_.lexed_macros_backup.push_back(std::move(expansion));
   }
