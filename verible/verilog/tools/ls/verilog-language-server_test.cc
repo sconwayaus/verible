@@ -2145,6 +2145,18 @@ module child #(parameter int WIDTH = (constants_pkg::BASE + 2) * 4);
 endmodule
 module top;
   child #(.WIDTH(99)) instance_with_override();
+  localparam int QUOTIENT = -7 / 2;
+  localparam int REMAINDER = -7 % 2;
+  localparam logic [3:0] NARROW = 8'h1f;
+  localparam logic signed [3:0] SIGNED_NARROW = 8'shff;
+  localparam BASED = 'hff;
+  localparam UNSIZED = '1;
+  localparam WIDE = 'h1_0000_0000;
+  localparam HIGH_Z = 8'bzzzz_zzzz;
+  localparam MIXED = 8'hxz;
+  localparam DIV_BY_ZERO = 1 / 0;
+  localparam INSTANCE_WIDTH = instance_with_override.WIDTH;
+  localparam INSTANCE_PAIR = instance_with_override.PAIR;
 endmodule
 )";
   const verible::file::testing::ScopedTestFile filelist(root_dir, "top.sv\n",
@@ -2171,7 +2183,19 @@ endmodule
       {9, 13, "2'hf", ""},
       {10, 17, "8'shff", "-1"},
       {11, 26, "(2 + 4) | 1", "7"},
-      {14, 11, "(constants_pkg::BASE + 2) * 4", "20"},
+      {15, 17, "-7 / 2", "-3"},
+      {16, 17, "-7 % 2", "-1"},
+      {17, 25, "8'h1f", ""},
+      {18, 32, "8'shff", "-1"},
+      {19, 13, "'hff", "255"},
+      {20, 13, "'1", ""},
+      {21, 13, "'h1_0000_0000", ""},
+      {22, 13, "8'bzzzz_zzzz", ""},
+      {23, 13, "8'hxz", ""},
+      {24, 13, "1 / 0", ""},
+      // The instance override prevents using the declaration defaults here.
+      {25, 13, "instance_with_override.WIDTH", ""},
+      {26, 13, "instance_with_override.PAIR", ""},
   };
   int request_id = 2;
   for (const auto &test : cases) {
@@ -2186,7 +2210,8 @@ endmodule
         << hover.contents.value;
     if (test.resolved.empty()) {
       EXPECT_FALSE(
-          absl::StrContains(hover.contents.value, "Resolved default:"));
+          absl::StrContains(hover.contents.value, "Resolved default:"))
+          << hover.contents.value;
     } else {
       EXPECT_TRUE(absl::StrContains(
           hover.contents.value,
@@ -2194,6 +2219,15 @@ endmodule
           << hover.contents.value;
     }
   }
+
+  // Hover on the named override itself describes the formal's default.
+  ASSERT_OK(SendRequest(HoverRequest(uri, request_id, 14, 11)));
+  const auto formal =
+      json::parse(GetResponse())["result"].get<verible::lsp::Hover>();
+  EXPECT_EQ(formal.contents.value,
+            "### parameter WIDTH\n\n---\n\nType: int\n\n"
+            "Written value: `(constants_pkg::BASE + 2) * 4`\n\n"
+            "Resolved default: `20`\n\n---");
 }
 
 // Checks if the hover appears on "end" token when block name is available
