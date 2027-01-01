@@ -685,14 +685,29 @@ class SymbolTable::Builder : public TreeContextVisitor {
     const std::string_view text = leaf.get().text();
     VLOG(2) << __FUNCTION__ << ": " << text;
     VLOG(2) << "current context: " << CurrentScopeFullPath();
-    if (Context().DirectParentIs(NodeEnum::kParamType)) {
+    if (Context().DirectParentIsOneOf(
+            {NodeEnum::kParamType, NodeEnum::kParameterAssign}) ||
+        Context().DirectParentsAre(
+            {NodeEnum::kUnqualifiedId, NodeEnum::kParamType})) {
       // This identifier declares a value parameter.
-      EmplaceTypedElementInCurrentScope(leaf, text, SymbolMetaType::kParameter);
+      auto &info = EmplaceTypedElementInCurrentScope(
+          leaf, text, SymbolMetaType::kParameter).Value();
+      if (info.syntax_origin == &leaf) {
+        info.declaration_syntax =
+            Context().NearestParentWithTag(NodeEnum::kParamDeclaration);
+      }
       return;
     }
     if (Context().DirectParentIs(NodeEnum::kTypeAssignment)) {
       // This identifier declares a type parameter.
-      EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter);
+      auto &info =
+          EmplaceElementInCurrentScope(leaf, text, SymbolMetaType::kParameter)
+              ->Value();
+      if (info.syntax_origin == &leaf) {
+        info.is_type_parameter = true;
+        info.declaration_syntax =
+            Context().NearestParentWithTag(NodeEnum::kParamDeclaration);
+      }
       return;
     }
     // If identifier is within ModulePortDeclaration, add port identifier to the

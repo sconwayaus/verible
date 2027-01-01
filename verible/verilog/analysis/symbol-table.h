@@ -308,6 +308,9 @@ struct SymbolInfo {
   // Reminder: Parts of the syntax tree may originate from included files.
   const verible::Symbol *syntax_origin = nullptr;
 
+  // Enclosing declaration when syntax_origin identifies only a declarator.
+  const verible::SyntaxTreeNode *declaration_syntax = nullptr;
+
   // vector to additional definition entries, e.g. for port definitions
   // TODO (glatosinski): I guess we should include more information here rather
   // than just string_view pointing to the symbol, or add string_view pointing
@@ -316,6 +319,7 @@ struct SymbolInfo {
 
   // bool telling if the given symbol is a port identifier
   bool is_port_identifier = false;
+  bool is_type_parameter = false;
 
   // Multiple declarations of the same name in this scope.
   bool has_conflicting_declaration = false;
