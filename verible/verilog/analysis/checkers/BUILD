@@ -485,6 +485,7 @@ cc_test(
     srcs = ["one-variable-per-declaration-rule_test.cc"],
     deps = [
         ":one-variable-per-declaration-rule",
+        "//verible/common/analysis:lint-rule-status",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:text-structure-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",

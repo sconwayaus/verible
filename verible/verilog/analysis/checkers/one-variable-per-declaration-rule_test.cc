@@ -14,7 +14,11 @@
 
 #include "verible/verilog/analysis/checkers/one-variable-per-declaration-rule.h"
 
+#include <initializer_list>
+#include <string>
+
 #include "gtest/gtest.h"
+#include "verible/common/analysis/lint-rule-status.h"
 #include "verible/common/analysis/linter-test-utils.h"
 #include "verible/common/analysis/text-structure-linter-test-utils.h"
 #include "verible/verilog/analysis/verilog-analyzer.h"
@@ -23,7 +27,6 @@
 namespace verilog::analysis {
 namespace {
 
-using verible::RunApplyFixCases;
 using verible::RunLintTestCases;
 
 TEST(OneVariablePerDeclarationRuleTest, SeparateDeclarationsAndLines) {
@@ -88,8 +91,34 @@ TEST(OneVariablePerDeclarationRuleTest, InlineDeclarations) {
   });
 }
 
+void CheckSplitAndReparse(std::initializer_list<verible::AutoFixInOut> cases) {
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.code);
+    VerilogAnalyzer original(test.code, "test.sv");
+    ASSERT_TRUE(original.Analyze().ok());
+    OneVariablePerDeclarationRule rule;
+    rule.Lint(original.Data(), "test.sv");
+    const auto report = rule.Report();
+    ASSERT_FALSE(report.violations.empty());
+
+    verible::AutoFix combined;
+    for (const auto &violation : report.violations) {
+      ASSERT_EQ(violation.autofixes.size(), 1);
+      ASSERT_TRUE(combined.AddEdits(violation.autofixes.front().Edits()));
+    }
+    const std::string fixed = combined.Apply(original.Data().Contents());
+    EXPECT_EQ(fixed, test.expected_output);
+
+    VerilogAnalyzer reparsed(fixed, "test.sv");
+    ASSERT_TRUE(reparsed.Analyze().ok()) << fixed;
+    OneVariablePerDeclarationRule after;
+    after.Lint(reparsed.Data(), "test.sv");
+    EXPECT_TRUE(after.Report().violations.empty()) << fixed;
+  }
+}
+
 TEST(OneVariablePerDeclarationRuleTest, SplitDeclarationAutofixes) {
-  RunApplyFixCases<VerilogAnalyzer, OneVariablePerDeclarationRule>({
+  CheckSplitAndReparse({
       {"module m;\n  External_Mem_t a[2], b = f(1, 2);\nendmodule\n",
        "module m;\n  External_Mem_t a[2];\n  External_Mem_t b = f(1, 2);\n"
        "endmodule\n"},
@@ -113,7 +142,7 @@ TEST(OneVariablePerDeclarationRuleTest, SplitDeclarationAutofixes) {
 }
 
 TEST(OneVariablePerDeclarationRuleTest, KeepCommentWithFirstDeclaration) {
-  RunApplyFixCases<VerilogAnalyzer, OneVariablePerDeclarationRule>({
+  CheckSplitAndReparse({
       {"int a, b; // some comment", "int a; // some comment\nint b;"},
       {"module m;\r\n  wire a,\r\n  b; // retained\r\nendmodule\r\n",
        "module m;\r\n  wire a; // retained\r\n  wire b;\r\nendmodule\r\n"},
@@ -124,19 +153,68 @@ TEST(OneVariablePerDeclarationRuleTest, KeepCommentWithFirstDeclaration) {
   });
 }
 
-TEST(OneVariablePerDeclarationRuleTest, AnonymousTypeIsDiagnosedWithoutFix) {
-  constexpr char kSource[] = "module m; enum {A, B} a, b; endmodule";
-  VerilogAnalyzer analyzer(kSource, "test.sv");
-  ASSERT_TRUE(analyzer.Analyze().ok());
-  OneVariablePerDeclarationRule rule;
-  rule.Lint(analyzer.Data(), "test.sv");
-  const auto report = rule.Report();
-  ASSERT_EQ(report.violations.size(), 1);
-  EXPECT_TRUE(report.violations.begin()->autofixes.empty());
+TEST(OneVariablePerDeclarationRuleTest,
+     PreserveInheritedDeclarationProperties) {
+  CheckSplitAndReparse({
+      {"module m(\n"
+       "  (* keep *) input wire signed [7:0] a, b, c[2],\n"
+       "  output logic signed [3:0] x, y\n"
+       "); endmodule\n",
+       "module m(\n"
+       "  (* keep *) input wire signed [7:0] a,\n"
+       "  (* keep *) input wire signed [7:0] b,\n"
+       "  (* keep *) input wire signed [7:0] c[2],\n"
+       "  output logic signed [3:0] x,\n"
+       "  output logic signed [3:0] y\n"
+       "); endmodule\n"},
+      {"module m(a, b);\n"
+       "  inout wire signed [7:0] a, b;\n"
+       "endmodule\n",
+       "module m(a, b);\n"
+       "  inout wire signed [7:0] a;\n"
+       "  inout wire signed [7:0] b;\n"
+       "endmodule\n"},
+      {"task t(output logic signed [7:0] a, b, c); endtask",
+       "task t(output logic signed [7:0] a, output logic signed [7:0] b, "
+       "output logic signed [7:0] c); endtask"},
+      {"module m;\n"
+       "  initial begin\n"
+       "    (* keep *) automatic logic signed [7:0] a = 1, b = a, c[2];\n"
+       "    static int x = 1, y = x;\n"
+       "  end\n"
+       "endmodule\n",
+       "module m;\n"
+       "  initial begin\n"
+       "    (* keep *) automatic logic signed [7:0] a = 1;\n"
+       "    (* keep *) automatic logic signed [7:0] b = a;\n"
+       "    (* keep *) automatic logic signed [7:0] c[2];\n"
+       "    static int x = 1;\n"
+       "    static int y = x;\n"
+       "  end\n"
+       "endmodule\n"},
+  });
+}
+
+TEST(OneVariablePerDeclarationRuleTest, UnsafePrefixesDiagnosedWithoutFix) {
+  for (const char *source : {
+           "module m; enum {A, B} a, b; endmodule",
+           "module m; struct packed { logic field; } a, b; endmodule",
+           "module m; union packed { logic field; } a, b; endmodule",
+           "module m; `TYPE a, b; endmodule",
+       }) {
+    SCOPED_TRACE(source);
+    VerilogAnalyzer analyzer(source, "test.sv");
+    ASSERT_TRUE(analyzer.Analyze().ok());
+    OneVariablePerDeclarationRule rule;
+    rule.Lint(analyzer.Data(), "test.sv");
+    const auto report = rule.Report();
+    ASSERT_EQ(report.violations.size(), 1);
+    EXPECT_TRUE(report.violations.begin()->autofixes.empty());
+  }
 }
 
 TEST(OneVariablePerDeclarationRuleTest, InlineAutofixes) {
-  RunApplyFixCases<VerilogAnalyzer, OneVariablePerDeclarationRule>({
+  CheckSplitAndReparse({
       {"task automatic t(input int a, b = 1); endtask",
        "task automatic t(input int a, input int b = 1); endtask"},
       {"task automatic t; input int a, b; endtask",
