@@ -924,6 +924,61 @@ TEST_F(BuildSymbolTableTest, GenerateForVariableScopeAnonymous) {
   EXPECT_EQ(var_j_info.metatype, SymbolMetaType::kDataNetVariableInstance);
 }
 
+TEST_F(BuildSymbolTableTest, NestedGenerateLoopsAndSiblingScopes) {
+  TestVerilogSourceFile src("nested.sv", R"(
+module grid;
+  for (genvar i = 0; i < 2; ++i) begin : row
+    for (genvar j = 0; j < 2; ++j) begin : col
+      wire value = i ^ j;
+    end : col
+    if (1) begin
+      wire value = i;
+    end
+  end : row
+  if (1) begin : other
+    wire value;
+  end
+  wire result = row[0].col[1].value ^ other.value;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  EXPECT_EMPTY_STATUSES(diagnostics);
+  MUST_ASSIGN_LOOKUP_SYMBOL(grid, table.Root(), "grid");
+  MUST_ASSIGN_LOOKUP_SYMBOL(row, grid, "row");
+  MUST_ASSIGN_LOOKUP_SYMBOL(col, row, "col");
+  MUST_ASSIGN_LOOKUP_SYMBOL(i, row, "i");
+  MUST_ASSIGN_LOOKUP_SYMBOL(j, col, "j");
+  MUST_ASSIGN_LOOKUP_SYMBOL(value, col, "value");
+  MUST_ASSIGN_LOOKUP_SYMBOL(other, grid, "other");
+  MUST_ASSIGN_LOOKUP_SYMBOL(other_value, other, "value");
+  const auto refs = grid_info.LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(path, refs, "row");
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(sibling, refs, "other");
+  EXPECT_EQ(path->LastLeaf()->Value().resolved_symbol, &value);
+  EXPECT_EQ(sibling->LastLeaf()->Value().resolved_symbol, &other_value);
+  const auto inner_refs = col_info.LocalReferencesMapViewForTesting();
+  ASSERT_TRUE(inner_refs.count("i"));
+  ASSERT_TRUE(inner_refs.count("j"));
+  for (const auto *ref : inner_refs.at("i"))
+    EXPECT_EQ(ref->LastLeaf()->Value().resolved_symbol, &i);
+  for (const auto *ref : inner_refs.at("j"))
+    EXPECT_EQ(ref->LastLeaf()->Value().resolved_symbol, &j);
+  const SymbolTableNode *unnamed = nullptr;
+  for (const auto &[name, child] : row) {
+    if (child.Value().metatype == SymbolMetaType::kGenerate) unnamed = &child;
+  }
+  ASSERT_NE(unnamed, nullptr);
+  MUST_ASSIGN_LOOKUP_SYMBOL(anonymous_value, *unnamed, "value");
+  const auto anonymous_refs =
+      unnamed->Value().LocalReferencesMapViewForTesting();
+  ASSIGN_MUST_FIND_EXACTLY_ONE_REF(outer_index, anonymous_refs, "i");
+  EXPECT_EQ(outer_index->LastLeaf()->Value().resolved_symbol, &i);
+}
+
 TEST_F(BuildSymbolTableTest, NamedHierarchyReferences) {
   TestVerilogSourceFile src(
       "design.sv",

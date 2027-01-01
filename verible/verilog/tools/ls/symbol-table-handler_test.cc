@@ -3503,6 +3503,38 @@ TEST_F(RenameTest, HierarchyInterfaceAndGenvar) {
   EXPECT_TRUE(Rename(1, 17, "link").changes.empty());
 }
 
+TEST_F(RenameTest, NestedGenerateRenameKeepsSiblingBindings) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(module grid;
+  for (genvar i=0; i<2; ++i) begin : row
+    for (genvar j=0; j<2; ++j) begin : col
+      wire value = i ^ j;
+    end : col
+    if (1) begin
+      wire value = i;
+    end
+  end : row
+  if (1) begin : sibling
+    wire value;
+  end
+  wire x = row[0].col[1].value ^ sibling.value;
+endmodule
+)");
+  const auto changes = Rename(3, 11).changes;
+  ASSERT_EQ(changes.size(), 1u) << reason;
+  const auto edits = changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 2u);
+  EXPECT_EQ(edits[0].range.start.line, 3);
+  EXPECT_EQ(edits[1].range.start.line, 12);
+  EXPECT_EQ(edits[1].range.start.character, 25);
+  EXPECT_EQ(Rename(12, 25).changes, changes);
+  EXPECT_EQ(Rename(10, 10).changes[uri].size(), 2u) << reason;
+  EXPECT_EQ(Rename(6, 12).changes[uri].size(), 1u) << reason;
+  EXPECT_EQ(Rename(2, 40).changes[uri].size(), 3u) << reason;
+  EXPECT_EQ(Rename(3, 19).changes[uri].size(), 5u) << reason;
+}
+
 TEST_F(RenameTest, ConditionalGenerateScopeAndCapture) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
