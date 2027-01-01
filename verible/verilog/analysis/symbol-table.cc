@@ -1042,13 +1042,7 @@ class SymbolTable::Builder : public TreeContextVisitor {
         Context().DirectParentsAre(
             {NodeEnum::kUnqualifiedId, NodeEnum::kParamType})) {
       // This identifier declares a value parameter.
-      auto &info = EmplaceTypedElementInCurrentScope(leaf, text,
-                                                     SymbolMetaType::kParameter)
-                       .Value();
-      if (info.syntax_origin == &leaf) {
-        info.declaration_syntax =
-            Context().NearestParentWithTag(NodeEnum::kParamDeclaration);
-      }
+      EmplaceTypedElementInCurrentScope(leaf, text, SymbolMetaType::kParameter);
       return;
     }
     if (Context().DirectParentIs(NodeEnum::kTypeAssignment)) {
