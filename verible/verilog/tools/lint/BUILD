@@ -78,6 +78,7 @@ _linter_test_configs = [
     ("generate-label-prefix", "generate_label_prefix", True),
     ("instance-name-differs-from-type", "instance_name_differs_from_type", False),
     ("instance-shadowing", "shadow_parameter", False),
+    ("instance-name-conflicts", "instance_name_conflicts", False),
     ("invalid-system-task-function", "psprintf", True),
     ("interface-name-style", "interface_type_name_style", True),
     ("legacy-genvar-declaration", "legacy_genvar_declaration", False),

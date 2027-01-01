@@ -46,6 +46,7 @@ cc_library(
         ":forbidden-symbol-rule",
         ":generate-label-prefix-rule",
         ":generate-label-rule",
+        ":instance-name-conflicts-rule",
         ":instance-shadow-rule",
         ":interface-name-style-rule",
         ":legacy-generate-region-rule",
@@ -2372,6 +2373,44 @@ cc_test(
     srcs = ["interface-name-style-rule_test.cc"],
     deps = [
         ":interface-name-style-rule",
+        "//verible/common/analysis:linter-test-utils",
+        "//verible/common/analysis:syntax-tree-linter-test-utils",
+        "//verible/verilog/analysis:verilog-analyzer",
+        "//verible/verilog/parser:verilog-token-enum",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "instance-name-conflicts-rule",
+    srcs = ["instance-name-conflicts-rule.cc"],
+    hdrs = ["instance-name-conflicts-rule.h"],
+    deps = [
+        "//verible/common/analysis:lint-rule-status",
+        "//verible/common/analysis:syntax-tree-lint-rule",
+        "//verible/common/text:concrete-syntax-leaf",
+        "//verible/common/text:concrete-syntax-tree",
+        "//verible/common/text:symbol",
+        "//verible/common/text:syntax-tree-context",
+        "//verible/common/text:token-info",
+        "//verible/common/text:tree-utils",
+        "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:identifier",
+        "//verible/verilog/CST:parameters",
+        "//verible/verilog/CST:port",
+        "//verible/verilog/CST:verilog-nonterminals",
+        "//verible/verilog/analysis:descriptions",
+        "//verible/verilog/analysis:lint-rule-registry",
+    ],
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "instance-name-conflicts-rule_test",
+    srcs = ["instance-name-conflicts-rule_test.cc"],
+    deps = [
+        ":instance-name-conflicts-rule",
         "//verible/common/analysis:linter-test-utils",
         "//verible/common/analysis:syntax-tree-linter-test-utils",
         "//verible/verilog/analysis:verilog-analyzer",
