@@ -29,6 +29,7 @@ BRANCHES_TO_MERGE=(
     "origin/struct_union_name_style_regex"
     "origin/unpacked_arrays_rule"
     "origin/instance_name_differs_from_type"
+    "origin/instance_name_conflicts"
     "origin/no_empty_parameter_list"
     "origin/numeric_format_string_autofix"
     "origin/one_variable_per_declaration"

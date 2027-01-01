@@ -446,11 +446,13 @@ The four feature branches were merged into `my_master` at `a2c3c762`. All 487 in
   );
   ```
 
-- [ ] Add a SystemVerilog lint rule for module instance name conflicts.
+- [x] Add a SystemVerilog lint rule for module instance name conflicts.
 
   Flag the second instance when two module instances declare the same name in the same scope. Account for nested scopes, such as named `begin`/`end` blocks, where separate scopes can reuse an instance name. Investigate whether the same check can catch conflicts with other kinds of symbols declared in that scope.
 
   Duplicate instance names can cause Shift-click navigation from the second instance's port connections to fail to reach the corresponding port declarations.
+
+  Implemented on `instance_name_conflicts` at `d2d8f3ef`, based on `master`. Enable the rule with `--rules=instance-name-conflicts`. It checks module and interface instances even when the type is unavailable. It flags the later declaration and points to the first when an instance shares a name with another instance, port, net, variable, or parameter in the same scope. Separate blocks can reuse names. All 427 checker and lint CLI tests passed, and the generated help and Markdown confirmed the rule is opt-in.
 
 - [ ] Extend `explicit-function-task-parameter-type` to require an explicit direction as well as an explicit type on every parameter in a function or task argument list. Accept valid direction specifiers such as `input`, `output`, `inout`, `ref`, and `const ref`.
 
