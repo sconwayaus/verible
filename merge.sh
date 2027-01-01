@@ -31,6 +31,7 @@ BRANCHES_TO_MERGE=(
     "origin/instance_name_differs_from_type"
     "origin/instance_name_conflicts"
     "origin/no_empty_parameter_list"
+    "origin/explicit_function_task_parameter_direction"
     "origin/numeric_format_string_autofix"
     "origin/one_variable_per_declaration"
     "origin/enum_name_declaration_style"
