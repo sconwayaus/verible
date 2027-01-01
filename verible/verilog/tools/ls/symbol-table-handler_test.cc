@@ -2965,6 +2965,45 @@ interface spare; logic data; modport master(input data); endinterface : spare
   }
 }
 
+TEST_F(RenameTest, InterfaceArrayPreservesIndependentModportAlias) {
+  const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
+                                                    "verible.filelist");
+  Open(R"(interface link #(parameter int W = 4);
+  logic [W-1:0] data;
+  modport sink(input .payload(data), data);
+endinterface
+module consumer(link.sink bus);
+  wire seen = bus.payload[0] ^ bus.data[0];
+endmodule
+module top;
+  link #(.W(8)) lanes[1:0]();
+  consumer left(.bus(lanes[0])), right(.bus(lanes[1]));
+  wire seen = lanes[0].data[0] ^ lanes[1].data[0];
+endmodule
+interface spare; logic data; modport sink(input data); endinterface
+)");
+  const auto changes = Rename(1, 18).changes;
+  ASSERT_EQ(changes.size(), 1u) << reason;
+  const auto edits = changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 6u);
+  EXPECT_EQ(edits[0].range.start.line, 1);
+  EXPECT_EQ(edits[1].range.start.line, 2);
+  EXPECT_EQ(edits[2].range.start.line, 2);
+  EXPECT_EQ(edits[3].range.start.line, 5);
+  EXPECT_EQ(edits[4].range.start.line, 10);
+  EXPECT_EQ(edits[5].range.start.line, 10);
+  for (const auto &edit : edits) {
+    const auto pos = edit.range.start;
+    EXPECT_EQ(Rename(pos.line, pos.character).changes, changes) << reason;
+  }
+  const auto alias = Rename(2, 23).changes;
+  ASSERT_EQ(alias.size(), 1u) << reason;
+  ASSERT_EQ(alias.at(uri).size(), 2u);
+  EXPECT_EQ(alias.at(uri)[1]["range"]["start"]["line"], 5);
+  EXPECT_EQ(Rename(5, 20).changes, alias);
+  EXPECT_EQ(Rename(8, 17).changes[uri].size(), 5u) << reason;
+}
+
 TEST_F(RenameTest, InterfaceImplicitConnectionsAndNonAnsiPorts) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
