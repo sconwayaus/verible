@@ -2902,6 +2902,89 @@ TEST_F(VerilogLanguageServerSymbolTableTest, RenamePortConnections) {
   }
 }
 
+TEST_F(VerilogLanguageServerSymbolTableTest, ReparseRenamedWildcardInput) {
+  using verible::file::testing::ScopedTestFile;
+  const ScopedTestFile list(root_dir, "child.sv\ntop.sv\n", "verible.filelist");
+  const ScopedTestFile child(root_dir, "module child; endmodule\n", "child.sv");
+  std::string updated =
+      "module top;\n"
+      "localparam logic foo = 1;\n"
+      "child u(.*);\n"
+      "endmodule\n"
+      "module sibling; logic foo; endmodule\n";
+  const ScopedTestFile caller(root_dir, updated, "top.sv");
+  const auto child_uri = PathToLSPUri(child.filename());
+  const auto caller_uri = PathToLSPUri(caller.filename());
+  const json config = {
+      {"jsonrpc", "2.0"},
+      {"method", "workspace/didChangeConfiguration"},
+      {"params",
+       {{"settings",
+         {{"verible", {{"instantiationChecks", {{"enabled", true}}}}}}}}}};
+  ASSERT_OK(SendRequest(config.dump()));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(
+      child_uri, "module child(input logic foo);\nwire q = foo; endmodule\n")));
+  GetResponse();
+  verible::lsp::RenameParams params;
+  params.textDocument.uri = child_uri;
+  params.position = {0, 25};
+  params.newName = "bar";
+  ASSERT_OK(SendRequest(RenameRequest(params)));
+  const auto response = json::parse(GetResponse());
+  ASSERT_TRUE(response.contains("result")) << response;
+  const auto &changes = response["result"]["changes"];
+  ASSERT_EQ(changes.size(), 2);
+  const auto edits =
+      changes.at(caller_uri).get<std::vector<verible::lsp::TextEdit>>();
+  ASSERT_EQ(edits.size(), 1);
+  const auto &edit = edits.front();
+  EXPECT_EQ(edit.range.start.line, 2);
+  const auto offset = updated.find("child u(") + edit.range.start.character;
+  updated.replace(offset, edit.range.end.character - edit.range.start.character,
+                  edit.newText);
+  EXPECT_EQ(updated,
+            "module top;\nlocalparam logic foo = 1;\n"
+            "child u(.bar(foo), .*);\nendmodule\n"
+            "module sibling; logic foo; endmodule\n");
+  ASSERT_OK(verible::file::SetContents(caller.filename(), updated));
+  json content = json::array();
+  for (const auto &change : changes.at(child_uri)) {
+    content.insert(content.begin(), json{{"range", change["range"]},
+                                         {"text", change["newText"]}});
+  }
+  const json notification = {
+      {"jsonrpc", "2.0"},
+      {"method", "textDocument/didChange"},
+      {"params",
+       {{"textDocument", {{"uri", child_uri}}}, {"contentChanges", content}}}};
+  ASSERT_OK(SendRequest(notification.dump()));
+  GetResponse();
+  ASSERT_OK(SendRequest(DidOpenRequest(caller_uri, updated)));
+  GetResponse();
+  for (const auto &uri : {child_uri, caller_uri}) {
+    const json diagnostics = {{"jsonrpc", "2.0"},
+                              {"id", 2},
+                              {"method", "textDocument/diagnostic"},
+                              {"params", {{"textDocument", {{"uri", uri}}}}}};
+    ASSERT_OK(SendRequest(diagnostics.dump()));
+    const auto result = json::parse(GetResponse());
+    for (const auto &item : result["result"]["items"]) {
+      EXPECT_NE(item["source"], "verible-instantiation") << item;
+      EXPECT_NE(item["severity"], 1) << item;
+    }
+  }
+  ASSERT_OK(SendRequest(DefinitionRequest(caller_uri, 3, 2, 10)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 3,
+                                          {0, 25}, {0, 28}, child_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(caller_uri, 4, 2, 14)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 4,
+                                          {1, 17}, {1, 20}, caller_uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(child_uri, 5, 1, 9)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 5,
+                                          {0, 25}, {0, 28}, child_uri);
+}
+
 TEST_F(VerilogLanguageServerSymbolTableTest, RenameTestSymbolSingleFile) {
   // Create sample file and make sure diagnostics do not have errors
   std::string file_uri =

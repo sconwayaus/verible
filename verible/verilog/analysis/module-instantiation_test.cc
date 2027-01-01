@@ -205,16 +205,16 @@ TEST_F(InstantiationTest, DefaultedInputAndExplicitOpenConnections) {
 module child(input logic [3:0] foo = 0); endmodule
 module required(input logic [3:0] foo); endmodule
 module absent;
-  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+  child omitted(), unconnected(.foo()), shorthand(.foo), dot_star(.*);
   required missing(.*);
 endmodule
 module matching;
   logic [3:0] foo;
-  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+  child omitted(), unconnected(.foo()), shorthand(.foo), dot_star(.*);
 endmodule
 module incompatible;
   logic [7:0] foo;
-  child shorthand(.foo), wildcard(.*);
+  child shorthand(.foo), dot_star(.*);
 endmodule
 )");
   AddFile(file);
@@ -256,15 +256,22 @@ endmodule
 module no_import;
   child u(.*);
 endmodule
+module late_import;
+  wire q = foo;
+  import p::*;
+  child u(.*);
+endmodule
 )");
   AddFile(file);
   ASSERT_THAT(build_statuses_, IsEmpty());
   Resolve();
   const auto findings = CheckModuleInstantiations(symbols_);
   ASSERT_THAT(Codes(findings), ElementsAre("instantiation-omitted-port",
+                                           "instantiation-omitted-port",
                                            "instantiation-omitted-port"));
   EXPECT_EQ(findings[0].range.start.line, 5);
   EXPECT_EQ(findings[1].range.start.line, 23);
+  EXPECT_EQ(findings[2].range.start.line, 28);
 }
 
 TEST_F(InstantiationTest, CrossFileNamedAndEmptyOverrides) {
@@ -424,8 +431,9 @@ endmodule
   ASSERT_THAT(Codes(findings),
               ElementsAre("instantiation-localparam-override",
                           "instantiation-incompatible-implicit-port",
-                          "instantiation-unconnected-input",
                           "instantiation-incompatible-implicit-port",
+                          "instantiation-unconnected-input",
+                          "instantiation-omitted-port",
                           "instantiation-unconnected-input"));
   EXPECT_THAT(findings.back().message, HasSubstr("'a'"));
 }

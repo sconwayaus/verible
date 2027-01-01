@@ -2207,12 +2207,22 @@ absl::StatusOr<std::vector<ConnectionEdit>> PlanConnections(
       if (module_port && change_port && wildcard && !actual) {
         // An unmatched wildcard has no explicit label to edit. Leave it
         // unmatched unless the new spelling would introduce a connection.
-        if (LookupVisibleSymbol(scope, name, *instance.Key())) {
+        const auto next =
+            LookupImplicitPortSymbol(scope, name, *instance.Key());
+        if (!next.ok() || *next) {
           status = absl::FailedPreconditionError(
               "New name would connect an omitted port");
           return;
         }
         continue;
+      }
+      // Expanding a wildcard introduces an ordinary reference. Verify that
+      // ordinary lookup sees this same actual at the instance site.
+      if (wildcard && actual && !change_signal &&
+          LookupVisibleSymbol(scope, formal, *instance.Key()) != actual) {
+        status = absl::FailedPreconditionError(
+            "Explicit connection would bind a different symbol");
+        return;
       }
       if ((!actual && !module_port) ||
           (change_signal && !ReachesScope(scope, owner, name))) {

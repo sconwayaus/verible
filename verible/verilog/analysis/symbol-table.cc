@@ -3080,16 +3080,20 @@ class PackageLookup {
     for (const auto &ref : scope.Value().local_references_to_bind) {
       if (ref.Empty()) continue;
       const auto &component = ref.components->Value();
-      if (component.ref_type == ReferenceType::kUnqualified &&
-          component.identifier == name_) {
-        if (before.empty()) return true;
-        const auto *file = scope.Value().file_origin;
-        const auto *text = file ? file->GetTextStructure() : nullptr;
-        if (text && text->ContainsText(before) &&
-            text->ContainsText(component.identifier) &&
-            component.identifier.data() < before.data()) {
-          return true;
-        }
+      if (component.ref_type != ReferenceType::kUnqualified ||
+          component.identifier != name_)
+        continue;
+      if (before.empty()) return true;
+      const auto *file = scope.Value().file_origin;
+      const auto *text = file ? file->GetTextStructure() : nullptr;
+      if (!text || !text->ContainsText(before) ||
+          !text->ContainsText(component.identifier) ||
+          component.identifier.data() >= before.data())
+        continue;
+      // An earlier use can precede the import or refer to an outer declaration.
+      const auto prior = FindImports(scope, true, {}, component.identifier);
+      if (!prior.ok() || (*prior && *prior == component.resolved_symbol)) {
+        return true;
       }
     }
     for (const auto &[name, child] : scope) {
