@@ -3771,7 +3771,7 @@ endmodule
 `ifdef ENABLE
   (* keep = 1 *) wire \sum$1 ;
   assign \sum$1 = `SUM(\a.b , 1);
-  assign q = \sum$1 ;
+  assign q      = \sum$1 ;
 `else
   assign q = \a.b ;
 `endif
