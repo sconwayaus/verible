@@ -95,6 +95,7 @@ bool IsPreprocessorControlFlow(verilog_tokentype token_type) {
 bool IsCompilerDirective(verilog_tokentype token_type) {
   switch (token_type) {
     case verilog_tokentype::DR_timescale:
+    case verilog_tokentype::DR_line:
     case verilog_tokentype::DR_resetall:
     case verilog_tokentype::DR_celldefine:
     case verilog_tokentype::DR_endcelldefine:
@@ -133,6 +134,7 @@ bool IsPreprocessorKeyword(verilog_tokentype token_type) {
     case verilog_tokentype::PP_elsif:
     case verilog_tokentype::PP_endif:
     case verilog_tokentype::PP_undef:
+    case verilog_tokentype::PP_undefineall:
       return true;
     default:
       return IsCompilerDirective(token_type);
@@ -151,6 +153,7 @@ bool IsPreprocessorControlToken(verilog_tokentype token_type) {
     case verilog_tokentype::PP_elsif:
     case verilog_tokentype::PP_endif:
     case verilog_tokentype::PP_undef:
+    case verilog_tokentype::PP_undefineall:
     case verilog_tokentype::PP_default_text:
       // Excludes macro call tokens.
       return true;
