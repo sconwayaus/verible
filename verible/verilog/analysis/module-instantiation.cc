@@ -133,9 +133,19 @@ std::optional<int64_t> ParameterWidth(const SymbolInfo &info) {
   const auto *packed = (*type)[1].get();
   if (!(*spec)[0] && (!packed || !verible::GetLeftmostLeaf(*packed))) {
     // An untyped parameter takes its width from the initializer.
+    const auto *name = GetParameterNameToken(*info.declaration_syntax);
+    if (!name ||
+        name->text().data() != StringSpanOfSymbol(*info.syntax_origin).data()) {
+      return std::nullopt;
+    }
     const auto *value = GetParamAssignExpression(*info.declaration_syntax);
     int literal;
     if (value && ConstantIntegerValue(*value, &literal)) return 32;
+    const auto *number = AsNode(value, NodeEnum::kNumber);
+    if (number && number->size() == 2 && (*number)[0] &&
+        ConstantIntegerValue(*(*number)[0], &literal) && literal > 0) {
+      return literal;
+    }
     return std::nullopt;
   }
   return PackedWidth((*spec)[0].get(), packed);
@@ -439,7 +449,8 @@ size_t FindFormal(const std::vector<Entry> &formals, std::string_view name,
 // A missing wildcard can keep using the default. An uncertain binding must
 // never be made explicit or silently dropped.
 std::optional<const SymbolTableNode *> ImplicitSignal(
-    const SymbolTableNode &instance, const Port &port, bool wildcard) {
+    const SymbolTableNode &instance, const Port &port, bool wildcard,
+    bool require_known_width = false) {
   const auto lookup = LookupImplicitPortSymbol(*instance.Parent(), port.name,
                                                *instance.Key(), wildcard);
   if (!lookup.ok()) return std::nullopt;
@@ -465,8 +476,11 @@ std::optional<const SymbolTableNode *> ImplicitSignal(
     return nullptr;
   }
   // Shorthand is an ordinary assignment. Wildcards require matching widths.
-  if (wildcard && port.width && width && port.width != width) {
-    return std::nullopt;
+  if (wildcard && port.interface_type.empty()) {
+    if (port.width && width && port.width != width) return std::nullopt;
+    // A diagnostic may rely on the name alone. Rewriting .* as a normal
+    // assignment could hide a width mismatch that requires elaboration.
+    if (require_known_width && (!port.width || !width)) return std::nullopt;
   }
   return signal;
 }
@@ -710,7 +724,8 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
     for (size_t i = 0; i < ports->size(); ++i) {
       if (present[i]) continue;
       const auto &port = (*ports)[i];
-      const auto binding = ImplicitSignal(instance, (*signature)[i], true);
+      const auto binding = ImplicitSignal(instance, (*signature)[i], true,
+                                          /*require_known_width=*/true);
       if (!binding) return std::nullopt;
       result.push_back({module,
                         port.formal,

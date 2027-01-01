@@ -150,16 +150,16 @@ TEST_F(InstantiationTest, DefaultedInputAndExplicitOpenConnections) {
 module child(input logic [3:0] foo = 0); endmodule
 module required(input logic [3:0] foo); endmodule
 module absent;
-  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+  child omitted(), unconnected(.foo()), shorthand(.foo), dot_star(.*);
   required missing(.*);
 endmodule
 module matching;
   logic [3:0] foo;
-  child omitted(), unconnected(.foo()), shorthand(.foo), wildcard(.*);
+  child omitted(), unconnected(.foo()), shorthand(.foo), dot_star(.*);
 endmodule
 module incompatible;
   logic [7:0] foo;
-  child shorthand(.foo), wildcard(.*);
+  child shorthand(.foo), dot_star(.*);
 endmodule
 )");
   AddFile(file);
@@ -369,8 +369,9 @@ endmodule
   ASSERT_THAT(Codes(findings),
               ElementsAre("instantiation-localparam-override",
                           "instantiation-incompatible-implicit-port",
-                          "instantiation-unconnected-input",
                           "instantiation-incompatible-implicit-port",
+                          "instantiation-unconnected-input",
+                          "instantiation-omitted-port",
                           "instantiation-unconnected-input"));
   EXPECT_THAT(findings.back().message, HasSubstr("'a'"));
 }
