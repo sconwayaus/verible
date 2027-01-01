@@ -1279,7 +1279,63 @@ TEST_F(RenameTest, LocalparamWithUnrelatedWildcardAndGuardedMacros) {
 TEST_F(RenameTest, ParameterImplicitActuals) {
   const verible::file::testing::ScopedTestFile list(sources_dir, "m.sv\n",
                                                     "verible.filelist");
-  for (const auto *connection : {".WORDS", ".fresh", ".*"}) {
+  for (const auto *kind : {"parameter", "localparam"}) {
+    SCOPED_TRACE(kind);
+    const std::string source =
+        "module child(input logic foo); endmodule\n"
+        "module m; " +
+        std::string(kind) +
+        " logic foo = 1;\n"
+        "child u(.*); child v(.foo); endmodule\n";
+    for (const bool formal : {true, false}) {
+      SCOPED_TRACE(formal);
+      Open(source);
+      const auto original = handler.GetSnapshot();
+      ASSERT_TRUE(original);
+      EXPECT_TRUE(CheckModuleInstantiations(original->table()).empty());
+      const auto changes =
+          formal ? Rename(0, 25, "bar").changes
+                 : Rename(1, 17 + std::string_view(kind).size(), "bar").changes;
+      ASSERT_EQ(changes.size(), 1) << reason;
+      const auto edits =
+          changes.at(uri).get<std::vector<verible::lsp::TextEdit>>();
+      ASSERT_EQ(edits.size(), 3);
+      verible::lsp::EditTextBuffer buffer(source);
+      for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+        ASSERT_TRUE(buffer.ApplyChange(
+            {.range = it->range, .has_range = true, .text = it->newText}));
+      }
+      buffer.RequestContent([&](std::string_view updated) {
+        const std::string expected =
+            "module child(input logic " + std::string(formal ? "bar" : "foo") +
+            "); endmodule\nmodule m; " + kind + " logic " +
+            (formal ? "foo" : "bar") + " = 1;\n" +
+            (formal
+                 ? "child u(.bar(foo), .*); child v(.bar(foo)); endmodule\n"
+                 : "child u(.foo(bar), .*); child v(.foo(bar)); endmodule\n");
+        EXPECT_EQ(updated, expected);
+        Open(updated);
+      });
+      const auto snapshot = handler.GetSnapshot();
+      ASSERT_TRUE(snapshot);
+      EXPECT_TRUE(CheckModuleInstantiations(snapshot->table()).empty());
+      const auto &root = snapshot->table().Root();
+      const auto &caller = root.Find("m")->second;
+      const auto &child = root.Find("child")->second;
+      for (const auto *instance : {"u", "v"}) {
+        const auto connections =
+            ResolvePortConnections(caller.Find(instance)->second);
+        ASSERT_TRUE(connections);
+        ASSERT_EQ(connections->size(), 1);
+        const auto &connection = connections->front();
+        EXPECT_EQ(connection.formal,
+                  &child.Find(formal ? "bar" : "foo")->second);
+        EXPECT_EQ(snapshot->FindDefinitionNode(connection.expression),
+                  &caller.Find(formal ? "foo" : "bar")->second);
+      }
+    }
+  }
+  for (const auto *connection : {".fresh", ".*"}) {
     Open(std::string("module child(input WORDS, fresh); endmodule\n"
                      "module m; localparam WORDS=1; child u(") +
          connection + "); endmodule\n");
