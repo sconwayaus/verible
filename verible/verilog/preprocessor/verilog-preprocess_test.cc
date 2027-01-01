@@ -287,6 +287,66 @@ TEST(VerilogPreprocessTest, UndefMacro) {
   EXPECT_EQ(definitions.size(), 0);
 }
 
+TEST(VerilogPreprocessTest, UndefineallRespectsActiveBranches) {
+  const PreprocessorTester tester(
+      R"(
+`define WIDTH 8
+`define ENABLED
+`ifdef MISSING
+`undefineall
+`endif
+`resetall
+`ifdef WIDTH
+`ifdef ENABLED
+module before_clear; endmodule
+`endif
+`endif
+`undefineall
+`ifdef ENABLED
+`define DEAD 1
+`endif
+`ifndef WIDTH
+`define ACTIVE 1
+`endif
+`line 17 "original.sv" 0
+module m; localparam A = `ACTIVE; endmodule
+)",
+      {.filter_branches = true, .expand_macros = true});
+  ASSERT_TRUE(tester.Status().ok()) << tester.Status();
+  const auto &definitions = tester.PreprocessorData().macro_definitions;
+  ASSERT_EQ(definitions.size(), 1);
+  EXPECT_TRUE(definitions.contains("ACTIVE"));
+  const auto &stream = tester.Data().GetTokenStreamView();
+  EXPECT_TRUE(std::any_of(stream.begin(), stream.end(), [](const auto &token) {
+    return token->text() == "before_clear";
+  }));
+}
+
+TEST(VerilogPreprocessTest, UndefineallSharesIncludedDefinitions) {
+  const FileOpener open =
+      [](std::string_view file) -> absl::StatusOr<std::string_view> {
+    if (file == "header.svh") return std::string_view("`define HEADER 1\n");
+    return std::string_view("`undefineall\n`define AFTER 2\n");
+  };
+  for (const auto *clear : {"`undefineall", "`include \"clear.svh\""}) {
+    const std::string source = absl::StrCat(
+        "`define ROOT 1\n`include \"header.svh\"\n"
+        "`ifdef HEADER\n`define SEEN 1\n`endif\n",
+        clear, "\n`ifdef ROOT\n`define DEAD 1\n`endif\n");
+    LexerTester lexer(source);
+    VerilogPreprocess scanner({.filter_branches = true, .include_files = true},
+                              open);
+    const auto data = scanner.ScanStream(lexer.GetTokenStreamView());
+    ASSERT_TRUE(data.errors.empty());
+    EXPECT_FALSE(data.macro_definitions.contains("ROOT"));
+    EXPECT_FALSE(data.macro_definitions.contains("HEADER"));
+    EXPECT_FALSE(data.macro_definitions.contains("SEEN"));
+    EXPECT_FALSE(data.macro_definitions.contains("DEAD"));
+    EXPECT_EQ(data.macro_definitions.contains("AFTER"),
+              std::string_view(clear).starts_with("`include"));
+  }
+}
+
 TEST(VerilogPreprocessTest, UndefNonexistentMacro) {
   PreprocessorTester tester("`undef FOO");
   EXPECT_PARSE_OK();
