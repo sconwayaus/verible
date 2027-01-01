@@ -161,12 +161,10 @@ static SymbolPtr MakeUnpackedDimensionsNode(SymbolPtr& arg) {
 %token PP_elsif "`elsif"
 %token PP_endif "`endif"
 %token PP_undef "`undef"
-%token PP_undefineall "`undefineall"
 %token PP_default_text "<<default-text>>"
 %token PP_TOKEN_CONCAT "``"
 
 %token DR_timescale "`timescale"
-%token DR_line "`line"
 %token DR_resetall "`resetall"
 %token DR_celldefine "`celldefine"
 %token DR_endcelldefine "`endcelldefine"
@@ -691,6 +689,10 @@ is not locally defined, so the grammar here uses only generic identifiers.
    lexer and parser.
  */
 %token SemicolonEndOfAssertionVariableDeclarations ";(after-assertion-variable-decls)"
+
+/* Append new tokens to preserve the existing numeric token IDs. */
+%token PP_undefineall "`undefineall"
+%token DR_line "`line"
 
 // right-associative modify-assignment operators
 %right TK_PLUS_EQ
