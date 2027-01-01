@@ -16,6 +16,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -83,6 +84,51 @@ TEST_F(InstantiationTest, PortBindingsPreserveSourceAndUnmatchedWildcards) {
   EXPECT_EQ(ports[3].implicit_actual, &parent.Find("c")->second);
   EXPECT_EQ(ports[4].formal, &child.Find("e")->second);
   EXPECT_EQ(ports[4].implicit_actual, nullptr);
+}
+
+TEST_F(InstantiationTest, ParameterizedInterfaceArrayAndAliasedView) {
+  ScopedTestFile file(testing::TempDir(), R"(
+interface link #(parameter int W = 4);
+  logic [W-1:0] data;
+  modport sink(input .payload(data));
+endinterface
+module consumer(link.sink bus);
+  wire seen = bus.payload[0];
+endmodule
+module group(link.sink lanes[1:0]); endmodule
+module top;
+  link #(.W(8)) lanes[1:0]();
+  consumer left(.bus(lanes[0])), right(.bus(lanes[1]));
+  group all_lanes(.*);
+endmodule
+)");
+  AddFile(file);
+  ASSERT_THAT(build_statuses_, IsEmpty());
+  std::vector<absl::Status> diagnostics;
+  symbols_.Resolve(&diagnostics);
+  ASSERT_THAT(diagnostics, IsEmpty());
+  EXPECT_THAT(CheckModuleInstantiations(symbols_), IsEmpty());
+  const auto &root = symbols_.Root();
+  const auto &top = root.Find("top")->second;
+  const auto &array = top.Find("lanes")->second;
+  EXPECT_EQ(LookupDeclaredType(array), &root.Find("link")->second);
+  const auto &consumer = root.Find("consumer")->second;
+  const auto &view = root.Find("link")->second.Find("sink")->second;
+  EXPECT_EQ(LookupDeclaredType(consumer.Find("bus")->second), &view);
+  for (const auto &[name, expression] :
+       {std::pair{"left", "lanes[0]"}, std::pair{"right", "lanes[1]"}}) {
+    const auto ports = ResolvePortConnections(top.Find(name)->second);
+    ASSERT_TRUE(ports);
+    ASSERT_EQ(ports->size(), 1u);
+    EXPECT_EQ(ports->front().formal, &consumer.Find("bus")->second);
+    EXPECT_EQ(ports->front().expression, expression);
+  }
+  const auto group = ResolvePortConnections(top.Find("all_lanes")->second);
+  ASSERT_TRUE(group);
+  ASSERT_EQ(group->size(), 1u);
+  EXPECT_EQ(group->front().implicit_actual, &array);
+  EXPECT_EQ(group->front().formal,
+            &root.Find("group")->second.Find("lanes")->second);
 }
 
 TEST_F(InstantiationTest, InterfaceAndNonAnsiViewConnections) {
