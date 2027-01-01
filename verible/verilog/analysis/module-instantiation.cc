@@ -15,6 +15,7 @@
 #include "verible/verilog/analysis/module-instantiation.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,6 +37,8 @@
 #include "verible/common/util/logging.h"
 #include "verible/common/util/map-tree.h"
 #include "verible/verilog/CST/declaration.h"
+#include "verible/verilog/CST/dimensions.h"
+#include "verible/verilog/CST/expression.h"
 #include "verible/verilog/CST/module.h"
 #include "verible/verilog/CST/parameters.h"
 #include "verible/verilog/CST/port.h"
@@ -72,10 +75,78 @@ bool IsUsable(const SymbolInfo &info) {
          !info.is_conditionally_compiled;
 }
 
+// Only compare widths that can be established without elaboration.
+std::optional<int64_t> PackedWidth(const Symbol *base, const Symbol *packed) {
+  if (packed && verible::GetLeftmostLeaf(*packed)) {
+    const auto *dimensions = verible::MaybeNode(packed);
+    const auto *list = verible::MaybeNode(dimensions->front().get());
+    if (!list || list->size() != 1) return std::nullopt;
+    const auto *range = AsNode(list->front().get(), NodeEnum::kDimensionRange);
+    if (!range) return std::nullopt;
+    const auto *left = GetDimensionRangeLeftBound(*range);
+    const auto *right = GetDimensionRangeRightBound(*range);
+    int a, b;
+    if (!left || !right || !ConstantIntegerValue(*left, &a) ||
+        !ConstantIntegerValue(*right, &b)) {
+      return std::nullopt;
+    }
+    return static_cast<int64_t>(std::max(a, b)) - std::min(a, b) + 1;
+  }
+  if (!base) return 1;  // Implicit scalar net.
+  const auto *primitive = AsNode(base, NodeEnum::kDataTypePrimitive);
+  if (primitive) base = primitive->front().get();
+  const auto *keyword = verible::MaybeLeaf(base);
+  if (!keyword) return std::nullopt;
+  switch (keyword->get().token_enum()) {
+    case TK_logic:
+    case TK_bit:
+    case TK_reg:
+      return 1;
+    case TK_byte:
+      return 8;
+    case TK_shortint:
+      return 16;
+    case TK_int:
+    case TK_integer:
+      return 32;
+    case TK_longint:
+      return 64;
+    default:
+      return std::nullopt;
+  }
+}
+
+std::optional<int64_t> SignalWidth(const Symbol *type) {
+  if (!type) return 1;
+  if (!AsNode(type, NodeEnum::kDataType)) return std::nullopt;
+  return PackedWidth(GetBaseTypeFromDataType(*type),
+                     GetPackedDimensionFromDataType(*type));
+}
+
+std::optional<int64_t> ParameterWidth(const SymbolInfo &info) {
+  if (!info.declaration_syntax || info.is_type_parameter) return std::nullopt;
+  const auto *type = AsNode(GetParamTypeSymbol(*info.declaration_syntax),
+                            NodeEnum::kParamType);
+  if (!type) return std::nullopt;
+  const auto *spec = AsNode((*type)[0].get(), NodeEnum::kTypeInfo);
+  if (!spec || (*spec)[2]) return std::nullopt;
+  const auto *packed = (*type)[1].get();
+  if (!(*spec)[0] && (!packed || !verible::GetLeftmostLeaf(*packed))) {
+    // An untyped parameter takes its width from the initializer.
+    const auto *value = GetParamAssignExpression(*info.declaration_syntax);
+    int literal;
+    if (value && ConstantIntegerValue(*value, &literal)) return 32;
+    return std::nullopt;
+  }
+  return PackedWidth((*spec)[0].get(), packed);
+}
+
 struct Port {
   std::string_view name;
   std::string_view direction;
   std::string interface_type;
+  bool has_default = false;
+  std::optional<int64_t> width;
 };
 
 struct Parameter {
@@ -137,6 +208,7 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
   // An ANSI declaration with no initial direction defaults to inout.
   std::string_view direction = "inout";
   std::string interface_type;
+  std::optional<int64_t> width;
   bool ansi = false;
   for (const auto &child : list->children()) {
     if (!child || IsComma(*child)) continue;
@@ -148,10 +220,15 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
       const auto *name = GetIdentifierFromPortDeclaration(*child);
       if (!name) return std::nullopt;
       const auto member = module.Find(name->get().text());
+      const auto *type =
+          GetSubtreeAsSymbol(*child, NodeEnum::kPortDeclaration, 2);
       interface_type = ReadInterfaceType(
-          GetSubtreeAsSymbol(*child, NodeEnum::kPortDeclaration, 2),
-          member == module.end() ? nullptr : &member->second);
-      ports.push_back({name->get().text(), direction, interface_type});
+          type, member == module.end() ? nullptr : &member->second);
+      width = SignalWidth(type);
+      ports.push_back(
+          {name->get().text(), direction, interface_type,
+           GetSubtreeAsSymbol(*child, NodeEnum::kPortDeclaration, 5) != nullptr,
+           width});
       continue;
     }
 
@@ -162,16 +239,18 @@ std::optional<std::vector<Port>> ReadPorts(const SymbolTableNode &module) {
     const auto *name = GetIdentifierFromPortReference(*reference);
     if (!name) return std::nullopt;
     if (ansi) {
-      ports.push_back({name->get().text(), direction, interface_type});
+      ports.push_back(
+          {name->get().text(), direction, interface_type, false, width});
     } else {
       const auto member = module.Find(name->get().text());
       if (member == module.end()) {
-        ports.push_back({name->get().text(), {}, {}});
+        ports.push_back({name->get().text(), {}, {}, false, std::nullopt});
         continue;
       }
       const auto &type = member->second.Value().declared_type;
       ports.push_back({name->get().text(), type.direction,
-                       ReadInterfaceType(type.syntax_origin, &member->second)});
+                       ReadInterfaceType(type.syntax_origin, &member->second),
+                       false, SignalWidth(type.syntax_origin)});
     }
   }
   return ports;
@@ -362,19 +441,40 @@ size_t FindFormal(const std::vector<Entry> &formals, std::string_view name,
          formals.begin();
 }
 
-const SymbolTableNode *ImplicitSignal(const SymbolTableNode &instance,
-                                      std::string_view name) {
-  const auto *signal =
-      LookupVisibleSymbol(*instance.Parent(), name, *instance.Key());
-  if (!signal || !IsUsable(signal->Value()) ||
-      signal->Value().metatype != SymbolMetaType::kDataNetVariableInstance) {
+// A missing name and an uncertain binding have different rename semantics.
+// A missing wildcard can keep using the default. An uncertain binding must
+// never be made explicit or silently dropped.
+std::optional<const SymbolTableNode *> ImplicitSignal(
+    const SymbolTableNode &instance, const Port &port, bool wildcard) {
+  const auto lookup = LookupImplicitPortSymbol(*instance.Parent(), port.name,
+                                               *instance.Key(), wildcard);
+  if (!lookup.ok()) return std::nullopt;
+  const auto *signal = *lookup;
+  if (!signal) return nullptr;
+  const auto &info = signal->Value();
+  if (!IsUsable(info)) return std::nullopt;
+  std::optional<int64_t> width;
+  if (info.metatype == SymbolMetaType::kParameter) {
+    if (info.is_type_parameter || port.direction != "input" ||
+        !port.interface_type.empty()) {
+      return std::nullopt;
+    }
+    width = ParameterWidth(info);
+  } else if (info.metatype == SymbolMetaType::kDataNetVariableInstance) {
+    // An interface instance can connect to an interface port. A module
+    // instance with the same name is a hierarchical scope.
+    if (AsNode(info.syntax_origin, NodeEnum::kGateInstance)) {
+      return ResolvedInterface(info.declared_type) ? signal : nullptr;
+    }
+    width = SignalWidth(info.declared_type.syntax_origin);
+  } else {
     return nullptr;
   }
-  // An interface instance can connect to an interface port. A module instance
-  // with the same name is a hierarchical scope rather than a signal.
-  if (!AsNode(signal->Value().syntax_origin, NodeEnum::kGateInstance))
-    return signal;
-  return ResolvedInterface(signal->Value().declared_type) ? signal : nullptr;
+  // Shorthand is an ordinary assignment. Wildcards require matching widths.
+  if (wildcard && port.width && width && port.width != width) {
+    return std::nullopt;
+  }
+  return signal;
 }
 
 bool CheckOmission(std::string_view direction,
@@ -453,7 +553,8 @@ class InstanceCheck {
                absl::StrCat("Input port '", port.name,
                             "' is explicitly unconnected"));
       }
-      if (arg.implicit && !ImplicitSignal(instance_, arg.name)) {
+      if (arg.implicit &&
+          !ImplicitSignal(instance_, port, false).value_or(nullptr)) {
         Report(arg.span, "instantiation-unresolved-shorthand",
                absl::StrCat("No visible signal for implicit port connection '",
                             arg.name, "'"));
@@ -466,9 +567,17 @@ class InstanceCheck {
       const bool check_omission = is_interface
                                       ? options.omitted_input
                                       : CheckOmission(port.direction, options);
-      if (present[i] || !check_omission ||
-          (wildcard && ImplicitSignal(instance_, port.name))) {
-        continue;
+      if (present[i] || !check_omission) continue;
+      if (wildcard) {
+        const auto actual = ImplicitSignal(instance_, port, true);
+        if (!actual) {
+          Report(*instance_.Key(), "instantiation-incompatible-implicit-port",
+                 absl::StrCat("Cannot bind implicit port '", port.name,
+                              "' to a compatible signal"));
+          continue;
+        }
+        if (*actual || (port.direction == "input" && port.has_default))
+          continue;
       }
       Report(*instance_.Key(), "instantiation-omitted-port",
              is_interface ? absl::StrCat("Omitted interface port '", port.name,
@@ -504,17 +613,12 @@ class InstanceCheck {
 };
 }  // namespace
 
+namespace {
 std::optional<std::vector<ModulePort>> ResolveModulePorts(
-    const SymbolTableNode &module) {
-  if ((module.Value().metatype != SymbolMetaType::kModule &&
-       module.Value().metatype != SymbolMetaType::kInterface) ||
-      !IsUsable(module.Value()))
-    return std::nullopt;
-  const auto ports = ReadPorts(module);
-  if (!ports) return std::nullopt;
+    const SymbolTableNode &module, const std::vector<Port> &ports) {
   std::vector<ModulePort> result;
   absl::flat_hash_set<std::string_view> seen;
-  for (const auto &port : *ports) {
+  for (const auto &port : ports) {
     const auto member = module.Find(port.name);
     if (member == module.end() || !seen.insert(port.name).second ||
         !IsUsable(member->second.Value()) ||
@@ -527,6 +631,19 @@ std::optional<std::vector<ModulePort>> ResolveModulePorts(
   return result;
 }
 
+}  // namespace
+
+std::optional<std::vector<ModulePort>> ResolveModulePorts(
+    const SymbolTableNode &module) {
+  if ((module.Value().metatype != SymbolMetaType::kModule &&
+       module.Value().metatype != SymbolMetaType::kInterface) ||
+      !IsUsable(module.Value()))
+    return std::nullopt;
+  const auto ports = ReadPorts(module);
+  if (!ports) return std::nullopt;
+  return ResolveModulePorts(module, *ports);
+}
+
 std::optional<std::vector<PortConnection>> ResolvePortConnections(
     const SymbolTableNode &instance, const SymbolTableNode *renamed_port) {
   const auto &info = instance.Value();
@@ -536,7 +653,13 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
     return std::nullopt;
   const auto *module = type->Value().resolved_symbol;
   const bool renaming_port = renamed_port && renamed_port->Parent() == module;
-  const auto ports = ResolveModulePorts(*module);
+  if ((module->Value().metatype != SymbolMetaType::kModule &&
+       module->Value().metatype != SymbolMetaType::kInterface) ||
+      !IsUsable(module->Value()))
+    return std::nullopt;
+  const auto signature = ReadPorts(*module);
+  if (!signature) return std::nullopt;
+  const auto ports = ResolveModulePorts(*module, *signature);
   const auto *group = GetParenGroupFromModuleInstantiation(*info.syntax_origin);
   if (!ports || !group) return std::nullopt;
   const auto args = ReadPortArguments(*group);
@@ -563,9 +686,12 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
     const auto kind = arg.implicit       ? ConnectionKind::kShorthand
                       : arg.name.empty() ? ConnectionKind::kPositional
                                          : ConnectionKind::kNamed;
-    const auto *actual =
-        arg.implicit ? ImplicitSignal(instance, arg.name) : nullptr;
-    if (arg.implicit && !actual && !renaming_port) return std::nullopt;
+    const SymbolTableNode *actual = nullptr;
+    if (arg.implicit) {
+      const auto binding = ImplicitSignal(instance, (*signature)[index], false);
+      if (!binding || (!*binding && !renaming_port)) return std::nullopt;
+      actual = *binding;
+    }
     result.push_back({module, (*ports)[index].formal, kind, arg.span,
                       arg.expression, actual});
   }
@@ -573,12 +699,14 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
     for (size_t i = 0; i < ports->size(); ++i) {
       if (present[i]) continue;
       const auto &port = (*ports)[i];
+      const auto binding = ImplicitSignal(instance, (*signature)[i], true);
+      if (!binding) return std::nullopt;
       result.push_back({module,
                         port.formal,
                         ConnectionKind::kWildcard,
                         wildcard,
                         {},
-                        ImplicitSignal(instance, port.name)});
+                        *binding});
     }
   }
   return result;

@@ -489,6 +489,8 @@ cc_library(
         "//verible/common/util:logging",
         "//verible/common/util:map-tree",
         "//verible/verilog/CST:declaration",
+        "//verible/verilog/CST:dimensions",
+        "//verible/verilog/CST:expression",
         "//verible/verilog/CST:module",
         "//verible/verilog/CST:parameters",
         "//verible/verilog/CST:port",

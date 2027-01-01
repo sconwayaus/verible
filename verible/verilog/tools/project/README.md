@@ -74,7 +74,10 @@ verible-verilog-project check-instantiations --file_list_path=verible.filelist -
 ```
 
 An omitted port is absent from the instance's connection list. The omission
-settings also apply to ports with declared defaults.
+settings also apply to ports with declared defaults. An unmatched `.*` uses
+the declared input default when present. A wildcard can use a package member
+brought into scope by an explicit import or an earlier reference. Value
+parameters and localparams can supply inputs, but cannot drive writable ports.
 
 | Flag | Default | Reports |
 | --- | --- | --- |
@@ -95,7 +98,8 @@ these settings.
 | `instantiation-extra-port` | An unknown port name or extra positional port argument. |
 | `instantiation-extra-parameter` | An unknown parameter name or extra positional parameter argument. |
 | `instantiation-localparam-override` | A named override targets a local parameter. |
-| `instantiation-unresolved-shorthand` | A shorthand `.port` connection has no matching visible signal. |
+| `instantiation-unresolved-shorthand` | A shorthand `.port` connection has no matching visible signal or input value. |
+| `instantiation-incompatible-implicit-port` | A wildcard binding is ambiguous, references a value unsuitable for the port direction, or has a known width mismatch. |
 
 Diagnostics use the instance name for omissions and the argument name or
 expression for explicit connections and overrides. A separator marks an empty
