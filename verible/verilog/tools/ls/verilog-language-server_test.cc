@@ -1302,12 +1302,17 @@ TEST_F(VerilogLanguageServerTest, MacroDefinitionAfterUndefineall) {
                                        "module m;\n"
                                        "  localparam A = `ACTIVE;\n"
                                        "  localparam B = `WIDTH;\n"
-                                       "endmodule\n")));
+                                       "endmodule\n"
+                                       "`ifdef WIDTH\n"
+                                       "`define DEAD 1\n"
+                                       "`endif\n")));
   GetResponse();
   ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 6, 18)));
   CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {3, 8},
                                           {3, 14}, uri);
   ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 7, 18)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 4, 10, 8)));
   EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
 }
 

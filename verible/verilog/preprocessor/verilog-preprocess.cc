@@ -533,7 +533,8 @@ absl::Status VerilogPreprocess::HandleDefine(
     return absl::InvalidArgumentError("Error parsing macro definition.");
   }
 
-  if (config_.collect_macro_bindings) {
+  if (config_.collect_macro_bindings &&
+      conditional_block_.top().InSelectedBranch()) {
     preprocess_data_.macro_declarations.push_back(macro_definition.NameToken());
   }
 

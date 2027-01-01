@@ -1050,6 +1050,7 @@ TEST_F(RenameTest, GuardedMacroDefinitionsAndUnrelatedAssignment) {
   for (const auto *definition :
        {"`define SET data = 1;\n", "`define SET u.data = 1;\n",
         "`define SET u(.*);\n", "`define SET `OTHER\n",
+        "`define SET b = 1;\n`undefineall\n",
         "`define SET b = 1;\n`define SET data = 1;\n",
         "`ifndef GUARD\n`define GUARD\n"
         "`define SET b = 1;\nlogic data;\n`endif\n",
