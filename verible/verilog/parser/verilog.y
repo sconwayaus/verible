@@ -161,10 +161,12 @@ static SymbolPtr MakeUnpackedDimensionsNode(SymbolPtr& arg) {
 %token PP_elsif "`elsif"
 %token PP_endif "`endif"
 %token PP_undef "`undef"
+%token PP_undefineall "`undefineall"
 %token PP_default_text "<<default-text>>"
 %token PP_TOKEN_CONCAT "``"
 
 %token DR_timescale "`timescale"
+%token DR_line "`line"
 %token DR_resetall "`resetall"
 %token DR_celldefine "`celldefine"
 %token DR_endcelldefine "`endcelldefine"
@@ -829,6 +831,10 @@ preprocessor_control_flow
 preprocessor_action
   : PP_undef PP_Identifier
     { $$ = MakeTaggedNode(N::kPreprocessorUndef, $1, $2); }
+  | PP_undefineall
+    { $$ = std::move($1); }
+  | DR_line TK_DecNumber TK_StringLiteral TK_DecNumber
+    { $$ = MakeTaggedNode(N::kTopLevelDirective, $1, $2, $3, $4); }
   | PP_include preprocess_include_argument
     { $$ = MakeTaggedNode(N::kPreprocessorInclude, $1, $2); }
   /* The body of a `define macro can be any unstructured sequence of tokens,

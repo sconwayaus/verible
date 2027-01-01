@@ -1291,6 +1291,26 @@ TEST_F(VerilogLanguageServerTest, MacroDefinitionsFollowActiveSourceOrder) {
                                           {11, 8}, {11, 13}, uri);
 }
 
+TEST_F(VerilogLanguageServerTest, MacroDefinitionAfterUndefineall) {
+  const std::string uri = "file://macro_clear.sv";
+  ASSERT_OK(SendRequest(DidOpenRequest(uri,
+                                       "`define WIDTH 8\n"
+                                       "`undefineall\n"
+                                       "`ifndef WIDTH\n"
+                                       "`define ACTIVE 1\n"
+                                       "`endif\n"
+                                       "module m;\n"
+                                       "  localparam A = `ACTIVE;\n"
+                                       "  localparam B = `WIDTH;\n"
+                                       "endmodule\n")));
+  GetResponse();
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 2, 6, 18)));
+  CheckDefinitionResponseSingleDefinition(json::parse(GetResponse()), 2, {3, 8},
+                                          {3, 14}, uri);
+  ASSERT_OK(SendRequest(DefinitionRequest(uri, 3, 7, 18)));
+  EXPECT_TRUE(json::parse(GetResponse())["result"].empty());
+}
+
 TEST_F(VerilogLanguageServerTest, MacroDefinitionUsesUnsavedBuffer) {
   const std::string uri = "file://macro_edit.sv";
   ASSERT_OK(

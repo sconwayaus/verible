@@ -2106,6 +2106,14 @@ static std::initializer_list<LexerTestData> kDirectiveTests = {
     {{DR_celldefine, "`celldefine"}, "\n", {TK_module, "module"}},
     {{DR_endcelldefine, "`endcelldefine"}},
     {{DR_resetall, "`resetall"}},
+    {{PP_undefineall, "`undefineall"}},
+    {{DR_line, "`line"},
+     " ",
+     {TK_DecNumber, "17"},
+     " ",
+     {TK_StringLiteral, "\"original.sv\""},
+     " ",
+     {TK_DecNumber, "0"}},
     {{DR_unconnected_drive, "`unconnected_drive"},
      " ",
      {SymbolIdentifier, "blah"}},
@@ -2373,6 +2381,43 @@ TEST(VerilogLexerTest, PreprocessorUnfiltered) {
   TestLexer(kUnfilteredPreprocessorTests);
 }
 TEST(VerilogLexerTest, Directives) { TestLexer(kDirectiveTests); }
+
+// Macro rename lexes the proposed name after a backtick, without arguments.
+TEST(VerilogLexerTest, DirectiveNamesWithoutArguments) {
+  const struct {
+    std::string_view spelling;
+    int kind;
+  } directives[] = {
+      {"`begin_keywords", DR_begin_keywords},
+      {"`celldefine", DR_celldefine},
+      {"`default_nettype", DR_default_nettype},
+      {"`define", PP_define},
+      {"`else", PP_else},
+      {"`elsif", PP_elsif},
+      {"`end_keywords", DR_end_keywords},
+      {"`endcelldefine", DR_endcelldefine},
+      {"`endif", PP_endif},
+      {"`ifdef", PP_ifdef},
+      {"`ifndef", PP_ifndef},
+      {"`include", PP_include},
+      {"`line", DR_line},
+      {"`nounconnected_drive", DR_nounconnected_drive},
+      {"`pragma", DR_pragma},
+      {"`resetall", DR_resetall},
+      {"`timescale", DR_timescale},
+      {"`unconnected_drive", DR_unconnected_drive},
+      {"`undef", PP_undef},
+      {"`undefineall", PP_undefineall},
+  };
+  for (const auto &[spelling, kind] : directives) {
+    VerilogLexer lexer(spelling);
+    const auto &token = lexer.DoNextToken();
+    EXPECT_EQ(token.token_enum(), kind) << spelling;
+    EXPECT_EQ(token.text(), spelling);
+  }
+  VerilogLexer lexer("`undefineall_more");
+  EXPECT_EQ(lexer.DoNextToken().token_enum(), MacroIdentifier);
+}
 TEST(VerilogLexerTest, DirectivesUnfiltered) {
   TestLexer(kUnfilteredDirectiveTests);
 }
