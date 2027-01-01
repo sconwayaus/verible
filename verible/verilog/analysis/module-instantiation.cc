@@ -733,7 +733,8 @@ std::optional<std::vector<PortConnection>> ResolvePortConnections(
     for (size_t i = 0; i < ports->size(); ++i) {
       if (present[i]) continue;
       const auto &port = (*ports)[i];
-      const auto binding = ImplicitSignal(instance, (*signature)[i], true);
+      const auto binding = ImplicitSignal(instance, (*signature)[i], true,
+                                          /*require_known_width=*/true);
       if (!binding) return std::nullopt;
       result.push_back({module,
                         port.formal,
