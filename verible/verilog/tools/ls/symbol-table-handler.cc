@@ -424,6 +424,25 @@ const verible::Symbol *SymbolTableHandler::FindDefinitionSymbol(
   return nullptr;
 }
 
+// An enum constant has a scope-visible alias and a declaration in the
+// anonymous enum scope. Both represent the same source declaration.
+static const SymbolTableNode *CanonicalReferenceTarget(
+    const SymbolTableNode *symbol) {
+  if (symbol == nullptr ||
+      symbol->Value().metatype != SymbolMetaType::kTypeAlias) {
+    return symbol;
+  }
+  const auto *type = symbol->Value().declared_type.user_defined_type;
+  if (type == nullptr) return symbol;
+  const auto *target = type->Value().resolved_symbol;
+  if (target != nullptr &&
+      target->Value().metatype == SymbolMetaType::kEnumConstant &&
+      target->Value().syntax_origin == symbol->Value().syntax_origin) {
+    return target;
+  }
+  return symbol;
+}
+
 std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
     const verible::lsp::ReferenceParams &params,
     const verilog::BufferTrackerContainer &parsed_buffers) {
@@ -438,7 +457,7 @@ std::vector<verible::lsp::Location> SymbolTableHandler::FindReferencesLocations(
     return {};
   }
   std::vector<verible::lsp::Location> locations;
-  CollectReferences(&root, node, &locations);
+  CollectReferences(&root, CanonicalReferenceTarget(node), &locations);
   return locations;
 }
 
@@ -480,7 +499,7 @@ SymbolTableHandler::FindRenameLocationsAndCreateEdits(
   std::vector<verible::lsp::Location> locations;
   locations.push_back(location.value());
   std::vector<verible::lsp::TextEdit> textedits;
-  CollectReferences(&root, node, &locations);
+  CollectReferences(&root, CanonicalReferenceTarget(node), &locations);
   if (locations.empty()) return {};
   std::map<std::string_view, std::vector<verible::lsp::TextEdit>>
       file_edit_pairs;
@@ -511,11 +530,13 @@ SymbolTableHandler::FindRenameLocationsAndCreateEdits(
   edit.changes = file_edit_pairs;
   return edit;
 }
+
 void SymbolTableHandler::CollectReferencesReferenceComponents(
     const ReferenceComponentNode *ref, const SymbolTableNode *ref_origin,
     const SymbolTableNode *definition_node,
     std::vector<verible::lsp::Location> *references) {
-  if (ref->Value().resolved_symbol == definition_node) {
+  if (CanonicalReferenceTarget(ref->Value().resolved_symbol) ==
+      definition_node) {
     const auto loc = GetLocationFromSymbolName(ref->Value().identifier,
                                                ref_origin->Value().file_origin);
     if (loc) references->push_back(*loc);
