@@ -633,6 +633,7 @@ absl::Status VerilogPreprocess::HandleInclude(
   std::filesystem::path file_path =
       std::string(token_text.substr(1, token_text.size() - 2));
 
+  if (!conditional_block_.top().InSelectedBranch()) return absl::OkStatus();
   // Use the provided FileOpener to open the included file.
   const auto status_or_file = file_opener_(file_path.string());
   if (!status_or_file.ok()) {
@@ -642,13 +643,13 @@ absl::Status VerilogPreprocess::HandleInclude(
   }
   const std::string_view source_contents = *status_or_file;
 
-  // Creating a new "VerilogPreprocess" object for the included file,
-  // With the same configuration and preprocessing info (defines, incdirs) as
-  // the main one.
+  // Included text shares the caller's macro namespace.
   // TODO(karimtera): Ideally modify the FileOpener to return
   // absl::StatusOr<MemBlock> to avoid doing a second copy inside TextStructure.
   verilog::VerilogPreprocess child_preprocessor(config_, file_opener_);
-  child_preprocessor.setPreprocessingInfo(preprocess_info_);
+  child_preprocessor.preprocess_info_ = preprocess_info_;
+  child_preprocessor.preprocess_data_.macro_definitions =
+      std::move(preprocess_data_.macro_definitions);
 
   // TODO(karimtera): limit number of nested includes, detect cycles? maybe.
   preprocess_data_.included_text_structure.emplace_back(
@@ -683,6 +684,12 @@ absl::Status VerilogPreprocess::HandleInclude(
                                    child_preprocessed_data.errors.end());
     return absl::InvalidArgumentError(
         "Error: the included file preprocessing has failed.");
+  }
+
+  preprocess_data_.macro_definitions =
+      std::move(child_preprocessed_data.macro_definitions);
+  for (auto &expansion : child_preprocessed_data.lexed_macros_backup) {
+    preprocess_data_.lexed_macros_backup.push_back(std::move(expansion));
   }
 
   // Need to move the text structures of the child preprocessor to avoid
@@ -738,6 +745,11 @@ absl::Status VerilogPreprocess::HandleTokenIterator(
       return HandleDefine(iter, generator);
     case PP_undef:
       return HandleUndef(iter, generator);
+    case PP_undefineall:
+      if (conditional_block_.top().InSelectedBranch()) {
+        preprocess_data_.macro_definitions.clear();
+      }
+      break;
 
     case PP_ifdef:
     case PP_ifndef:
@@ -755,9 +767,10 @@ absl::Status VerilogPreprocess::HandleTokenIterator(
     RecordMacroInvocations(**iter);
   }
 
-  if (config_.expand_macros && ((*iter)->token_enum() == MacroIdentifier ||
-                                (*iter)->token_enum() == MacroIdItem ||
-                                (*iter)->token_enum() == MacroCallId)) {
+  if (config_.expand_macros && conditional_block_.top().InSelectedBranch() &&
+      ((*iter)->token_enum() == MacroIdentifier ||
+       (*iter)->token_enum() == MacroIdItem ||
+       (*iter)->token_enum() == MacroCallId)) {
     return HandleMacroIdentifier(iter, generator);
   }
 

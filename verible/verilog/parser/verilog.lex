@@ -1161,6 +1161,7 @@ zi_zp { UpdateLocation(); return TK_zi_zp; }
 }
 `celldefine    { UpdateLocation(); return DR_celldefine; }
 `endcelldefine { UpdateLocation(); return DR_endcelldefine; }
+`line { UpdateLocation(); return DR_line; }
 `resetall { UpdateLocation(); return DR_resetall; }
 `unconnected_drive { UpdateLocation(); return DR_unconnected_drive; }
 `nounconnected_drive { UpdateLocation(); return DR_nounconnected_drive; }
@@ -1262,6 +1263,7 @@ zi_zp { UpdateLocation(); return TK_zi_zp; }
 `endif { UpdateLocation(); return PP_endif; }
 `ifdef { UpdateLocation(); yy_push_state(PP_EXPECT_IF_ID); return PP_ifdef; }
 `ifndef { UpdateLocation(); yy_push_state(PP_EXPECT_IF_ID); return PP_ifndef; }
+`undefineall { UpdateLocation(); return PP_undefineall; }
 `undef { UpdateLocation(); yy_push_state(PP_EXPECT_IF_ID); return PP_undef; }
 `include { UpdateLocation();
            yy_push_state(PP_EXPECT_INCLUDE_FILE);
