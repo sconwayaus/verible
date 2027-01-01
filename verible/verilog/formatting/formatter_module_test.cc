@@ -3716,6 +3716,51 @@ TEST(FormatterEndToEndTest, TernaryInsideSubscriptExpression_issue2597) {
   }
 }
 
+TEST(FormatterEndToEndTest, EscapedNamesAndContinuedMacroInModule) {
+  // FormatVerilog reparses the result, verifies lexical equivalence and
+  // checks convergence. The exact layout also pins the directive boundaries.
+  static constexpr FormatterTestCase cases[] = {
+      {R"sv(  `timescale 1ns/1ps
+`default_nettype none
+`define   SUM(a,b) (a+ \
+      b)
+(* keep_hierarchy = "yes" *) module  \my.mod   (output wire q, input wire \a.b  );
+  `ifdef ENABLE
+     (* keep = 1 *) wire \sum$1   ;
+assign \sum$1   = `SUM(\a.b  , 1);
+assign q=\sum$1   ;
+  `else
+assign q=\a.b ;
+  `endif
+endmodule
+`undef SUM
+`default_nettype wire
+)sv",
+       R"sv(`timescale 1ns / 1ps
+`default_nettype none
+`define SUM(a, b) (a+ \
+      b)
+(* keep_hierarchy = "yes" *) module \my.mod (
+    output wire q,
+    input  wire \a.b
+);
+`ifdef ENABLE
+  (* keep = 1 *) wire \sum$1 ;
+  assign \sum$1 = `SUM(\a.b , 1);
+  assign q = \sum$1 ;
+`else
+  assign q = \a.b ;
+`endif
+endmodule
+`undef SUM
+`default_nettype wire
+)sv"},
+  };
+  FormatStyle style;
+  style.space_before_declaration_paren = false;
+  RunFormatterTestCases(style, cases);
+}
+
 TEST(FormatterEndToEndTest, ParenthesisSpacingOptions) {
   const struct {
     bool FormatStyle::*option;
