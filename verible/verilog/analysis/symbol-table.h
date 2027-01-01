@@ -151,6 +151,9 @@ struct ReferenceComponent {
   // TODO: privatize this member.
   const SymbolTableNode *resolved_symbol = nullptr;
 
+  // Source provenance for imports, including imports in the shared root.
+  const VerilogSourceFile *import_source = nullptr;
+
  public:
   absl::Status MatchesMetatype(SymbolMetaType) const;
 
@@ -561,6 +564,12 @@ class SymbolTable {
   // All macro definitions/references interact through this global namespace.
   MacroSymbolMap macro_symbols_;
 };
+
+// A wildcard port connection can use an existing import, but cannot trigger
+// a new wildcard package import. An ambiguous binding returns an error.
+absl::StatusOr<const SymbolTableNode *> LookupImplicitPortSymbol(
+    const SymbolTableNode &context, std::string_view name,
+    std::string_view use_location, bool wildcard = true);
 
 // Look up a name with the same lexical scoping as an unqualified reference.
 // Use location identifies the source where the lookup takes place.
