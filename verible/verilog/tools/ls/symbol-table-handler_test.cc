@@ -957,7 +957,9 @@ TEST_F(RenameTest, RefusesIncompatibleImplicitActuals) {
                                                     "verible.filelist");
   for (const auto *declaration :
        {"logic [7:0] foo;", "localparam logic [7:0] foo = 1;",
-        "parameter type foo = logic;"}) {
+        "parameter type foo = logic;",
+        "parameter int W = 4; logic [W-1:0] foo;",
+        "localparam foo = $bits(int);"}) {
     SCOPED_TRACE(declaration);
     Open(
         "module child(input logic [3:0] foo = 0); endmodule\n"
