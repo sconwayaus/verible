@@ -2249,8 +2249,7 @@ endmodule
                           absl::StrCat("Written value: `", test.written, "`")))
         << hover.contents.value;
     if (test.resolved.empty()) {
-      EXPECT_FALSE(
-          absl::StrContains(hover.contents.value, "Resolved default:"))
+      EXPECT_FALSE(absl::StrContains(hover.contents.value, "Resolved default:"))
           << hover.contents.value;
     } else {
       EXPECT_TRUE(absl::StrContains(
