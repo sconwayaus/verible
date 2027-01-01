@@ -28,6 +28,7 @@ BRANCHES_TO_UPDATE=(
     "instance_name_differs_from_type"
     "instance_name_conflicts"
     "no_empty_parameter_list"
+    "explicit_function_task_parameter_direction"
     "numeric_format_string_autofix"
     "one_variable_per_declaration"
     "enum_name_declaration_style"

@@ -454,7 +454,9 @@ The four feature branches were merged into `my_master` at `a2c3c762`. All 487 in
 
   Implemented on `instance_name_conflicts` at `d2d8f3ef`, based on `master`. Enable the rule with `--rules=instance-name-conflicts`. It checks module and interface instances even when the type is unavailable. It flags the later declaration and points to the first when an instance shares a name with another instance, port, net, variable, or parameter in the same scope. Separate blocks can reuse names. All 427 checker and lint CLI tests passed, and the generated help and Markdown confirmed the rule is opt-in.
 
-- [ ] Extend `explicit-function-task-parameter-type` to require an explicit direction as well as an explicit type on every parameter in a function or task argument list. Accept valid direction specifiers such as `input`, `output`, `inout`, `ref`, and `const ref`.
+- [x] Extend `explicit-function-task-parameter-type` to require an explicit direction as well as an explicit type on every parameter in a function or task argument list. Accept valid direction specifiers such as `input`, `output`, `inout`, `ref`, and `const ref`.
+
+  Implemented on `explicit_function_task_parameter_direction` at `9027a175`. Set `require_direction:true` to check directions on all argument lists covered by the rule, including covergroups. The default checks storage types only. All 435 analysis, lint and port tests passed.
 
   Flag `value` in both examples. The first omits its direction and type. The second specifies its type and omits its direction.
 
@@ -469,7 +471,7 @@ The four feature branches were merged into `my_master` at `a2c3c762`. All 487 in
   task automatic check_trap(input trap_cause_t cause, input word_t pc, input word_t value);
   ```
 
-- [ ] Add an autofix for missing parameter directions and types when they can be resolved from SystemVerilog's inheritance and default rules without changing the declaration's meaning. Both violations above should produce the accepted declaration. This can be a separate PR.
+- [x] Add an autofix for missing parameter directions and types when they can be resolved from SystemVerilog's inheritance and default rules without changing the declaration's meaning. Both violations above produce the accepted declaration with `require_direction:true`. The default autofix supplies only missing types.
 
 - [ ] Implement the opt-in formatting features in the [formatter guide and branch plan](doc/formatter-plan.md), in the proposed dependency order. Keep column placement independent of existing alignment policies and reconcile expected fixtures with the agreed settings.
 
