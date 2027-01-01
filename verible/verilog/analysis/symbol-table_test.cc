@@ -2738,6 +2738,57 @@ endmodule
   }
 }
 
+TEST_F(BuildSymbolTableTest, CompetingImportsAndLocalShadowing) {
+  TestVerilogSourceFile src("imports.sv", R"(
+package a; parameter int N = 1; endpackage
+package b; parameter int N = 2; endpackage
+module explicit_user;
+  import a::*, b::*, a::N;
+  localparam int value = N;
+endmodule
+module wildcard_user;
+  import b::*;
+  localparam int value = N;
+endmodule
+module shadowed;
+  import a::*, b::*;
+  localparam int N = 3;
+  localparam int value = N;
+endmodule
+module ambiguous;
+  import a::*, b::*;
+  localparam int value = N;
+endmodule
+)");
+  ASSERT_TRUE(src.Parse().ok());
+  SymbolTable table(nullptr);
+  EXPECT_EMPTY_STATUSES(BuildSymbolTable(src, &table));
+  std::vector<absl::Status> diagnostics;
+  table.Resolve(&diagnostics);
+  ASSERT_EQ(diagnostics.size(), 1);
+  EXPECT_THAT(diagnostics.front().message(),
+              HasSubstr("Ambiguous imported symbol"));
+
+  const auto &root = table.Root();
+  MUST_ASSIGN_LOOKUP_SYMBOL(a, root, "a");
+  MUST_ASSIGN_LOOKUP_SYMBOL(b, root, "b");
+  MUST_ASSIGN_LOOKUP_SYMBOL(a_n, a, "N");
+  MUST_ASSIGN_LOOKUP_SYMBOL(b_n, b, "N");
+  MUST_ASSIGN_LOOKUP_SYMBOL(shadowed, root, "shadowed");
+  MUST_ASSIGN_LOOKUP_SYMBOL(local_n, shadowed, "N");
+  const auto check = [&](std::string_view module,
+                         const SymbolTableNode *expected) {
+    MUST_ASSIGN_LOOKUP_SYMBOL(scope, root, module);
+    const auto refs = scope_info.LocalReferencesMapViewForTesting();
+    ASSIGN_MUST_FIND_EXACTLY_ONE_REF(value, refs, "N");
+    EXPECT_EQ(value->LastLeaf()->Value().resolved_symbol, expected) << module;
+  };
+  check("explicit_user", &a_n);
+  check("wildcard_user", &b_n);
+  check("shadowed", &local_n);
+  check("ambiguous", nullptr);
+}
+
 TEST_F(BuildSymbolTableTest, PackageImportLookupFailures) {
   TestVerilogSourceFile src("invalid_imports.sv", R"(
 package first;
